@@ -334,7 +334,8 @@ class Witness:
                       "models": self._image_text_models()}
         return dict(self.cfg.price, models=self._public_models(), free_observations_per_day=self.cfg.free_observations_per_day,
                     image_text=image_text,
-                    listed_models={"rule": judge_mod.LISTED_RULE}, unlisted_models=judge_mod.unlisted_terms(),
+                    listed_models=judge_mod.listed_terms(), unlisted_models=judge_mod.unlisted_terms(),
+                    seal=judge_mod.SEAL_RULE,
                     note="Prices are provisional (DECISIONS BD3). The witness reports a price with each answer; the BFF holds "
                          "and settles the credits.")
 
@@ -342,7 +343,7 @@ class Witness:
         """GET /v1/models (WM-1, public): the ranked model list, rank 1 first, with each run's price and rank note, and the
         rules for naming them (options.models) or any other OpenRouter model."""
         return {"models": self._public_models(), "served": self.cfg.judge is not None, "selection": judge_mod.SHAPES,
-                "listed": {"rule": judge_mod.LISTED_RULE}, "unlisted": judge_mod.unlisted_terms()}
+                "listed": judge_mod.listed_terms(), "unlisted": judge_mod.unlisted_terms()}
 
     def _ocr(self):
         return ocr.Ocr(self.cfg.tesseract_bin)
@@ -858,6 +859,7 @@ class Witness:
                 if x.get("unlisted"):
                     return {"item": x["item"], "model": x["model"], "credits": judge_mod.RUN_FEE, "unlisted": True,
                             "paid_by": "own-key"}
+                x = {k: v for k, v in x.items() if k != "cost_usd"}  # R6: a listed run on your key costs 0
                 return dict(x, credits=0, **({"paid_by": "own-key"} if x["item"] == "model-run" else {}))
             lines = [own(x) for x in lines]
             out = {"credits": sum(x["credits"] for x in lines), "billing": "own-key", "lines": lines}
@@ -895,16 +897,18 @@ class Witness:
         else:
             if p.model_key is not None:  # own model key (C1): the user's key for every model call, never the witness's
                 j = self.cfg.judge.run(statement, assertion, entries, count, require, api_key=p.model_key, selection=selection,
-                                       max_credits=cap)
+                                       max_credits=cap, pl=self.cfg.price)
                 if j.get("key_rejected") is not None:  # the router refused the key on every run: no record, nothing signed
                     raise WitnessError(422, "model-key-rejected", judge_mod.key_rejected_detail(j["key_rejected"]))
             else:
-                j = self.cfg.judge.run(statement, assertion, entries, count, require, selection=selection, max_credits=cap)
+                j = self.cfg.judge.run(statement, assertion, entries, count, require, selection=selection, max_credits=cap,
+                                       pl=self.cfg.price)
             if j.get("over_cap"):  # WM-4: refused before any model was called; nothing signed, nothing charged
                 oc = j["over_cap"]
                 raise WitnessError(422, "model-over-cap", f"{oc['model']}: the estimate of one run is {oc['estimate']} credits "
-                                                          f"(prompt tokens + max_tokens at its OpenRouter prices, + the run fee "
-                                                          f"2), above options.models.max_credits_per_run {oc['cap']}; no model "
+                                                          f"(prompt tokens + max_tokens at its OpenRouter prices, x 1.055 x 2, at "
+                                                          f"least 10, + the run fee 2), above options.models.max_credits_per_run "
+                                                          f"{oc['cap']}; no model "
                                                           "was called, nothing was signed or charged")
         res = methods.Result(j["finding"], j["detail"], j["vars"], reason=j["reason"])
         return res, rec, j["judgment"], j["model_runs"], j["raw"]

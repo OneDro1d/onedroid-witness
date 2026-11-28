@@ -23,9 +23,13 @@ M-20261127-WITNESS-MODELS (WM-1..WM-4):
     {model, state, questions} and nothing else. options.models is {count: 1..5, require?} (the top `count` in rank order) or
     {ids: [1..5], require?, max_credits_per_run?}: listed ids, or any plain OpenRouter model id ("unlisted"), whose price
     and kind come from OpenRouter's public model catalogue (WITNESS_JUDGE_CATALOGUE_URL, default <base>/models, read without
-    a key and cached 1 h). An unlisted run costs ceil(usage.cost / US$0.001) + 2 credits, never more than
-    max_credits_per_run (default 50, 1..1000); a model whose estimate (prompt tokens + max_tokens at its prices) is above the
-    cap is refused before any model is called.
+    a key and cached 1 h). An unlisted run costs max(10, ceil(usage.cost x 1.055 x 2 / US$0.001)) + 2 credits, never more
+    than max_credits_per_run (default 50, 12..1000); a model whose estimate (prompt tokens + max_tokens at its prices, same
+    factors) is above the cap is refused before any model is called.
+
+Price rule of 28 Nov 2026 (BRIEF-PRICING-WITNESS R1-R6): a run billed on the witness's key costs
+max(MIN_RUN, ceil(usage.cost x (1 + PROVIDER_FEE) x MARKUP / CREDIT_USD)), MIN_RUN = model_run x price_factor rounded up
+(model_run for an unlisted model); an unlisted run adds RUN_FEE. Decimal arithmetic only.
 """
 import decimal
 import hashlib
@@ -56,10 +60,13 @@ UNLISTED_ID = re.compile(r"^[a-z0-9-]+/[a-z0-9._:-]+$")
 UNLISTED_TIMEOUT = 60
 RUN_FEE = 2
 CREDIT_USD = decimal.Decimal("0.001")
-CAP_DEFAULT, CAP_MIN, CAP_MAX = 50, 1, 1000
+MARKUP = 2  # 28 Nov 2026: twice what the call cost us
+PROVIDER_FEE = decimal.Decimal("0.055")  # OpenRouter's purchase fee on the credits that paid for the call
+# an unlisted run costs at least model_run (10) + the run fee (2), so a cap under 12 could never be met
+CAP_DEFAULT, CAP_MIN, CAP_MAX = 50, 12, 1000
 CATALOGUE_TTL = 3600
 SHAPES = ("options.models is one of {count: 1..5, require?: 1..count} (the top models of GET /v1/models, in rank order) or "
-          "{ids: [1 to 5 distinct model ids], require?: 1..len(ids), max_credits_per_run?: 1..1000 (default 50)} (those models, "
+          "{ids: [1 to 5 distinct model ids], require?: 1..len(ids), max_credits_per_run?: 12..1000 (default 50)} (those models, "
           "in the order given: a listed id, or any plain OpenRouter model id)")
 
 
@@ -101,6 +108,14 @@ class ModelSpec:
     def __repr__(self):
         return f"ModelSpec({self.id!r}, {self.vendor!r}, {self.price_factor!r}, {self.timeout!r}, kind={self.kind!r}, " \
                f"listed={self.listed!r})"
+
+    def for_run(self):
+        """A copy for one request, so the run can note its usage.cost without touching the shared listed spec."""
+        m = ModelSpec(self.id, self.vendor, self.price_factor, self.timeout, kind=self.kind, rank=self.rank,
+                      rank_note=self.rank_note, listed=self.listed,
+                      pricing=dict(self.pricing) if isinstance(self.pricing, dict) else self.pricing, reasoning=self.reasoning)
+        m.charged, m.cost_usd, m.estimate = self.charged, self.cost_usd, self.estimate
+        return m
 
 
 def _number(v):
@@ -165,7 +180,7 @@ def select_models(models, count):
 def models_option(o):
     """WM-3: options.models is exactly one of
         {count: 1..5, require?: 1..count}            -> {"shape": "count", "count", "require"}   (None: {count: 1})
-        {ids: [1..5 distinct strings], require?: 1..len, max_credits_per_run?: 1..1000 (default 50)}
+        {ids: [1..5 distinct strings], require?: 1..len, max_credits_per_run?: 12..1000 (default 50)}
                                                      -> {"shape": "ids", "ids", "require", "max_credits_per_run"}
     strict integers, require defaulting to all; ValueError (naming both shapes) otherwise. Whether an id is listed or a plain
     OpenRouter id is decided by Judge.resolve, not here."""
@@ -218,17 +233,41 @@ def price_list(overrides=None):
 
 
 def credits_per_run(spec, pl):
-    """BD3: model_run x price_factor, rounded up to whole credits (decimal arithmetic, so 10 x 0.1 is 1)."""
+    """BD3: model_run x price_factor, rounded up to whole credits (decimal arithmetic, so 10 x 0.1 is 1). Since 28 Nov 2026
+    this is a listed model's minimum per run (MIN_RUN); GET /v1/models publishes it as credits_per_run."""
     return int((decimal.Decimal(pl["model_run"]) * decimal.Decimal(str(spec.price_factor))).to_integral_value(decimal.ROUND_CEILING))
+
+
+def min_run(spec, pl):
+    """R1: MIN_RUN of a run, model_run x price_factor rounded up for a listed model, model_run for an unlisted one (it has no
+    price_factor)."""
+    if getattr(spec, "listed", True) and getattr(spec, "price_factor", None) is not None:
+        return credits_per_run(spec, pl)
+    return int(pl["model_run"])
 
 
 def _ceil_credits(usd):
     return int((decimal.Decimal(usd) / CREDIT_USD).to_integral_value(decimal.ROUND_CEILING))
 
 
-def unlisted_credits(cost_usd, cap):
-    """WM-4: one unlisted run's charge, ceil(usage.cost / US$0.001) + the run fee (2), never more than `cap`."""
-    return min(_ceil_credits(str(cost_usd)) + RUN_FEE, cap)
+def _usd(v):
+    """A US$ amount as a Decimal: a float goes through its shortest repr (0.1 -> "0.1"), never its binary value."""
+    return v if isinstance(v, decimal.Decimal) else decimal.Decimal(str(v))
+
+
+def _marked_up(usd):
+    """R1: credits for a US$ amount, ceil(usd x (1 + PROVIDER_FEE) x MARKUP / CREDIT_USD), Decimal only."""
+    return _ceil_credits(_usd(usd) * (1 + PROVIDER_FEE) * MARKUP)
+
+
+def run_credits(cost_usd, floor):
+    """R1: one run billed on the witness's key, max(MIN_RUN, ceil(usage.cost x 1.055 x 2 / US$0.001)) credits."""
+    return max(int(floor), _marked_up(cost_usd))
+
+
+def unlisted_credits(cost_usd, cap, min_run=PRICE_DEFAULTS["model_run"]):
+    """WM-4 with R1-R3: one unlisted run's charge, R1 + the run fee (2), never more than `cap`."""
+    return min(run_credits(cost_usd, min_run) + RUN_FEE, cap)
 
 
 def _price_number(v):
@@ -251,21 +290,32 @@ def usable_pricing(pricing):
     return pricing.get("request") in (None, "", "0") or _price_number(pricing.get("request")) is not None
 
 
-def estimate_credits(pricing, prompt_tokens, max_tokens):
-    """WM-4: the most one run can cost, in credits with the run fee: prompt tokens x the prompt price + max_tokens x the
-    completion price (+ the per-request price, when OpenRouter lists one), rounded up to US$0.001, + 2."""
+def estimate_credits(pricing, prompt_tokens, max_tokens, min_run=PRICE_DEFAULTS["model_run"], run_fee=RUN_FEE):
+    """WM-4 with R5: the most one run can cost, in credits: US$ = prompt tokens x the prompt price + max_tokens x the
+    completion price (+ the per-request price, when OpenRouter lists one); credits = max(MIN_RUN, ceil(US$ x 1.055 x 2 /
+    0.001)) + the run fee (2 for an unlisted model; a listed model's estimate passes run_fee=0). Without usable pricing the
+    estimate is MIN_RUN + the run fee."""
+    if not usable_pricing(pricing):
+        return int(min_run) + run_fee
     usd = _price_number(pricing["prompt"]) * prompt_tokens + _price_number(pricing["completion"]) * max_tokens
     usd += _price_number(pricing.get("request") or "0") or 0
-    return _ceil_credits(usd) + RUN_FEE
+    return run_credits(usd, min_run) + run_fee
 
 
 def price_of(model_runs, pl, base="check"):
-    """The answer's price: the base for the request type plus each model run made. A listed run is 10 x price_factor; an
-    unlisted one is what its run charged (ceil(usage.cost / US$0.001) + 2, capped), marked unlisted with its usage.cost."""
+    """The answer's price: the base for the request type plus each model run made. A listed run is R1,
+    max(model_run x price_factor, ceil(usage.cost x 1.055 x 2 / 0.001)), with its usage.cost as cost_usd when the answer
+    carried one, else (no usage.cost: the Decisions API without it, a timeout, a failure) model_run x price_factor (R4); an
+    unlisted one is what its run charged (R1 + 2, capped), marked unlisted with its usage.cost."""
     lines = [{"item": base, "credits": pl[base]}]
     for m in model_runs:
         if getattr(m, "listed", True):
-            lines.append({"item": "model-run", "model": m.id, "credits": credits_per_run(m, pl)})
+            cost = getattr(m, "cost_usd", None)
+            if cost is None:
+                lines.append({"item": "model-run", "model": m.id, "credits": credits_per_run(m, pl)})
+            else:
+                lines.append({"item": "model-run", "model": m.id, "credits": run_credits(cost, credits_per_run(m, pl)),
+                              "cost_usd": cost})
         else:
             lines.append({"item": "model-run", "model": m.id, "credits": m.charged if m.charged is not None else RUN_FEE,
                           "unlisted": True, "cost_usd": m.cost_usd})
@@ -286,21 +336,39 @@ def public_models(models, pl):
     return out
 
 
-LISTED_RULE = ("A listed model (GET /v1/models) costs model_run x price_factor credits per run, rounded up; a run that timed "
-               "out or failed was still made and counts.")
-UNLISTED_RULE = ("Any other plain OpenRouter model id may be named in options.models.ids. Its run costs ceil(usage.cost / "
-                 "US$0.001) + 2 credits (usage.cost: the US$ OpenRouter reports for that call; 2 is the run fee), never more "
-                 "than options.models.max_credits_per_run (default 50, 1 to 1000). Before any model is called the witness "
-                 "estimates the most a run can cost (prompt tokens + max_tokens at the model's OpenRouter prices, cached 1 h); "
-                 "a model whose estimate is above the cap is refused (422 model-over-cap, no charge). A model OpenRouter does "
-                 "not list is 422 unknown-model. A run that failed costs the run fee only.")
+LISTED_RULE = ("A run of a listed model (GET /v1/models) costs twice what the call cost us, with OpenRouter's 5.5% fee, and at "
+               "least its minimum: max(credits_per_run, ceil(usage.cost x 1.055 x 2 / US$0.001)) credits, where "
+               "credits_per_run = model_run x price_factor, rounded up (10 for price_factor 1) and usage.cost is the US$ "
+               "OpenRouter reports for that call. A run that timed out or failed, or whose answer carries no usage.cost, was "
+               "still made and costs credits_per_run. Examples: a run that cost US$0.00005 costs 10 credits (0.1055 is under "
+               "the minimum 10); a run that cost US$0.006 costs ceil(12.66) = 13 credits.")
+LISTED_PRICING = ("max(credits_per_run, ceil(usage.cost x 1.055 x 2 / US$0.001)): credits_per_run is the minimum per run; "
+                  "a run costs 2 x usage.cost incl. OpenRouter's 5.5% fee when that is more")
+UNLISTED_RULE = ("Any other plain OpenRouter model id may be named in options.models.ids. Its run costs the same as a listed "
+                 "run with minimum model_run (10), max(10, ceil(usage.cost x 1.055 x 2 / US$0.001)), plus the run fee 2 "
+                 "(usage.cost: the US$ OpenRouter reports for that call; 1.055: OpenRouter's 5.5% fee), so at least 12 "
+                 "credits, and never more than options.models.max_credits_per_run (default 50, 12 to 1000). Example: an "
+                 "unlisted run that cost US$0.001 costs 10 + 2 = 12 credits. Before any model is called the witness estimates "
+                 "the most a run can cost (prompt tokens + max_tokens at the model's OpenRouter prices, cached 1 h, with the "
+                 "same 1.055 x 2, the minimum 10 and the run fee); a model whose estimate is above the cap is refused (422 "
+                 "model-over-cap, no charge). An answer without usage.cost costs that estimate, never more than the cap. A "
+                 "model OpenRouter does not list is 422 unknown-model. A run that failed costs the run fee only.")
 OWN_KEY_RULE = ("With your own key (billing own-key) every model call goes on your OpenRouter key: listed runs cost 0 credits "
                 "and an unlisted run costs the run fee only (2 credits).")
+SEAL_RULE = ("Sealing costs 0 credits while records are anchored on Base Sepolia (a test network). On Base mainnet a seal will "
+             "cost 3x the anchor's exact gas fee, shared over the batch's records, at least 1 credit.")
+
+
+def listed_terms():
+    """The listed-model rule as GET /v1/price (listed_models) and GET /v1/models (listed) state it."""
+    return {"rule": LISTED_RULE, "pricing": LISTED_PRICING, "markup": MARKUP, "provider_fee": str(PROVIDER_FEE),
+            "credit_usd": str(CREDIT_USD)}
 
 
 def unlisted_terms():
     """The unlisted-model rule as GET /v1/price and GET /v1/models state it."""
-    return {"rule": UNLISTED_RULE, "run_fee": RUN_FEE, "credit_usd": str(CREDIT_USD),
+    return {"rule": UNLISTED_RULE, "run_fee": RUN_FEE, "credit_usd": str(CREDIT_USD), "markup": MARKUP,
+            "provider_fee": str(PROVIDER_FEE), "min_per_run": PRICE_DEFAULTS["model_run"],
             "max_credits_per_run": {"default": CAP_DEFAULT, "min": CAP_MIN, "max": CAP_MAX}, "own_key": OWN_KEY_RULE,
             "id_pattern": UNLISTED_ID.pattern,
             "refused": "routers, aliases (~...), variants and free tiers (:free, -latest, ...), openrouter/auto"}
@@ -574,16 +642,22 @@ class Judge:
                              listed=False, pricing=dict(cat[m]["pricing"])) for m in out]
         return out
 
-    def estimate(self, spec, prep):
-        """WM-4: the most one run of an unlisted model can cost, in credits (with the run fee): its prompt tokens (the
-        estimate of judge_supports, ceil(characters / 4)) and max_tokens at its catalogue prices."""
+    def estimate(self, spec, prep, pl=None):
+        """WM-4 with R5: the most one run can cost, in credits: its prompt tokens (the estimate of judge_supports,
+        ceil(characters / 4)) and max_tokens at its catalogue prices, x 1.055 x 2, at least MIN_RUN; an unlisted model adds
+        the run fee. A listed model without catalogue pricing estimates MIN_RUN."""
+        pl = pl if pl is not None else price_list()
+        floor, fee = min_run(spec, pl), (0 if spec.listed else RUN_FEE)
+        if not usable_pricing(spec.pricing):
+            return floor + fee
         if spec.kind == "decision":
             tokens = js.estimate_tokens(prep["input"]) + js.estimate_tokens(json.dumps(js.decision_questions(), ensure_ascii=False))
         else:
             tokens = prep["detail"]["input_tokens_est"]
-        return estimate_credits(spec.pricing, tokens, self.backend.max_tokens)
+        return estimate_credits(spec.pricing, tokens, self.backend.max_tokens, min_run=floor, run_fee=fee)
 
-    def run(self, statement, assertion, objects, count, require, api_key=None, selection=None, max_credits=CAP_DEFAULT):
+    def run(self, statement, assertion, objects, count, require, api_key=None, selection=None, max_credits=CAP_DEFAULT,
+            pl=None):
         """One judgment over evidence entries, each an object (bytes, media_type) or an observation as method evidence
         ({"kind": "observation", "files": {...}}: its text.canonical.txt and hidden-nodes.json, SPEC §5.2):
         {finding, reason, detail, vars, judgment, raw, model_runs, key_rejected, over_cap}. `raw` holds each run's (spec,
@@ -592,9 +666,13 @@ class Judge:
         403) when every run was refused with one of them (the first run's), else None. `selection` (Judge.resolve) are the
         models to call in order (default: the top `count`). The injection gates run first, as before; then, on the
         witness's key, an unlisted model whose estimate is above `max_credits` stops everything before any model is called:
-        `over_cap` is then {model, estimate, cap} and nothing is concluded."""
+        `over_cap` is then {model, estimate, cap} and nothing is concluded. `pl` is the price list (MIN_RUN's model_run;
+        default the BD3 defaults). Each listed model runs as a per-request copy (ModelSpec.for_run) that carries its run's
+        usage.cost as cost_usd, for price_of (R1, R4)."""
         vars_ = {"statement": statement}
+        pl = pl if pl is not None else price_list()
         selection = list(selection) if selection is not None else select_models(self.models, count)
+        selection = [m.for_run() if m.listed else m for m in selection]
         count = len(selection)
         try:
             items = [item_of(o) for o in objects]
@@ -605,7 +683,7 @@ class Judge:
         if prep["stop"] is None:
             for spec in selection:
                 if not spec.listed:
-                    spec.estimate = self.estimate(spec, prep)
+                    spec.estimate = self.estimate(spec, prep, pl)
                     if api_key is None and spec.estimate > max_credits:
                         return {"over_cap": {"model": spec.id, "estimate": spec.estimate, "cap": max_credits},
                                 "model_runs": [], "raw": [], "key_rejected": None}
@@ -652,13 +730,15 @@ class Judge:
                              "finding": r["finding"], "quotes": r["quotes"], "note": r["note"], "rejected": r["rejected"]})
                 models_rec.append({"id": spec.id, "provider": res["provider"] or spec.vendor, "version": res["served_model"]})
             raw.append((spec, text, res["provider"], res["served_model"]))
-            if not spec.listed:  # WM-4: what this run costs the caller
+            if spec.listed:  # R1, R4: price_of charges max(MIN_RUN, usage.cost x 1.055 x 2), or MIN_RUN without usage.cost
+                spec.cost_usd = res.get("cost") if api_key is None else None  # own key: 0 credits (R6), no cost shown
+            else:  # WM-4: what this run costs the caller
                 spec.cost_usd = res.get("cost")
                 if api_key is not None or res["note"] is not None and spec.cost_usd is None:
                     spec.charged = RUN_FEE  # own key: the run fee only; a failed call: the run fee only
                 elif spec.cost_usd is not None:
-                    spec.charged = unlisted_credits(spec.cost_usd, max_credits)
-                else:  # an answer without usage.cost: the estimate, never above the cap
+                    spec.charged = unlisted_credits(spec.cost_usd, max_credits, min_run=min_run(spec, pl))
+                else:  # an answer without usage.cost: the estimate (R5), never above the cap
                     spec.charged = min(spec.estimate, max_credits)
         statuses = [r.get("status") for r in results]
         key_rejected = statuses[0] if api_key is not None and statuses and all(s in KEY_REJECTED for s in statuses) else None
