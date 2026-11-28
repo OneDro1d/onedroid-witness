@@ -297,6 +297,61 @@ class BundleAndVerify(k.Base, unittest.TestCase):
         self.assertEqual(code, 1, text)
         self.assertIn("FAIL action-agent-signature", text)
 
+    def receipt_files(self, seal=True):
+        """A public signed check, an agent-signed keep, the batch sealed: the keep receipt, its seal, the key list and the agent
+        key as files, the way a reader gets them (bundle actions/1.json, GET /v1/records/{receipt id}/seal)."""
+        out = self.signed_check("public")
+        rid = out["record_id"]
+        b = v2_block(self.aseed, self.kid, "keep", rid, "nonce-receipt-seal", h.iso(self.clock()))
+        self.assertEqual(self.keep(out, agent=b)[0], 200)
+        if seal:
+            self.seal_all()
+        d = self.bundle_dir(rid)
+        env = json.loads((d / "actions" / "1.json").read_text())
+        receipt_id = verify.sha256_hex(base64.b64decode(env["payload"]))
+        files = {"envelope": d / "actions" / "1.json", "keys": d / "keys.json", "agent": d / "agent_key.json"}
+        if seal:
+            code, s, _ = self.s.call("GET", f"/v1/records/{receipt_id}/seal", key=None)
+            self.assertEqual((code, s["state"]), (200, "anchored"), s)
+            (d / "receipt-seal.json").write_text(json.dumps(s))
+            files["seal"] = d / "receipt-seal.json"
+        return receipt_id, files
+
+    def test_a_sealed_receipt_verifies_alone_with_its_seal(self):
+        # Seen live on dev 28 Nov: --envelope <receipt> --seal read the time from witnessed_at (a record's field), found none
+        # and failed key-validity, so a receipt's seal could not be checked at all.
+        receipt_id, f = self.receipt_files()
+        code, text = self.run_verify("--envelope", f["envelope"], "--keys", f["keys"], "--seal", f["seal"],
+                                     "--agent-key", f["agent"])
+        self.assertEqual(code, 0, text)
+        self.assertIn(f"receipt id: {receipt_id}", text)
+        self.assertIn("PASS action-signature", text)
+        self.assertIn("PASS action-agent-signature", text)
+        self.assertIn("PASS seal", text)
+        self.assertIn("PASS key-validity", text)
+        self.assertNotIn("FAIL", text)
+        self.assertNotIn("claim-id", text)  # record-only checks do not run on a receipt
+
+    def test_an_unsealed_receipt_verifies_by_the_unsealed_rule(self):
+        receipt_id, f = self.receipt_files(seal=False)
+        code, text = self.run_verify("--envelope", f["envelope"], "--keys", f["keys"])
+        self.assertEqual(code, 0, text)
+        self.assertIn("SKIP seal", text)
+        self.assertIn("PASS key-validity", text)
+        self.assertIn("SKIP action-agent-signature", text)  # no agent key given
+
+    def test_a_forged_receipt_with_a_real_seal_fails(self):
+        receipt_id, f = self.receipt_files()
+        env = json.loads(f["envelope"].read_text())
+        st = h.payload_of(env)
+        st["predicate"]["result"] = "forged"
+        env["payload"] = base64.b64encode(jcs.canonical(st)).decode()
+        f["envelope"].write_text(json.dumps(env))
+        code, text = self.run_verify("--envelope", f["envelope"], "--keys", f["keys"], "--seal", f["seal"])
+        self.assertEqual(code, 1, text)
+        self.assertIn("FAIL action-signature", text)
+        self.assertIn("FAIL seal", text)
+
 
 if __name__ == "__main__":
     unittest.main()
