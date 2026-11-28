@@ -12,7 +12,7 @@ BATCH_TYPE = "https://onedroid.ai/witness/batch-header/v1"
 KEYLIST_TYPE = "https://onedroid.ai/witness/key-list/v1"
 # M-20261128-SIGNER-KEYS B1: the signed receipt of a witness action (a check and an observation are their own receipts)
 ACTION_TYPE = "https://onedroid.ai/witness/action/v1"
-ACTIONS = ("keep", "share-create", "share-revoke", "takedown", "delete", "delete-evidence", "unlist", "agent-key-register",
+ACTIONS = ("observe", "keep", "share-create", "share-revoke", "takedown", "delete", "delete-evidence", "unlist", "agent-key-register",
            "agent-key-revoke", "witness-key-rotate")
 ACTION_KEYS = ("action", "target", "account", "agent", "at", "result", "witness")
 AGENT_FIELDS = ("agent", "agent_key_id", "agent_sig", "nonce", "agent_time")

@@ -1887,7 +1887,7 @@ before. With one, an agent signs each action with its own Ed25519 key and the wi
 | Route | Who | What |
 |---|---|---|
 | `POST /v1/agent-keys` `{public_key, label?}` | account | register a key: `public_key` is standard base64 of the raw 32 bytes (the BFF turns an `ssh-ed25519 ...` line into that); `label` 1-64 printable characters. Answers `{agent_key_id, agent}`. Same key again = same ids; it changes nothing, not the label, and it never undoes a revocation. At most 20 active keys per account (`409 agent-key-limit`). Text with `PRIVATE KEY` in it is refused (`422 private-key-pasted`). |
-| `GET /v1/agent-keys` | account | `{"keys": [{agent_key_id, agent, public_key, label, created_at, revoked_at}]}`, the caller's own, newest first, revoked included |
+| `GET /v1/agent-keys` | account | `{"witness_id", "keys": [{agent_key_id, agent, public_key, label, created_at, revoked_at}]}`, the caller's own, newest first, revoked included; `witness_id` is the id an agent signs for (decision 223) |
 | `POST /v1/agent-keys/{id}/revoke` `{reason?}` | owner (404 for anyone else) | the key row as above; idempotent; the reason is not stored. New signatures by the key are refused (`403 agent-key-revoked`); what it signed before stays valid |
 | `GET /v1/agent-keys/{id}` | anyone | `{agent_key_id, agent, public_key, created_at, revoked_at}` (no account, no label), for any verifier |
 | `GET /v1/agent-keys/{id}/actions` | owner (404 otherwise) | `{"actions": [envelope, ...]}`: the key's register and revoke receipts, oldest first |
@@ -2003,10 +2003,9 @@ Losing the wrap key after a rotation means the signer cannot start on the sealed
 213. **The rotate receipt follows the rotation.** C4 asks for it to be signed by the new key, which exists only after the
      switch, so witness-key-rotate is the one action B2's order cannot apply to. The api holds a lock across the rotation and
      its receipt, so the receipt names the key list the rotation made.
-214. **Observe has no receipt and its agent signature is checked, not recorded.** SPEC B1 says the observation is the
-     receipt, but the observation payload (`OBS_PUBLIC_KEYS`) has no submitter or agent field, and adding one would change the
-     observation wire format, which the SPEC does not do. So a signed observe is verified (all of A4's checks, before
-     anything is fetched) and refused when it fails; the signature is not in any signed payload. Raised to the mission.
+214. **A signed observe names its agent in an `observe` receipt** (decision 222). The observation payload (`OBS_PUBLIC_KEYS`)
+     has no submitter or agent field and stays unchanged; the agent block is verified (all of A4's checks, before
+     anything is fetched) and refused when it fails.
 215. **Agent-key receipts.** `GET /v1/agent-keys/{id}/actions` lists the key's own register and revoke receipts (not the
      actions the key signed: those are in each record's `/actions`). A repeat registration or revocation gets its own
      receipt (`already-registered`, `already-revoked`).
@@ -2025,3 +2024,11 @@ Losing the wrap key after a rotation means the signer cannot start on the sealed
 221. **Migration** `010_agent_keys.sql` (never 001): `agent_keys.label`, `agent_keys.revoked_at`, `signer_keys`,
      `action_receipts`. The manifest gains only the wrap key's env and optional volume on the signer (`k8s/claim-dev.yaml`; the
      brief said `k8s/dev.yaml`, which is the old onedroid_witness manifest with no signer).
+222. **The observe receipt** (claims session, 28 Nov): a signed observe gets an action receipt `observe`, target the URL,
+     result the observation id, with the agent object; it is signed AFTER the observation it names (it needs the id), so B2's
+     order does not apply. `GET /v1/observations/{id}` answers `actions` (the receipts, oldest first; [] when unsigned). An
+     unsigned observe has no receipt: the observation is its own signed record.
+223. **SPEC A6** (claims session, 28 Nov, from the Indie review): `GET /v1/agent-keys` answers `witness_id`; the `agent`
+     block is not part of the Idempotency-Key request hash, so a resend under the same key with a fresh block answers the
+     first record, signs nothing and does not use the new nonce. The 24 h object-only replay still keys on `agent_key_id`,
+     so a signed and an unsigned check never answer for each other.

@@ -428,8 +428,9 @@ class Witness:
         return out
 
     def list_agent_keys(self, account):
-        """GET /v1/agent-keys: the caller's own keys, newest first, revoked included."""
-        return {"keys": [self._key_view(r) for r in self.storage.agent_keys_of(account)]}
+        """GET /v1/agent-keys: the caller's own keys, newest first, revoked included, and the witness id an agent signs for
+        (SPEC A6: an MCP-only agent learns it here)."""
+        return {"witness_id": self.cfg.witness_id, "keys": [self._key_view(r) for r in self.storage.agent_keys_of(account)]}
 
     def _own_key(self, account, agent_key_id):
         r = self.storage.get_agent_key(agent_key_id) if isinstance(agent_key_id, str) and AGENT_KEY_ID.match(agent_key_id) else None
@@ -1383,7 +1384,7 @@ class Witness:
             raise WitnessError(503, "fetcher-not-configured", "POST /v1/observe needs the fetcher (FETCHER_URL)")
         if tier == "own":  # worst case one fresh fetch: refused before anything when the free allowance is used up
             self._own_observations_left(account, 1)
-        self.check_action_agent(account, agent_block, "observe", url)
+        agent = self.check_action_agent(account, agent_block, "observe", url)
         p = Prepared()
         p.account, p.idem_key, p.auto_fp = account, None, None
         p.request_sha256 = self._request_sha256(dict(body, _route="observe"))
@@ -1391,11 +1392,11 @@ class Witness:
         ev = threading.Event()
         with self.events_lock:
             self.events[jid] = ev
-        work = lambda: self._observe_job(account, url, capture, vis, max_age, handle, tier)  # noqa: E731
+        work = lambda: self._observe_job(account, url, capture, vis, max_age, handle, tier, agent)  # noqa: E731
         threading.Thread(target=self._run_job, args=(jid, work), daemon=True, name=f"obs-{jid[:8]}").start()
         return self._respond(jid, min(wait, self.cfg.max_wait))
 
-    def _observe_job(self, account, url, capture, vis, max_age, handle=None, tier="public"):
+    def _observe_job(self, account, url, capture, vis, max_age, handle=None, tier="public", agent=None):
         ctx = Ctx()
         got = self._reuse(account, vis, url, capture, max_age, ctx, handle, tier)
         if got is not None:
@@ -1413,6 +1414,11 @@ class Witness:
         out["price"] = self._price(account, ctx, own_key=tier == "own")
         # the observation's own tier: a reused public observation stays public even for an own-key request
         out["anchoring"] = self.storage.log_tier(out["observation_id"]) or tier
+        if agent is not None:
+            # a signed observe: the observation payload has no submitter, so the agent is named in an "observe" receipt (target
+            # the URL, result the observation id), signed after the observation it names (README decision 222)
+            env = self.sign_receipt("observe", url, account, agent, out["observation_id"])
+            self.store_receipt(env, "observe", "observation", out["observation_id"])
         return out
 
     def observation_view(self, account, obs_id):
@@ -1422,7 +1428,7 @@ class Witness:
             raise WitnessError(404, "not-found", "no such observation (files are kept 24 h unless a kept record uses them)")
         files = self.storage.get_observation_files(obs_id)
         out = {"observation_id": obs_id, "visibility": row["visibility"], "envelope": row["envelope"], "files": sorted(files),
-               "seal": {"state": "pending"}}
+               "seal": {"state": "pending"}, "actions": self.storage.action_receipts("observation", obs_id)}
         if row["visibility"] == "private":
             out["body"] = self._observation_evidence(row, {})["manifest"]
         return out
@@ -1441,6 +1447,11 @@ class Witness:
     # ------------------------------------------------------------------------------------------------------- validation
 
     def _request_sha256(self, body):
+        # SPEC A6: the agent block is not part of the request: a resend under the same Idempotency-Key with a fresh block
+        # answers the first record and does nothing new
+        if isinstance(body, dict):
+            body = {k: v for k, v in body.items() if k != "agent"}
+
         def strip(v):
             if isinstance(v, dict):
                 return {k: strip(x) for k, x in v.items() if k != "content_b64"}
