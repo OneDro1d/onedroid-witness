@@ -62,7 +62,9 @@ def judge_request(evidence=None, visibility="public", page=PAGE, **options):
 
 
 def credits_of(cost_usd):
-    return int((decimal.Decimal(str(cost_usd)) / decimal.Decimal("0.001")).to_integral_value(decimal.ROUND_CEILING)) + 2
+    """The 28 Nov rule for an unlisted run: max(10, ceil(usage.cost x 1.055 x 2 / 0.001)) + 2."""
+    usd = decimal.Decimal(str(cost_usd)) * decimal.Decimal("1.055") * 2
+    return max(10, int((usd / decimal.Decimal("0.001")).to_integral_value(decimal.ROUND_CEILING))) + 2
 
 
 # ============================================================================================================ unit: the list
@@ -127,11 +129,12 @@ class ModelsOption(unittest.TestCase):
                          {"shape": "ids", "ids": ["b/2", "a/1"], "require": 2, "max_credits_per_run": 50})
         self.assertEqual(judge.models_option({"ids": ["a/1", "b/2", "c/3"], "require": 1, "max_credits_per_run": 1000}),
                          {"shape": "ids", "ids": ["a/1", "b/2", "c/3"], "require": 1, "max_credits_per_run": 1000})
-        self.assertEqual(judge.models_option({"ids": ["a/1"], "max_credits_per_run": 1})["max_credits_per_run"], 1)
+        self.assertEqual(judge.models_option({"ids": ["a/1"], "max_credits_per_run": 12})["max_credits_per_run"], 12)
 
     def test_ids_shape_bounds(self):
         for bad in ({"ids": []}, {"ids": ["a/1"] * 2}, {"ids": [f"a/{i}" for i in range(6)]}, {"ids": "a/1"}, {"ids": [1]},
                     {"ids": ["a/1"], "require": 2}, {"ids": ["a/1"], "require": 0}, {"ids": ["a/1"], "max_credits_per_run": 0},
+                    {"ids": ["a/1"], "max_credits_per_run": 11}, {"ids": ["a/1"], "max_credits_per_run": 1},
                     {"ids": ["a/1"], "max_credits_per_run": 1001}, {"ids": ["a/1"], "max_credits_per_run": 2.5},
                     {"ids": ["a/1"], "max_credits_per_run": True}):
             with self.assertRaises(ValueError, msg=repr(bad)):
@@ -221,18 +224,18 @@ class DecisionRule(unittest.TestCase):
 
 class Charges(unittest.TestCase):
     def test_unlisted_run_charge(self):
-        self.assertEqual(judge.unlisted_credits(0.0123, 50), 15)
-        self.assertEqual(judge.unlisted_credits(0.003, 50), 5)
-        self.assertEqual(judge.unlisted_credits(0.0030001, 50), 6)
-        self.assertEqual(judge.unlisted_credits(0, 50), 2)
+        self.assertEqual(judge.unlisted_credits(0.0123, 50), 28)  # 25.953 -> 26, + 2
+        self.assertEqual(judge.unlisted_credits(0.003, 50), 12)  # 6.33 -> 7, the floor 10, + 2
+        self.assertEqual(judge.unlisted_credits(0.0030001, 50), 12)
+        self.assertEqual(judge.unlisted_credits(0, 50), 12)
         self.assertEqual(judge.unlisted_credits(0.2, 50), 50)  # never more than the cap
         self.assertEqual(judge.RUN_FEE, 2)
 
     def test_estimate_is_prompt_tokens_plus_max_tokens_at_the_prices(self):
         pricing = {"prompt": "0.000001", "completion": "0.000004"}
-        # 1000 x 1e-6 + 1024 x 4e-6 = 0.005096 US$ -> ceil(5.096) + 2 = 8
-        self.assertEqual(judge.estimate_credits(pricing, 1000, 1024), 8)
-        self.assertEqual(judge.estimate_credits(dict(pricing, request="0.001"), 1000, 1024), 9)
+        # 1000 x 1e-6 + 1024 x 4e-6 = 0.005096 US$ x 1.055 x 2 -> ceil(10.75) = 11 (above the floor 10) + 2 = 13
+        self.assertEqual(judge.estimate_credits(pricing, 1000, 1024), 13)
+        self.assertEqual(judge.estimate_credits(dict(pricing, request="0.001"), 1000, 1024), 15)
 
 
 class DecisionsBackend(unittest.TestCase):
@@ -337,7 +340,7 @@ class ModelsRoute(Base):
         _, pl, _ = self.s.call("GET", "/v1/price", key=None)
         u = pl["unlisted_models"]
         self.assertEqual((u["run_fee"], u["credit_usd"], u["max_credits_per_run"]),
-                         (2, "0.001", {"default": 50, "min": 1, "max": 1000}))
+                         (2, "0.001", {"default": 50, "min": 12, "max": 1000}))
         self.assertIn("ceil", u["rule"])
         self.assertIn("usage.cost", u["rule"])
         self.assertIn("own key", u["own_key"])
@@ -481,7 +484,7 @@ class Unlisted(Base):
         self.assertEqual(p["judgment"]["models"][0]["id"], UNLISTED_CHAT)
         self.assertEqual(p["judgment"]["models"][0]["version"], UNLISTED_CHAT + "-2026-11-01")  # the model that answered
         line = out["price"]["lines"][1]
-        self.assertEqual((line["item"], line["model"], line["credits"], line["unlisted"]), ("model-run", UNLISTED_CHAT, 15, True))
+        self.assertEqual((line["item"], line["model"], line["credits"], line["unlisted"]), ("model-run", UNLISTED_CHAT, 28, True))
         self.assertEqual(line["cost_usd"], 0.0123)
         self.assertEqual(out["price"]["credits"], 1 + credits_of(0.0123))
         self.assertEqual(len(self.fake.chat_requests()), 1)
@@ -493,12 +496,12 @@ class Unlisted(Base):
         self.assertEqual(self.fake.chat_requests(), [])
         self.assertEqual(p["judgment"]["models"][0], {"id": UNLISTED_DECISION, "provider": "Perplexity",
                                                       "version": "perplexity/pplx-decider-v1.2-20261101", "kind": "decision"})
-        self.assertEqual(out["price"]["lines"][1]["credits"], 3)
+        self.assertEqual(out["price"]["lines"][1]["credits"], 12)
 
     def test_listed_and_unlisted_in_one_request(self):
         self.fake.costs[UNLISTED_CHAT] = 0.001
         p, out = self.pred(judge_request(models={"ids": [UNLISTED_CHAT, "acme/judge-2"], "require": 2}))
-        self.assertEqual([x["credits"] for x in out["price"]["lines"]], [1, 3, 20])
+        self.assertEqual([x["credits"] for x in out["price"]["lines"]], [1, 12, 20])
         self.assertNotIn("unlisted", out["price"]["lines"][2])
 
     def test_charge_never_above_the_cap(self):
@@ -516,7 +519,7 @@ class Unlisted(Base):
     def test_a_raised_cap_lets_it_run(self):
         self.fake.costs[EXPENSIVE] = 0.4
         _, out = self.pred(judge_request(models={"ids": [EXPENSIVE], "max_credits_per_run": 1000}))
-        self.assertEqual(out["price"]["lines"][1]["credits"], 402)
+        self.assertEqual(out["price"]["lines"][1]["credits"], 846)
 
     def test_own_key_unlisted_runs_pay_the_run_fee_only(self):
         self.fake.costs[UNLISTED_CHAT] = 0.0123

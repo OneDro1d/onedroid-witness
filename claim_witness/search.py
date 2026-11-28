@@ -23,6 +23,12 @@ name), hybrid answers the keyword results with mode_used "keyword", degraded tru
 time: semantic 503 embedder-unavailable, hybrid degraded the same way. hybrid fuses the keyword and semantic rankings by
 reciprocal rank (k = 60). Every answer says mode (asked) and mode_used (done).
 
+The vector index (README_CLAIM decision 224). When the database offers pgvector, the API ensures at every start a column
+search_docs.embedding_vec vector(D) with an HNSW cosine index, D = WITNESS_EMBEDDER_DIM (default 1536), and fills it beside the
+real[] embedding (the source and the fallback). The semantic candidates then come from the index (nearest POOL, iterative scan)
+instead of the newest POOL, and are ranked here by exact cosine as before. Without pgvector, on memory storage, with a query
+vector of another length or when the index query fails: the newest POOL ranked in Python, as before.
+
 Private records. With no q the reader's own live private records are listed among the public ones (record_id, visibility, method,
 outcome, witnessed_at, link: no statement, no label). With a q they are not matched, listed or counted; the answer says so
 ("private": {"searched": false}) to a signed-in reader. No total is ever returned, so a count cannot include what the reader
@@ -98,6 +104,46 @@ def embedder_from_env(env):
         with open(path, encoding="utf-8") as f:
             key = f.read().strip()
     return HttpEmbedder(url, (env.get("WITNESS_EMBEDDER_MODEL") or "").strip() or None, key)
+
+
+DEFAULT_DIM = 1536  # openai/text-embedding-3-small
+MAX_DIM = 16000  # pgvector's limit for the vector type
+
+
+def embedder_dim_from_env(env):
+    """WITNESS_EMBEDDER_DIM: the embedding length the vector index is built for (default 1536). A bad value stops the start."""
+    raw = (env.get("WITNESS_EMBEDDER_DIM") or "").strip()
+    if not raw:
+        return DEFAULT_DIM
+    if not INT.match(raw) or not 1 <= int(raw) <= MAX_DIM:
+        raise SystemExit(f"WITNESS_EMBEDDER_DIM: an integer from 1 to {MAX_DIM} (got {raw[:20]!r})")
+    return int(raw)
+
+
+def vector_start(storage, env):
+    """Decision 224, at API start: ensure the vector index where the storage can hold one; the one start line. Never fatal
+    (a bad WITNESS_EMBEDDER_DIM is a configuration error and stops the start)."""
+    dim = embedder_dim_from_env(env)
+    off = "semantic search ranks in Python"
+    if not hasattr(storage, "ensure_vector"):
+        return f"claim-witness: vector index off (memory storage); {off}"
+    try:
+        got = storage.ensure_vector(dim)
+    except Exception as e:
+        return f"claim-witness: vector index off ({type(e).__name__}); {off}"
+    if not got["on"]:
+        return f"claim-witness: vector index off ({got['reason']}); {off}"
+    scan = ", iterative scan" if any("iterative_scan" in s for s in _settings(got["version"])) else ""
+    line = (f"claim-witness: vector index on (pgvector {got['version']}, search_docs.embedding_vec vector({got['dim']}), "
+            f"HNSW cosine{scan}); {got['filled']} row(s) filled")
+    if got.get("backfill_error"):
+        line += f", backfill failed ({got['backfill_error']})"
+    return line
+
+
+def _settings(version):
+    from .pg import vector_query_settings
+    return vector_query_settings(version)
 
 
 def cosine(a, b):
@@ -237,9 +283,22 @@ class Search:
                                                          "plaintext index of them); search them with GET /v1/records?q="}
         return out
 
+    def _candidates(self, qvec, method, outcome, since):
+        """Decision 224: from the vector index when it is on and the query vector has its dimension, else (or when the
+        index query fails) the newest POOL embedded records, as before."""
+        dim = getattr(self.st, "vector_dim", None)
+        if dim and len(qvec) == dim:
+            try:
+                return self.st.semantic_docs_near(qvec, method, outcome, since, POOL)
+            except Exception as e:
+                print(f"search: vector index query failed ({type(e).__name__}); ranking in Python", file=sys.stderr, flush=True)
+        return self.st.semantic_docs(method, outcome, since, POOL)
+
     def _rank(self, used, toks, qvec, method, outcome, since):
+        # The candidates are ranked here by exact cosine (ties by record id) whichever path gave them, so the indexed and the
+        # Python paths answer the same order on the same candidates.
         sem = []
-        for rid, vec in self.st.semantic_docs(method, outcome, since, POOL):
+        for rid, vec in self._candidates(qvec, method, outcome, since):
             c = cosine(qvec, vec)
             if c > 0:
                 sem.append((-c, rid))

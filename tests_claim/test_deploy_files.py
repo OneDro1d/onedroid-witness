@@ -115,6 +115,26 @@ class JudgeManifest(unittest.TestCase):
         self.assertIn("claim-witness-judge-models", self.dep)
         self.assertNotIn("onedroid-witness-openrouter", self.signer)
         self.assertEqual([d for d in docs(self.text) if kind_of(d) in ("Secret", "ConfigMap")], [])
+class EmbedderManifest(unittest.TestCase):
+    """The semantic-search embedder on the api container (the live dev deployment had the first three set by hand), and the
+    vector dimension the pgvector index is built with. Never on the signer."""
+
+    def setUp(self):
+        text = (h.ROOT / "k8s" / "claim-dev.yaml").read_text()
+        dep = [d for d in docs(text) if kind_of(d) == "Deployment" and "name: claim-witness" in d][0]
+        self.api, rest = dep.split('args: ["signer", "serve"]')
+        self.signer = rest.split("      volumes:")[0]
+
+    def test_api_env(self):
+        for line in ('- {name: WITNESS_EMBEDDER_URL, value: "https://openrouter.ai/api/v1/embeddings"}',
+                     '- {name: WITNESS_EMBEDDER_MODEL, value: "openai/text-embedding-3-small"}',
+                     "- {name: WITNESS_EMBEDDER_KEY_FILE, value: /etc/claim-witness/judge-key/key}",
+                     '- {name: WITNESS_EMBEDDER_DIM, value: "1536"}'):
+            self.assertIn(line, self.api)
+        self.assertIn("{name: judge-key, mountPath: /etc/claim-witness/judge-key, readOnly: true}", self.api)
+        self.assertNotIn("WITNESS_EMBEDDER", self.signer)
+
+
 class B2b(unittest.TestCase):
     """(i) the fetcher wiring and the image digest in the manifest, names only; (f) Tesseract in the image."""
 

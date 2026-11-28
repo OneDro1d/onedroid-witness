@@ -107,7 +107,7 @@ and ships in the methods tarball. `claim_witness/judge.py` makes the model calls
 - **The model setup (BD2, M-20261127-WITNESS-MODELS WM-1, WM-3).** The model list is the ranking (at most 5, rank 1 first;
   `GET /v1/models`, public, lists it with `rank`, `kind`, `credits_per_run` and `rank_note`). `options.models` is exactly one of:
   - `{"count": 1..5, "require"?: 1..count}`: the top `count` models in rank order (the default `{count: 1}` is rank 1);
-  - `{"ids": [1 to 5 distinct ids], "require"?: 1..len, "max_credits_per_run"?: 1..1000}`: those models, in the order given.
+  - `{"ids": [1 to 5 distinct ids], "require"?: 1..len, "max_credits_per_run"?: 12..1000}`: those models, in the order given.
     An id in the list is listed; any other id must be a plain OpenRouter model id (`^[a-z0-9-]+/[a-z0-9._:-]+$`, no router,
     no `~` alias, no variant or free tier, no `openrouter/auto`) that OpenRouter's model catalogue lists with a price;
     it is a decision model when the catalogue gives it output modality `decisions`, else a chat model.
@@ -147,10 +147,12 @@ and ships in the methods tarball. `claim_witness/judge.py` makes the model calls
   24 h on, and the purge removes them.
 - **Attempts (§7.3).** Every judge run counts in the attempt table. That includes private runs with fresh salts (TS-21p),
   because the tag is computed on the plaintext claim. A judge claim is never answered from the object-only idempotency cache.
-- **Price (BD3, WM-4).** A judge answer's `price` has a `check` line (1 credit) and a `model-run` line of `ceil(10 × price_factor)`
-  for each listed model run made; an unlisted run's line is `ceil(usage.cost / US$0.001) + 2`, never above
-  `max_credits_per_run` (default 50), marked `unlisted: true` with its `cost_usd`. An unlisted model whose estimate (prompt
-  tokens + `max_tokens` at its OpenRouter prices, + 2) is above the cap is 422 `model-over-cap` before any model is called. A run that timed out or failed was still made, so it counts. `possible-injection`, `too-large`,
+- **Price (BD3, WM-4, rule of 28 Nov 2026).** A judge answer's `price` has a `check` line (1 credit) and a `model-run` line
+  for each model run made: `max(ceil(10 × price_factor), ceil(usage.cost × 1.055 × 2 / US$0.001))` for a listed model
+  (`ceil(10 × price_factor)` when the answer carries no `usage.cost`); an unlisted run's line is
+  `max(10, ceil(usage.cost × 1.055 × 2 / US$0.001)) + 2`, never above `max_credits_per_run` (default 50, 12 to 1000), marked
+  `unlisted: true` with its `cost_usd`. An unlisted model whose estimate (prompt tokens + `max_tokens` at its OpenRouter
+  prices, × 1.055 × 2, at least 10, + 2) is above the cap is 422 `model-over-cap` before any model is called. A run that timed out or failed was still made, so it counts. `possible-injection`, `too-large`,
   `unreadable` and `evidence-untrusted` make no run. The whole price object, for every method, is in "Price" below.
 - **The backend.** Any OpenAI-compatible `POST <base>/chat/completions`, configured by env only:
   - `WITNESS_JUDGE_BASE_URL`, for example `https://openrouter.ai/api/v1`, or the host's vLLM in standalone;
@@ -407,12 +409,29 @@ price: {credits, lines: [{item, credits, model?}, ...], fresh_observations?, reu
 ```
 
 - `lines` has a `check` line (1) for a mechanical check over objects and for every `judge.supports` claim; a `model-run` line
-  (with `model`) for each model run made, `ceil(10 × price_factor)` for a listed model, and for an unlisted one (any other
-  OpenRouter model, WM-4) `ceil(usage.cost / US$0.001) + 2` capped at `options.models.max_credits_per_run` (default 50),
-  with `unlisted: true` and `cost_usd` (the `usage.cost` OpenRouter reported; a failed call costs the run fee 2; an answer
-  without `usage.cost` costs the estimate, capped); and an `observation` line (5) for each fresh observation past the free
-  50 of the day. `credits` is the sum of the lines. With billing own-key a listed run is 0 and an unlisted run is the run fee
-  only, `{item: model-run, model, credits: 2, unlisted: true, paid_by: own-key}`.
+  (with `model`) for each model run made; and an `observation` line (5) for each fresh observation past the free 50 of the
+  day. `credits` is the sum of the lines.
+- The price of a model run (rule of 28 Nov 2026). A run billed on the witness's OpenRouter key costs twice what the call cost
+  us, with OpenRouter's 5.5% purchase fee, and at least the model's minimum:
+  `max(MIN_RUN, ceil(usage.cost × 1.055 × 2 / US$0.001))` credits, in decimal arithmetic. `usage.cost` is the US$
+  OpenRouter reports for that call; `MIN_RUN` is `ceil(model_run × price_factor)` (10 for a listed model of factor 1, the
+  `credits_per_run` of `GET /v1/models`; 10 for an unlisted model).
+  - A listed run: that number, with `cost_usd` on its line when the answer carried `usage.cost`. A run that timed out or
+    failed, or whose answer carries no `usage.cost` (the Decisions API may not report one), was still made and costs
+    `MIN_RUN`. Examples: a run that cost US$0.00005 costs 10 credits (0.1055 is under the minimum); a run that cost US$0.006
+    costs ceil(12.66) = 13 credits.
+  - An unlisted run (any other OpenRouter model, WM-4) adds the run fee 2, so it costs at least 12, never more than
+    `options.models.max_credits_per_run` (default 50, 12 to 1000; a cap under 12 is 422 `invalid-request`). Its line has
+    `unlisted: true` and `cost_usd`. A failed call costs the run fee 2; an answer without `usage.cost` costs the estimate,
+    capped. Example: an unlisted run that cost US$0.001 costs 10 + 2 = 12 credits; one that cost US$0.03 under the default cap
+    costs 50 (64 + 2 is above it).
+  - The estimate, made before any unlisted model is called, is prompt tokens + max_tokens at the model's OpenRouter prices,
+    `max(MIN_RUN, ceil(US$ × 1.055 × 2 / 0.001)) + 2`; above the cap the request is refused (422 `model-over-cap`, no
+    charge). A listed model without catalogue pricing estimates `MIN_RUN`.
+  - With billing own-key a listed run is 0 and an unlisted run is the run fee only,
+    `{item: model-run, model, credits: 2, unlisted: true, paid_by: own-key}`.
+- Sealing costs 0 credits while records are anchored on Base Sepolia (a test network). On Base mainnet a seal will cost 3x
+  the anchor's exact gas fee, shared over the batch's records, at least 1 credit. (A stated rule: no charge is coded.)
 - An answer from the object-only idempotency rule (item 5 under the order of checks) is a replay: `"replayed": true` beside
   the envelope and `price: {credits: 0, lines: []}`, since its record was already priced and the BFF charges a record once.
 - A mechanical check whose evidence includes a `url` or an `observation` has no `check` line: BD3 prices a check over objects
@@ -422,14 +441,16 @@ price: {credits, lines: [{item, credits, model?}, ...], fresh_observations?, reu
   `fresh_observations`, `reused_observations` and `free_left_today`.
 
 Examples: `match.exact` over two objects `{credits: 1, lines: [{item: check, credits: 1}]}`; `judge.supports` with two models
-of factors 1 and 2 `{credits: 31, lines: [check 1, model-run 10, model-run 20]}`; a `page.live` past the free quota
+of factors 1 and 2 whose answers carry no `usage.cost` `{credits: 31, lines: [check 1, model-run 10, model-run 20]}`, and the same two when the first call cost US$0.006 `{credits: 34, lines: [check 1, model-run 13, model-run 20]}`; a `page.live` past the free quota
 `{credits: 5, lines: [{item: observation, credits: 5}], fresh_observations: 1, reused_observations: 0, free_left_today: 0}`.
 
 `GET /v1/price` and `GET /v1/methods` publish the list: check 1, observation 5, model run 10, kept evidence 1 per MB-month,
-each model's `credits_per_run`, and the free fresh observations a day. `GET /v1/price` also states both model rules:
-`listed_models.rule` and `unlisted_models` (`rule`, `run_fee` 2, `credit_usd` "0.001", `max_credits_per_run`
-{default 50, min 1, max 1000}, `own_key`, `id_pattern`, `refused`). `GET /v1/models` (public) is the ranked list with the
-same rules. `WITNESS_PRICE_LIST_FILE` overrides the list;
+each model's `credits_per_run` (its minimum per run), and the free fresh observations a day. `GET /v1/price` also states both
+model rules: `listed_models` (`rule`, `pricing`, `markup` 2, `provider_fee` "0.055", `credit_usd` "0.001") and
+`unlisted_models` (`rule`, `run_fee` 2, `credit_usd` "0.001", `markup` 2, `provider_fee` "0.055", `min_per_run` 10,
+`max_credits_per_run` {default 50, min 12, max 1000}, `own_key`, `id_pattern`, `refused`), and the seal sentence under
+`seal`. `GET /v1/models` (public) is the ranked list with the same rules (`listed`, `unlisted`); its entries keep their
+shape. `WITNESS_PRICE_LIST_FILE` overrides the list;
 `WITNESS_OBSERVATION_PRICE`, when set, overrides its `observation`, so the two numbers never differ.
 
 ## Integration (v1/claim-integrate)
@@ -1245,6 +1266,16 @@ records, `mode=hybrid` (the default) answers the keyword results with `mode_used
 kept and by `embed_missing`; `hybrid` fuses the keyword and cosine rankings by reciprocal rank; if the embedder does not answer
 at query time, semantic is `503 embedder-unavailable` and hybrid is degraded as above.
 
+**The vector index** (decision 224). When the database offers the `vector` extension (pgvector; claim-pg on dev and prod does),
+the API ensures at every start the extension, a column `search_docs.embedding_vec vector(D)` and an HNSW index
+`search_docs_embedding_hnsw` (`vector_cosine_ops`), with D = `WITNESS_EMBEDDER_DIM` (default 1536, the length of
+`openai/text-embedding-3-small`), then fills the column from `real[]` for rows of length D. Every write fills both columns when
+the vector has length D (any other length goes to `real[]` only). The semantic candidates (also hybrid's semantic half) then come
+from the index, nearest 1000 first, and are ranked by exact cosine as before. Start-up says which: `claim-witness: vector index
+on (pgvector 0.8.7, search_docs.embedding_vec vector(1536), HNSW cosine, iterative scan); N row(s) filled` or `claim-witness:
+vector index off (<why>); semantic search ranks in Python`. Off (no pgvector, memory storage, another column dimension, D over
+2000), with a query vector of another length, or when the index query fails, search is exactly as before.
+
 ### Builder decisions, B7
 
 140. **Edges are written when a record is signed, in the same request**, from the predicate the witness has just built (for a
@@ -2042,3 +2073,30 @@ Losing the wrap key after a rotation means the signer cannot start on the sealed
      block is not part of the Idempotency-Key request hash, so a resend under the same key with a fresh block answers the
      first record, signs nothing and does not use the new nonce. The 24 h object-only replay still keys on `agent_key_id`,
      so a signed and an unsigned check never answer for each other.
+
+### Builder decision, the vector index for semantic search (224; branch feat/witness-pgvector from 832dfc9)
+
+224. **pgvector HNSW cosine index when the database offers it; `real[]` stays the source and the fallback** (Michal, 28 Nov:
+     "let's do the index for vector now"; supersedes the "later migration" of decision 150). `PostgresStorage.ensure_vector`
+     runs at every API start, not in a migration: a migration is recorded once, so a database that gained pgvector after
+     its migrations ran would never get the index; ensuring at start makes it appear on the next start. It checks
+     `pg_available_extensions`, then under the migration advisory lock runs `CREATE EXTENSION IF NOT EXISTS vector`,
+     `ALTER TABLE search_docs ADD COLUMN IF NOT EXISTS embedding_vec vector(D)` and `CREATE INDEX IF NOT EXISTS
+     search_docs_embedding_hnsw ... USING hnsw (embedding_vec vector_cosine_ops)`, and after that commits, fills
+     `embedding_vec` from `real[]` in SQL for rows of length D (at most 100,000 per start; a failure is logged, the index
+     stays on). D is `WITNESS_EMBEDDER_DIM` (default 1536; a bad value stops the start). It is off, with one start line and
+     no schema change, when pgvector is not offered, when the create is refused, when the column already has another
+     dimension (changing D needs an operator to drop the column) or when D is over 2000 (the HNSW limit for `vector`).
+     Writes fill `embedding_vec` only for a finite vector of length D; any other goes to `real[]` only, never an error.
+     The query runs in one transaction: `SET LOCAL hnsw.ef_search = 1000` (pgvector's maximum, and the candidate pool) and,
+     from pgvector 0.8, `SET LOCAL hnsw.iterative_scan = relaxed_order`, so the visibility, takedown and method / outcome /
+     since filters joined after the index cannot starve the answer; then `ORDER BY embedding_vec <=> query LIMIT 1000`. The
+     candidates are re-ranked in Python by the same exact cosine as before (ties by record id), so on a corpus of up to 1000
+     rows both paths answer the same order; past that the pool is the nearest 1000 instead of the newest 1000. The subject /
+     keyword / type filters, limit and offset still apply after the ranking, and hybrid still fuses by reciprocal rank.
+     Memory storage, a query vector of another length and a failed index query use the Python path. Tests:
+     `tests_claim/test_search_vector.py` (RED first). The pgserver wheel the suite uses ships pgvector 0.6.2 (not 0.8), so
+     the embedder suite runs there with the index on and, made off by a dimension over 2000, with it off; the parity test
+     (indexed answers equal the Python answers, ties included, and the index serves the ordering) runs only with
+     `WITNESS_TEST_PGVECTOR_URL` (a DSN on which the test may create databases). The 0.8 iterative scan is pinned by SQL
+     only: no pgvector 0.8 server was reachable to the builder.

@@ -16,7 +16,9 @@
            ARMARIUM_URL, ARMARIUM_TOKEN_FILE, ARMARIUM_CA_FILE, ARMARIUM_CASE (no URL: nothing is written to n-dim),
            NDIM_STORE_EVIDENCE (0), WITNESS_LINK_BASE (https://evidence.onedroid.ai), WITNESS_OPERATOR_ACCOUNTS (comma list).
            B7: WITNESS_EMBEDDER_URL (an OpenAI-compatible /v1/embeddings endpoint; unset: GET /v1/search mode=semantic answers
-           503 and mode=hybrid answers keyword results flagged degraded), WITNESS_EMBEDDER_MODEL, WITNESS_EMBEDDER_KEY_FILE.
+           503 and mode=hybrid answers keyword results flagged degraded), WITNESS_EMBEDDER_MODEL, WITNESS_EMBEDDER_KEY_FILE,
+           WITNESS_EMBEDDER_DIM (1536: the embedding length of the pgvector HNSW index ensured at start when the database
+           offers pgvector; README_CLAIM decision 224).
            NS-4A: WITNESS_KEYWORD_DENYLIST_FILE (one word a line: never a listed browse keyword; unset: none).
            NS-11: WITNESS_IMAGE_TEXT_MODELS_FILE (match.image-text's ordered transcriber list, with WITNESS_JUDGE_BASE_URL and
            WITNESS_JUDGE_API_KEY_FILE; unset: the method answers 503), WITNESS_IMAGE_TEXT_MAX_TOKENS (8192).
@@ -83,6 +85,7 @@ def run_api(env, signer_client, storage, attempt_key, master_key):
           f"{('notarized with profile ' + cfg.notary_own.profile) if cfg.notary_own else 'close unanchored (no own notary profile)'}",
           flush=True)
     witness = service.Witness(storage, signer_client, cfg)
+    print(search.vector_start(storage, env), flush=True)  # decision 224: before the backfills, so their writes fill the index
     try:  # B7: edges and search rows for records signed or kept before this version; idempotent, never fatal
         g, s = witness.graph.backfill(), witness.search.backfill()
         print(f"claim-witness: graph backfill {g['records']} record(s), {g['edges']} edge(s); search index +{s}; "

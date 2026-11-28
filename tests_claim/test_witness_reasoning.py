@@ -268,7 +268,7 @@ class EmptyAnswerStaysANote(Base):
         p, out = self.pred(judge_request(models={"ids": [UNLISTED_CHAT]}))
         price = self._assert_no_content_run(p, out, UNLISTED_CHAT)
         line = price["lines"][1]
-        self.assertEqual((line["model"], line["credits"], line["unlisted"], line["cost_usd"]), (UNLISTED_CHAT, 7, True, 0.0042))
+        self.assertEqual((line["model"], line["credits"], line["unlisted"], line["cost_usd"]), (UNLISTED_CHAT, 12, True, 0.0042))
 
 
 if __name__ == "__main__":
