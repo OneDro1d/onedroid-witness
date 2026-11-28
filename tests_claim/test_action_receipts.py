@@ -47,12 +47,12 @@ class Schema(unittest.TestCase):
         schemas.check(ACTION_TYPE, receipt_stmt(self.pred()), self.W)
         agent = {"agent": "agt_x", "agent_key_id": "ak_x", "agent_sig": "c2ln", "nonce": "nonce-0001", "agent_time": h.iso(h.T0)}
         schemas.check(ACTION_TYPE, receipt_stmt(self.pred(agent=agent)), self.W)
-        for a in ("keep", "share-create", "share-revoke", "takedown", "delete", "delete-evidence", "unlist",
+        for a in ("observe", "keep", "share-create", "share-revoke", "takedown", "delete", "delete-evidence", "unlist",
                   "agent-key-register", "agent-key-revoke", "witness-key-rotate"):
             schemas.check(ACTION_TYPE, receipt_stmt(self.pred(action=a)), self.W)
 
     def test_refusals(self):
-        bad = [self.pred(action="check"), self.pred(action="observe"), self.pred(at="yesterday"), self.pred(result=""),
+        bad = [self.pred(action="check"), self.pred(action="watch"), self.pred(at="yesterday"), self.pred(result=""),
                self.pred(agent={"agent": "agt_x"}), self.pred(account=None), self.pred(target=""),
                dict(self.pred(), extra=1), self.pred(witness=dict(self.W, key_id="other"))]
         for p in bad:
