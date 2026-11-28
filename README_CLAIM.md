@@ -1984,6 +1984,10 @@ The seed never leaves the signer process: no answer carries it and nothing print
 when `signer_keys` holds the latest key list's current key, else `WITNESS_SIGNING_KEY_FILE` (which must be current, as
 before); a sealed current key and no wrap key, or a wrong one, stops the signer with a message naming
 `WITNESS_SIGNER_WRAP_KEY_FILE`. Records signed before stay valid: the old key's validity window is in every later list.
+With `revoke`, that holds only for the old key's leaves sealed before `revoked_at`: a leaf it signed and not yet sealed fails
+key-validity (rule 12 unsealed, and once sealed its anchor is after the revocation). Seen on dev 28 Nov: the 24 Nov leaves seq
+2-146, from before the first batch (seq 147), were never sealed and fail since the admin rotated with revoke. Revoke only a key
+that may have leaked.
 
 The wrap key: Secret `claim-witness-signer-wrap`, key `key`, base64 of 32 random bytes, mounted into the signer container only
 (`k8s/claim-dev.yaml`, optional). Make it like the others:
