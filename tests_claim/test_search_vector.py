@@ -6,9 +6,9 @@ WITNESS_EMBEDDER_DIM (default 1536). Writes fill embedding_vec when the vector h
 fallback. Semantic candidates then come from the index (iterative scan, ef_search 1000) and are ranked exactly as before.
 Without the extension nothing fails, one start line says the vector index is off, and search behaves exactly as today.
 
-The test Postgres (pgserver wheel) has no pgvector, so the SQL and the decisions are pinned here with a recording connection,
-and the "off" path runs on real Postgres. The parity of the indexed path with the Python cosine path runs only against a
-pgvector Postgres named by WITNESS_TEST_PGVECTOR_URL (skipped otherwise)."""
+The SQL and the decisions are pinned here with a recording connection; the "off" path and (where the test server offers
+pgvector: the pgserver wheel ships 0.6.2) the "on" path run the embedder suite on real Postgres. The parity of the indexed path
+with the Python cosine path runs only against a pgvector Postgres named by WITNESS_TEST_PGVECTOR_URL (skipped otherwise)."""
 import contextlib
 import math
 import os
@@ -420,28 +420,56 @@ def tearDownModule():
     gpg.tearDownModule()
 
 
+def _offered(st):
+    return st._q("SELECT 1 FROM pg_available_extensions WHERE name = 'vector'", fetch="one") is not None
+
+
+def _columns(st):
+    return {r[0] for r in st._q("SELECT column_name FROM information_schema.columns WHERE table_name = 'search_docs'", fetch="all")}
+
+
 @skip_pg
 class PostgresWithoutPgvector(g.SearchWithEmbedder, unittest.TestCase):
-    """The whole embedder suite on real Postgres after ensure_vector found no pgvector: exactly today's behaviour."""
+    """The whole embedder suite on real Postgres with the vector index off: exactly today's behaviour, no schema change. Where
+    the test server has no pgvector it is off for that reason; where it has one (the pgserver wheel ships pgvector 0.6.2) it
+    is made off by a dimension over the HNSW limit, which is decided before any statement."""
 
     def make_storage(self):
         st = gpg.fresh_storage()
-        self.offered = st._q("SELECT 1 FROM pg_available_extensions WHERE name = 'vector'", fetch="one") is not None
-        got = st.ensure_vector(4)
-        self.ensured = got
+        self.offered = _offered(st)
+        self.dim = 3072 if self.offered else 4
+        self.ensured = st.ensure_vector(self.dim)
         return st
 
     def test_off_is_reported_and_nothing_is_added(self):
-        if self.offered:
-            self.skipTest("this test Postgres offers pgvector")
         self.assertFalse(self.ensured["on"])
         self.assertIsNone(self.s.storage.vector_dim)
-        cols = {r[0] for r in self.s.storage._q("SELECT column_name FROM information_schema.columns WHERE table_name = "
-                                                "'search_docs'", fetch="all")}
-        self.assertNotIn("embedding_vec", cols)
-        self.assertEqual(search_mod.vector_start(self.s.storage, {"WITNESS_EMBEDDER_DIM": "4"}),
-                         "claim-witness: vector index off (pgvector is not available on this database); semantic search "
-                         "ranks in Python")
+        self.assertNotIn("embedding_vec", _columns(self.s.storage))
+        why = ("WITNESS_EMBEDDER_DIM 3072: an HNSW index takes at most 2000 dimensions" if self.offered
+               else "pgvector is not available on this database")
+        self.assertEqual(search_mod.vector_start(self.s.storage, {"WITNESS_EMBEDDER_DIM": str(self.dim)}),
+                         f"claim-witness: vector index off ({why}); semantic search ranks in Python")
+        self.assertNotIn("embedding_vec", _columns(self.s.storage))
+
+
+@skip_pg
+class PostgresWithPgvector(g.SearchWithEmbedder, unittest.TestCase):
+    """The same suite on the index, when the test server offers pgvector (skipped where it does not)."""
+
+    def make_storage(self):
+        st = gpg.fresh_storage()
+        if not _offered(st):
+            self.skipTest("this test Postgres does not offer pgvector")
+        self.ensured = st.ensure_vector(4)
+        return st
+
+    def test_on_and_the_start_line(self):
+        self.assertTrue(self.ensured["on"], self.ensured)
+        self.assertEqual(self.s.storage.vector_dim, 4)
+        self.assertIn("embedding_vec", _columns(self.s.storage))
+        line = search_mod.vector_start(self.s.storage, {"WITNESS_EMBEDDER_DIM": "4"})  # a second start: idempotent
+        self.assertTrue(line.startswith(f"claim-witness: vector index on (pgvector {self.ensured['version']}, "
+                                        "search_docs.embedding_vec vector(4), HNSW cosine"), line)
 
 
 # --------------------------------------------------------------------- a pgvector Postgres (WITNESS_TEST_PGVECTOR_URL)
@@ -487,8 +515,9 @@ class PgvectorParity(SearchDecision):
         with st.lock:
             c = st._c()
             with c.transaction():
-                c.execute("SET LOCAL enable_seqscan = off")
-                plan = "\n".join(r[0] for r in c.execute("EXPLAIN " + pg_mod.near_sql(4, ""), ([1.0, 0.0, 0.0, 0.0], 1000)))
+                c.execute("SET LOCAL enable_seqscan = off")  # 7 rows: the planner would sort them; ask whether the index serves
+                plan = "\n".join(r[0] for r in c.execute("EXPLAIN SELECT record_id FROM search_docs ORDER BY embedding_vec <=> "
+                                                         "%s::real[]::vector(4) LIMIT 5", ([1.0, 0.0, 0.0, 0.0],)))
         self.assertIn("search_docs_embedding_hnsw", plan)
 
     def test_a_query_vector_of_another_length_takes_the_python_path(self):

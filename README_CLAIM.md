@@ -1266,6 +1266,16 @@ records, `mode=hybrid` (the default) answers the keyword results with `mode_used
 kept and by `embed_missing`; `hybrid` fuses the keyword and cosine rankings by reciprocal rank; if the embedder does not answer
 at query time, semantic is `503 embedder-unavailable` and hybrid is degraded as above.
 
+**The vector index** (decision 224). When the database offers the `vector` extension (pgvector; claim-pg on dev and prod does),
+the API ensures at every start the extension, a column `search_docs.embedding_vec vector(D)` and an HNSW index
+`search_docs_embedding_hnsw` (`vector_cosine_ops`), with D = `WITNESS_EMBEDDER_DIM` (default 1536, the length of
+`openai/text-embedding-3-small`), then fills the column from `real[]` for rows of length D. Every write fills both columns when
+the vector has length D (any other length goes to `real[]` only). The semantic candidates (also hybrid's semantic half) then come
+from the index, nearest 1000 first, and are ranked by exact cosine as before. Start-up says which: `claim-witness: vector index
+on (pgvector 0.8.7, search_docs.embedding_vec vector(1536), HNSW cosine, iterative scan); N row(s) filled` or `claim-witness:
+vector index off (<why>); semantic search ranks in Python`. Off (no pgvector, memory storage, another column dimension, D over
+2000), with a query vector of another length, or when the index query fails, search is exactly as before.
+
 ### Builder decisions, B7
 
 140. **Edges are written when a record is signed, in the same request**, from the predicate the witness has just built (for a
@@ -2063,3 +2073,30 @@ Losing the wrap key after a rotation means the signer cannot start on the sealed
      block is not part of the Idempotency-Key request hash, so a resend under the same key with a fresh block answers the
      first record, signs nothing and does not use the new nonce. The 24 h object-only replay still keys on `agent_key_id`,
      so a signed and an unsigned check never answer for each other.
+
+### Builder decision, the vector index for semantic search (224; branch feat/witness-pgvector from 832dfc9)
+
+224. **pgvector HNSW cosine index when the database offers it; `real[]` stays the source and the fallback** (Michal, 28 Nov:
+     "let's do the index for vector now"; supersedes the "later migration" of decision 150). `PostgresStorage.ensure_vector`
+     runs at every API start, not in a migration: a migration is recorded once, so a database that gained pgvector after
+     its migrations ran would never get the index; ensuring at start makes it appear on the next start. It checks
+     `pg_available_extensions`, then under the migration advisory lock runs `CREATE EXTENSION IF NOT EXISTS vector`,
+     `ALTER TABLE search_docs ADD COLUMN IF NOT EXISTS embedding_vec vector(D)` and `CREATE INDEX IF NOT EXISTS
+     search_docs_embedding_hnsw ... USING hnsw (embedding_vec vector_cosine_ops)`, and after that commits, fills
+     `embedding_vec` from `real[]` in SQL for rows of length D (at most 100,000 per start; a failure is logged, the index
+     stays on). D is `WITNESS_EMBEDDER_DIM` (default 1536; a bad value stops the start). It is off, with one start line and
+     no schema change, when pgvector is not offered, when the create is refused, when the column already has another
+     dimension (changing D needs an operator to drop the column) or when D is over 2000 (the HNSW limit for `vector`).
+     Writes fill `embedding_vec` only for a finite vector of length D; any other goes to `real[]` only, never an error.
+     The query runs in one transaction: `SET LOCAL hnsw.ef_search = 1000` (pgvector's maximum, and the candidate pool) and,
+     from pgvector 0.8, `SET LOCAL hnsw.iterative_scan = relaxed_order`, so the visibility, takedown and method / outcome /
+     since filters joined after the index cannot starve the answer; then `ORDER BY embedding_vec <=> query LIMIT 1000`. The
+     candidates are re-ranked in Python by the same exact cosine as before (ties by record id), so on a corpus of up to 1000
+     rows both paths answer the same order; past that the pool is the nearest 1000 instead of the newest 1000. The subject /
+     keyword / type filters, limit and offset still apply after the ranking, and hybrid still fuses by reciprocal rank.
+     Memory storage, a query vector of another length and a failed index query use the Python path. Tests:
+     `tests_claim/test_search_vector.py` (RED first). The pgserver wheel the suite uses ships pgvector 0.6.2 (not 0.8), so
+     the embedder suite runs there with the index on and, made off by a dimension over 2000, with it off; the parity test
+     (indexed answers equal the Python answers, ties included, and the index serves the ordering) runs only with
+     `WITNESS_TEST_PGVECTOR_URL` (a DSN on which the test may create databases). The 0.8 iterative scan is pinned by SQL
+     only: no pgvector 0.8 server was reachable to the builder.

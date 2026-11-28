@@ -5,6 +5,7 @@ At start (storage.from_env) the first connection is retried with bounded backoff
 API and the signer may start before claim-pg resolves. Each attempt is logged without the DSN; after the bound the process
 exits."""
 import json
+import math
 import pathlib
 import sys
 import threading
@@ -18,6 +19,64 @@ from .storage import (BATCH_FIELDS, EDGE_FIELDS, JOB_FIELDS, KEPT_FIELDS, NDIM_C
 
 MIGRATIONS = pathlib.Path(__file__).resolve().parent / "migrations"
 MIGRATION_LOCK = 0x636C6169  # "clai": the advisory lock key the migration holds
+
+
+HNSW_MAX_DIM = 2000  # pgvector: an HNSW index on `vector` takes at most 2000 dimensions
+EF_SEARCH = 1000  # pgvector's maximum; at least search.POOL, so on a corpus of up to 1000 rows the index returns them all
+VECTOR_BACKFILL_LIMIT = 100000  # rows filled from real[] per start (bounded)
+
+
+def _dim(dim):
+    if not isinstance(dim, int) or isinstance(dim, bool) or dim < 1:
+        raise ValueError("dim: a positive integer")
+    return dim
+
+
+def vector_ddl(dim):
+    """What ensure_vector runs (idempotent): the extension, the column, the HNSW cosine index."""
+    d = _dim(dim)
+    return ["CREATE EXTENSION IF NOT EXISTS vector",
+            f"ALTER TABLE search_docs ADD COLUMN IF NOT EXISTS embedding_vec vector({d})",
+            "CREATE INDEX IF NOT EXISTS search_docs_embedding_hnsw ON search_docs USING hnsw (embedding_vec vector_cosine_ops)"]
+
+
+def vector_backfill_sql(dim, limit):
+    """Fill embedding_vec from real[] for rows whose embedding has length D (bounded; the cast is done by Postgres)."""
+    d = _dim(dim)
+    return (f"UPDATE search_docs SET embedding_vec = embedding::vector({d}) WHERE record_id IN (SELECT record_id FROM search_docs "
+            f"WHERE embedding_vec IS NULL AND embedding IS NOT NULL AND cardinality(embedding) = {d} ORDER BY record_id "
+            f"LIMIT {int(limit)})")
+
+
+def _version(text):
+    try:
+        return tuple(int(x) for x in str(text).split(".")[:2])
+    except ValueError:
+        return (0, 0)
+
+
+def vector_query_settings(version):
+    """The SET LOCAL lines before an indexed query: ef_search at its maximum and, from pgvector 0.8, the iterative scan (so the
+    filters joined after the index cannot starve the answer)."""
+    out = [f"SET LOCAL hnsw.ef_search = {EF_SEARCH}"]
+    if _version(version) >= (0, 8):
+        out.append("SET LOCAL hnsw.iterative_scan = relaxed_order")
+    return out
+
+
+def near_sql(dim, flt):
+    """The indexed candidate query: the same filters as semantic_docs, nearest first by cosine distance."""
+    return ("SELECT d.record_id, d.embedding FROM search_docs d JOIN kept_records k ON k.record_id = d.record_id "
+            "WHERE k.visibility = 'public' AND k.taken_down_at IS NULL AND d.embedding_vec IS NOT NULL" + flt
+            + f" ORDER BY d.embedding_vec <=> %s::real[]::vector({_dim(dim)}) LIMIT %s")
+
+
+def _vec_arg(embedding, dim):
+    """The value for embedding_vec: the embedding when it has length D and every value is finite, else None (real[] only)."""
+    if not embedding or dim is None or len(embedding) != dim:
+        return None
+    vals = [float(x) for x in embedding]
+    return vals if all(math.isfinite(x) for x in vals) else None
 
 
 def _why(e, dsn):
@@ -54,6 +113,8 @@ class PostgresStorage(Storage):
         self.dsn = dsn
         self.lock = threading.RLock()
         self.conn = None
+        self.vector_dim = None  # set by ensure_vector when the HNSW index is on (README_CLAIM decision 224)
+        self.vector_version = None
 
     def _c(self):
         if self.conn is None or self.conn.closed or self.conn.broken:
@@ -90,6 +151,45 @@ class PostgresStorage(Storage):
                         continue
                     c.execute(f.read_text(encoding="utf-8"))
                     c.execute("INSERT INTO schema_migrations (name) VALUES (%s)", (f.name,))
+
+    def ensure_vector(self, dim):
+        """Decision 224: at every API start (not in a migration: a migration is recorded once, and pgvector may be installed on
+        the server after it ran), when the database offers `vector`, ensure the extension, search_docs.embedding_vec vector(dim)
+        and its HNSW cosine index under the migration lock, then fill the column from real[] (bounded, after the DDL committed,
+        non-fatal). Never raises: anything that stops it leaves the index off and search on today's Python path.
+        Returns {"on", "reason" | "version", "dim", "filled", "backfill_error"}."""
+        self.vector_dim = self.vector_version = None
+        try:
+            d = _dim(dim)
+        except ValueError as e:
+            return {"on": False, "reason": str(e)}
+        if d > HNSW_MAX_DIM:
+            return {"on": False, "reason": f"WITNESS_EMBEDDER_DIM {d}: an HNSW index takes at most {HNSW_MAX_DIM} dimensions"}
+        try:
+            if self._q("SELECT default_version FROM pg_available_extensions WHERE name = 'vector'", fetch="one") is None:
+                return {"on": False, "reason": "pgvector is not available on this database"}
+            ddl = vector_ddl(d)
+            with self.lock:
+                c = self._c()
+                with c.transaction():
+                    c.execute("SELECT pg_advisory_xact_lock(%s)", (MIGRATION_LOCK,))
+                    c.execute(ddl[0])
+                    col = c.execute("SELECT format_type(atttypid, atttypmod) FROM pg_attribute WHERE attrelid = "
+                                    "'search_docs'::regclass AND attname = 'embedding_vec' AND NOT attisdropped").fetchone()
+                    if col is not None and col[0] != f"vector({d})":
+                        return {"on": False, "reason": f"search_docs.embedding_vec is {col[0]}, WITNESS_EMBEDDER_DIM is {d}"}
+                    for sql in ddl[1:]:
+                        c.execute(sql)
+                    version = c.execute("SELECT extversion FROM pg_extension WHERE extname = 'vector'").fetchone()[0]
+        except Exception as e:
+            return {"on": False, "reason": f"{type(e).__name__} while creating it"}
+        self.vector_dim, self.vector_version = d, version
+        out = {"on": True, "version": version, "dim": d, "filled": 0, "backfill_error": None}
+        try:
+            out["filled"] = max(self._q(vector_backfill_sql(d, VECTOR_BACKFILL_LIMIT)) or 0, 0)
+        except Exception as e:
+            out["backfill_error"] = type(e).__name__
+        return out
 
     def applied_migrations(self):
         return [r[0] for r in self._q("SELECT name FROM schema_migrations ORDER BY name", fetch="all")]
@@ -543,10 +643,18 @@ class PostgresStorage(Storage):
 
     def put_search_doc(self, record_id, body, tokens, embedding=None):
         """The tokens are plain alphanumeric words already normalised in Python, so the tsvector and the query parse them the
-        same way on both storage backends."""
-        self._q("INSERT INTO search_docs (record_id, body, fts, embedding) VALUES (%s, %s, to_tsvector('simple', %s), %s::real[]) "
-                "ON CONFLICT (record_id) DO UPDATE SET body = EXCLUDED.body, fts = EXCLUDED.fts, embedding = EXCLUDED.embedding",
-                (record_id, body, " ".join(tokens), list(embedding) if embedding else None))
+        same way on both storage backends. With the vector index on, embedding_vec gets the same vector when it has length D
+        (decision 224); another length goes to real[] only."""
+        emb = list(embedding) if embedding else None
+        if self.vector_dim is None:
+            self._q("INSERT INTO search_docs (record_id, body, fts, embedding) VALUES (%s, %s, to_tsvector('simple', %s), "
+                    "%s::real[]) ON CONFLICT (record_id) DO UPDATE SET body = EXCLUDED.body, fts = EXCLUDED.fts, "
+                    "embedding = EXCLUDED.embedding", (record_id, body, " ".join(tokens), emb))
+            return
+        self._q("INSERT INTO search_docs (record_id, body, fts, embedding, embedding_vec) VALUES (%s, %s, to_tsvector('simple', %s), "
+                f"%s::real[], %s::real[]::vector({self.vector_dim})) ON CONFLICT (record_id) DO UPDATE SET body = EXCLUDED.body, "
+                "fts = EXCLUDED.fts, embedding = EXCLUDED.embedding, embedding_vec = EXCLUDED.embedding_vec",
+                (record_id, body, " ".join(tokens), emb, _vec_arg(emb, self.vector_dim)))
 
     def get_search_doc(self, record_id):
         r = self._q("SELECT record_id, body, embedding FROM search_docs WHERE record_id = %s", (record_id,), fetch="one")
@@ -556,7 +664,11 @@ class PostgresStorage(Storage):
         self._q("DELETE FROM search_docs WHERE record_id = %s", (record_id,))
 
     def set_embedding(self, record_id, embedding):
-        self._q("UPDATE search_docs SET embedding = %s::real[] WHERE record_id = %s", (list(embedding), record_id))
+        if self.vector_dim is None:
+            self._q("UPDATE search_docs SET embedding = %s::real[] WHERE record_id = %s", (list(embedding), record_id))
+            return
+        self._q(f"UPDATE search_docs SET embedding = %s::real[], embedding_vec = %s::real[]::vector({self.vector_dim}) "
+                "WHERE record_id = %s", (list(embedding), _vec_arg(embedding, self.vector_dim), record_id))
 
     def docs_missing_embedding(self, limit):
         return [(r[0], r[1]) for r in self._q("SELECT record_id, body FROM search_docs WHERE embedding IS NULL ORDER BY record_id "
@@ -675,3 +787,21 @@ class PostgresStorage(Storage):
                        "WHERE k.visibility = 'public' AND k.taken_down_at IS NULL AND d.embedding IS NOT NULL" + flt
                        + " ORDER BY k.kept_at DESC, k.record_id LIMIT %s", (*fargs, int(limit)), fetch="all")
         return [(r[0], [float(x) for x in r[1]]) for r in rows]
+
+    def semantic_docs_near(self, qvec, method, outcome, since, limit):
+        """Decision 224: the same candidates as semantic_docs, nearest first from the HNSW index (one transaction, so the SET
+        LOCAL lines hold for this query only). The rows carry the real[] embedding; search ranks them exactly as before."""
+        flt, fargs = self._filters(method, outcome, since)
+        with self.lock:
+            for attempt in (0, 1):
+                try:
+                    c = self._c()
+                    with c.transaction():
+                        for s in vector_query_settings(self.vector_version):
+                            c.execute(s)
+                        rows = c.execute(near_sql(self.vector_dim, flt), (*fargs, [float(x) for x in qvec], int(limit))).fetchall()
+                    return [(r[0], [float(x) for x in r[1]]) for r in rows]
+                except psycopg.OperationalError:
+                    self.conn = None
+                    if attempt:
+                        raise

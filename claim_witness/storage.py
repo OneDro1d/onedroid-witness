@@ -117,6 +117,10 @@ class Storage:
     def docs_missing_embedding(self, limit): raise NotImplementedError
     def search_records(self, tokens, method, outcome, since, account, limit, offset, only=None): raise NotImplementedError
     def semantic_docs(self, method, outcome, since, limit): raise NotImplementedError
+    # Decision 224: a vector index of dimension vector_dim (None: none; only PostgresStorage.ensure_vector turns it on), and the
+    # same candidates as semantic_docs, nearest to qvec first
+    vector_dim = None
+    def semantic_docs_near(self, qvec, method, outcome, since, limit): raise NotImplementedError
     # NS-4A, browse (migration 009_browse.sql): subjects, each public kept record's subjects (with the URL as written),
     # keywords and type, in their order; unlisted_records. browse_snapshot reads LISTED records only (V34).
     def put_browse(self, record_id, subjects, links, words, rtype): raise NotImplementedError
