@@ -10,7 +10,13 @@ CLAIM_TYPE = "https://onedroid.ai/witness/claim/v1"
 OBSERVATION_TYPE = "https://onedroid.ai/witness/observation/v1"
 BATCH_TYPE = "https://onedroid.ai/witness/batch-header/v1"
 KEYLIST_TYPE = "https://onedroid.ai/witness/key-list/v1"
-SIGNABLE = (CLAIM_TYPE, OBSERVATION_TYPE, BATCH_TYPE)
+# M-20261128-SIGNER-KEYS B1: the signed receipt of a witness action (a check and an observation are their own receipts)
+ACTION_TYPE = "https://onedroid.ai/witness/action/v1"
+ACTIONS = ("keep", "share-create", "share-revoke", "takedown", "delete", "delete-evidence", "unlist", "agent-key-register",
+           "agent-key-revoke", "witness-key-rotate")
+ACTION_KEYS = ("action", "target", "account", "agent", "at", "result", "witness")
+AGENT_FIELDS = ("agent", "agent_key_id", "agent_sig", "nonce", "agent_time")
+SIGNABLE = (CLAIM_TYPE, OBSERVATION_TYPE, BATCH_TYPE, ACTION_TYPE)
 
 PUBLIC_KEYS = ("visibility", "claim", "statement", "evidence", "method", "finding", "outcome", "reason", "detail", "limits",
                "judgment", "attempt", "relied_on", "submitter", "options_used", "witnessed_at", "witness")
@@ -201,6 +207,30 @@ def check_batch_header(header, witness=None):
         _need(header["key_id"] == witness["key_id"], "key_id is not the signer's key")
 
 
+def check_action(stmt, witness=None):
+    """B1: {action, target, account, agent: null | the five agent fields, at, result, witness}; subject "action" with
+    digest H(canonical predicate)."""
+    check_statement(stmt, ACTION_TYPE, "action")
+    p = stmt["predicate"]
+    _keys(p, ACTION_KEYS, "action predicate")
+    _need(p["action"] in ACTIONS, f"action: one of {list(ACTIONS)}")
+    _str(p["target"], "target", 4096)
+    _str(p["account"], "account", 256)
+    _str(p["result"], "result", 200)
+    _time(p["at"], "at")
+    if p["agent"] is not None:
+        _keys(p["agent"], AGENT_FIELDS, "agent")
+        for k in AGENT_FIELDS:
+            _str(p["agent"][k], f"agent.{k}", 512)
+    _keys(p["witness"], ("id", "key_id", "key_list_seq"), "witness")
+    _int(p["witness"]["key_list_seq"], "witness.key_list_seq", 1)
+    if witness is not None:
+        _need(p["witness"]["id"] == witness["id"], "witness.id is not this witness")
+        _need(p["witness"]["key_id"] == witness["key_id"], "witness.key_id is not the signer's key")
+        _need(p["witness"]["key_list_seq"] == witness["key_list_seq"], "witness.key_list_seq is not the current key list")
+    _need(stmt["subject"][0]["digest"]["sha256"] == ids.sha256_hex(jcs.canonical(p)), "subject digest must be H(canonical predicate)")
+
+
 def check(predicate_type, payload, witness=None):
     """Raise SchemaError unless payload is a valid payload of predicate_type (and canonicalisable: integers only)."""
     _need(predicate_type in SIGNABLE, f"predicateType {predicate_type!r} is not signed by this signer")
@@ -212,5 +242,7 @@ def check(predicate_type, payload, witness=None):
         check_claim(payload, witness)
     elif predicate_type == OBSERVATION_TYPE:
         check_observation(payload, witness)
+    elif predicate_type == ACTION_TYPE:
+        check_action(payload, witness)
     else:
         check_batch_header(payload, witness)

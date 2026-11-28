@@ -154,15 +154,46 @@ class PostgresStorage(Storage):
         r = self._q("SELECT tier FROM signing_log WHERE payload_id = %s ORDER BY seq LIMIT 1", (payload_id,), fetch="one")
         return r[0] if r else None
 
+    AGENT_KEY_COLS = ("agent_key_id", "account", "agent", "public_key", "created_at", "label", "revoked_at")
+
     def add_agent_key(self, row):
-        self._q("INSERT INTO agent_keys (agent_key_id, account, agent, public_key, created_at) VALUES (%s, %s, %s, %s, %s) "
+        # 010_agent_keys: a re-registration never changes the label and never un-revokes (DO NOTHING)
+        self._q("INSERT INTO agent_keys (agent_key_id, account, agent, public_key, created_at, label) VALUES (%s, %s, %s, %s, %s, %s) "
                 "ON CONFLICT (agent_key_id) DO NOTHING",
-                (row["agent_key_id"], row["account"], row["agent"], row["public_key"], int(row["created_at"])))
+                (row["agent_key_id"], row["account"], row["agent"], row["public_key"], int(row["created_at"]), row.get("label")))
 
     def get_agent_key(self, agent_key_id):
-        r = self._q("SELECT agent_key_id, account, agent, public_key, created_at FROM agent_keys WHERE agent_key_id = %s",
-                    (agent_key_id,), fetch="one")
-        return dict(zip(("agent_key_id", "account", "agent", "public_key", "created_at"), r)) if r else None
+        r = self._q(f"SELECT {', '.join(self.AGENT_KEY_COLS)} FROM agent_keys WHERE agent_key_id = %s", (agent_key_id,), fetch="one")
+        return dict(zip(self.AGENT_KEY_COLS, r)) if r else None
+
+    def agent_keys_of(self, account):
+        return [dict(zip(self.AGENT_KEY_COLS, r)) for r in self._q(
+            f"SELECT {', '.join(self.AGENT_KEY_COLS)} FROM agent_keys WHERE account = %s ORDER BY created_at DESC, agent_key_id",
+            (account,), fetch="all")]
+
+    def revoke_agent_key(self, agent_key_id, at):
+        return self._q("UPDATE agent_keys SET revoked_at = %s WHERE agent_key_id = %s AND revoked_at IS NULL",
+                       (int(at), agent_key_id)) == 1
+
+    def put_signer_key(self, row):
+        try:
+            self._q("INSERT INTO signer_keys (key_id, witness_id, sealed, created_at) VALUES (%s, %s, %s, %s)",
+                    (row["key_id"], row["witness_id"], bytes(row["sealed"]), int(row["created_at"])))
+        except psycopg.errors.UniqueViolation:
+            raise Conflict(f"signer key {row['key_id']} exists") from None
+
+    def get_signer_key(self, key_id):
+        r = self._q("SELECT key_id, witness_id, sealed, created_at FROM signer_keys WHERE key_id = %s", (key_id,), fetch="one")
+        return {"key_id": r[0], "witness_id": r[1], "sealed": bytes(r[2]), "created_at": r[3]} if r else None
+
+    def add_action_receipt(self, row):
+        self._q("INSERT INTO action_receipts (receipt_id, action, subject_kind, subject, envelope, at) VALUES (%s, %s, %s, %s, %s, %s)",
+                (row["receipt_id"], row["action"], row["subject_kind"], row["subject"], json.dumps(row["envelope"]), int(row["at"])))
+
+    def action_receipts(self, subject_kind, subject):
+        return [json.loads(r[0]) for r in self._q(
+            "SELECT envelope FROM action_receipts WHERE subject_kind = %s AND subject = %s ORDER BY seq", (subject_kind, subject),
+            fetch="all")]
 
     def use_nonce(self, agent_key_id, nonce, at, window):
         r = self._q("INSERT INTO nonces (agent_key_id, nonce, at) VALUES (%s, %s, %s) "

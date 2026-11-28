@@ -33,6 +33,18 @@ B3 (kept records, SPEC §3 and DECISIONS BD1; claim_witness/records.py, sealer.p
     POST   /v1/records/{id}/takedown          owner or operator: hide the record and its bundle (the seal stays)
     POST   /v1/records/{id}/unlist            (NS-4A) operator: the record leaves every browse list and count
 
+M-20261128-SIGNER-KEYS (README_CLAIM.md "Agent keys, action receipts and witness key rotation"):
+
+    GET    /v1/agent-keys                     the caller's agent keys, newest first, revoked included
+    POST   /v1/agent-keys/{id}/revoke         owner: revoke a key {reason?}
+    GET    /v1/agent-keys/{id}                open: {agent_key_id, agent, public_key, created_at, revoked_at}
+    GET    /v1/agent-keys/{id}/actions        owner: the key's register and revoke receipts
+    GET    /v1/records/{id}/actions           the record's signed action receipts (reader rule of GET /v1/records/{id})
+    GET    /v1/admin/witness-keys             operator: the witness agent type, its current key and key list
+    POST   /v1/admin/witness-keys/rotate      operator: a new witness key made inside the signer {reason?, revoke?}
+    X-OneDroid-Agent (or the JSON body field `agent`): the agent block on checks, observe, keep, shares, share revoke, takedown,
+    delete and delete-evidence; never logged.
+
 NS-4A browse (claim_witness/browse.py), public, GET only, no credential read: /v1/browse/subjects, /v1/browse/subjects/{sid},
 /v1/browse/keywords, /v1/browse/keywords/{word}, /v1/browse/categories, /v1/browse/records/{id}.
 
@@ -59,7 +71,10 @@ KEYLIST_PATH = re.compile(r"^/v1/key-lists/([0-9]{1,9})$")
 OBS_PATH = re.compile(r"^/v1/observations/([0-9a-f]{64})$")
 OBS_FILE_PATH = re.compile(r"^/v1/observations/([0-9a-f]{64})/files/([A-Za-z0-9][A-Za-z0-9._-]{0,63})$")
 REC_PATH = re.compile(r"^/v1/records/([0-9a-f]{64})$")
-REC_SUB = re.compile(r"^/v1/records/([0-9a-f]{64})/(seal|bundle|shares|keep|takedown|evidence|graph|unlist)$")
+REC_SUB = re.compile(r"^/v1/records/([0-9a-f]{64})/(seal|bundle|shares|keep|takedown|evidence|graph|unlist|actions)$")
+AK_PATH = re.compile(r"^/v1/agent-keys/(ak_[0-9a-f]{32})$")
+AK_SUB = re.compile(r"^/v1/agent-keys/(ak_[0-9a-f]{32})/(revoke|actions)$")
+AGENT_HEADER = "X-OneDroid-Agent"  # A4: never logged (log_message prints method, path and status only)
 REC_EVIDENCE = re.compile(r"^/v1/records/([0-9a-f]{64})/evidence/([0-9a-f]{64})$")
 REC_SHARE = re.compile(r"^/v1/records/([0-9a-f]{64})/shares/(tok_[0-9a-f]{16})$")
 
@@ -237,6 +252,8 @@ def make_handler(witness, auth):
                                                           self._token()))
             if m and m.group(2) == "shares":
                 return self._send(200, rec.share_list(auth.account("GET", path, b"", self.headers), m.group(1)))
+            if m and m.group(2) == "actions":  # B3: the record's signed action receipts (reader rule of GET /v1/records/{id})
+                return self._send(200, rec.actions_view(self._maybe_account(path), m.group(1), self._token()))
             if path.startswith("/v1/records/"):
                 raise WitnessError(404, "not-found", f"no route GET {path}")
             return None
@@ -262,6 +279,16 @@ def make_handler(witness, auth):
                     return self._send(200, witness.models_view())
                 if path == "/.well-known/witness.json":
                     return self._send(200, witness.well_known())
+                if path == "/v1/agent-keys":  # A3: the caller's own keys
+                    return self._send(200, witness.list_agent_keys(auth.account("GET", path, b"", self.headers)))
+                m = AK_PATH.match(path)
+                if m:  # A3: open, so any verifier can fetch a key
+                    return self._send(200, witness.agent_key_view(m.group(1)))
+                m = AK_SUB.match(path)
+                if m and m.group(2) == "actions":
+                    return self._send(200, witness.agent_key_actions(auth.account("GET", path, b"", self.headers), m.group(1)))
+                if path == "/v1/admin/witness-keys":  # C4: operator accounts only
+                    return self._send(200, witness.witness_keys_view(auth.account("GET", path, b"", self.headers)))
                 m = KEYLIST_PATH.match(path)
                 if m:
                     return self._send(200, witness.key_list(int(m.group(1))))
@@ -293,15 +320,16 @@ def make_handler(witness, auth):
             try:
                 raw = self._read_body()
                 acct = auth.account("DELETE", path, raw, self.headers)
+                agent = self.headers.get(AGENT_HEADER)  # A4: a DELETE carries the agent block in the header
                 m = REC_PATH.match(path)
                 if m:
-                    return self._send(200, witness.records.delete(acct, m.group(1)))
+                    return self._send(200, witness.records.delete(acct, m.group(1), agent_header=agent))
                 m = REC_SUB.match(path)
                 if m and m.group(2) == "evidence":
-                    return self._send(200, witness.records.delete_evidence(acct, m.group(1)))
+                    return self._send(200, witness.records.delete_evidence(acct, m.group(1), agent_header=agent))
                 m = REC_SHARE.match(path)
                 if m:
-                    return self._send(200, witness.records.share_revoke(acct, m.group(1), m.group(2)))
+                    return self._send(200, witness.records.share_revoke(acct, m.group(1), m.group(2), agent_header=agent))
                 raise WitnessError(404, "not-found", f"no route DELETE {path}")
             except WitnessError as e:
                 self._error(e)
@@ -313,15 +341,17 @@ def make_handler(witness, auth):
             raw = self._read_body()
             acct = auth.account("POST", path, raw, self.headers)
             rid, what = m.group(1), m.group(2)
+            agent = self.headers.get(AGENT_HEADER)  # A4: or the body field `agent`, never both
             if what == "keep":
                 body, parts = parse_body(self.headers.get("Content-Type"), raw)
-                self._send(200, witness.records.keep(acct, rid, body, parts))
+                self._send(200, witness.records.keep(acct, rid, body, parts, agent_header=agent))
             elif what == "shares":
-                self._send(200, witness.records.share_create(acct, rid, self._json_or_empty(raw)))
+                self._send(200, witness.records.share_create(acct, rid, self._json_or_empty(raw), agent_header=agent))
             elif what == "unlist":  # NS-4A: an operator account only (V37)
+                witness.no_agent(agent, "unlist")
                 self._send(200, witness.browse.unlist(acct, rid, self._json_or_empty(raw)))
             else:
-                self._send(200, witness.records.takedown(acct, rid, self._json_or_empty(raw)))
+                self._send(200, witness.records.takedown(acct, rid, self._json_or_empty(raw), agent_header=agent))
             return True
 
         def do_POST(self):
@@ -329,21 +359,32 @@ def make_handler(witness, auth):
             try:
                 if path.startswith("/v1/records/") and self._records_post(path):
                     return
-                if path not in ("/v1/witness", "/v1/agent-keys", "/v1/observe"):
+                ak = AK_SUB.match(path)
+                if path not in ("/v1/witness", "/v1/agent-keys", "/v1/observe", "/v1/admin/witness-keys/rotate") \
+                        and not (ak and ak.group(2) == "revoke"):
                     self._read_body()
                     raise WitnessError(404, "not-found", f"no route POST {path}")
                 raw = self._read_body()
                 acct = auth.account("POST", path, raw, self.headers)
-                if path == "/v1/agent-keys":
+                agent = self.headers.get(AGENT_HEADER)
+                if path == "/v1/agent-keys":  # A3: a person adds a key; no agent block
+                    witness.no_agent(agent, "agent-key-register")
                     return self._send(200, witness.register_agent_key(acct, _json(raw)))
+                if ak:
+                    witness.no_agent(agent, "agent-key-revoke")
+                    return self._send(200, witness.revoke_agent_key(acct, ak.group(1), self._json_or_empty(raw)))
+                if path == "/v1/admin/witness-keys/rotate":  # C4: operator accounts only
+                    witness.no_agent(agent, "witness-key-rotate")
+                    return self._send(200, witness.rotate_witness_key(acct, self._json_or_empty(raw)))
                 # own model key (C1): X-Witness-Model-Key is read on these two routes only and handed to the service, which
                 # uses it only with options.billing own-key; it is never logged (log_message prints method, path, status)
                 model_key = self.headers.get(MODEL_KEY_HEADER)
                 if path == "/v1/observe":
-                    status, out, headers = witness.observe(acct, _json(raw), model_key=model_key)
+                    status, out, headers = witness.observe(acct, _json(raw), model_key=model_key, agent_header=agent)
                     return self._send(status, out, headers)
                 body, parts = parse_body(self.headers.get("Content-Type"), raw)
-                status, out, headers = witness.submit(acct, body, parts, self.headers.get("Idempotency-Key"), model_key=model_key)
+                status, out, headers = witness.submit(acct, body, parts, self.headers.get("Idempotency-Key"), model_key=model_key,
+                                                      agent_header=agent)
                 self._send(status, out, headers)
             except WitnessError as e:
                 self._error(e)

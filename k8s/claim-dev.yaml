@@ -180,6 +180,9 @@ spec:
             - {name: WITNESS_KEY_ID, value: "witness:onedroid-dev:2026a"}
             - {name: WITNESS_SIGNER_SOCKET, value: /run/claim-witness/signer.sock}
             - {name: WITNESS_SIGNING_KEY_FILE, value: /etc/claim-witness/signing/key}
+            # M-20261128-SIGNER-KEYS C2: the wrap key that seals keys made by an admin rotation (Secret claim-witness-signer-wrap,
+            # key `key`, 32 bytes base64). Optional: without the Secret the signer runs as before and rotation answers 503.
+            - {name: WITNESS_SIGNER_WRAP_KEY_FILE, value: /etc/claim-witness/signer-wrap/key}
             - name: WITNESS_DATABASE_URL
               valueFrom: {secretKeyRef: {name: claim-pg-credentials, key: url}}
             # dev only: on the very first start, with no key list in the database, sign key list 1 with this key. Every later
@@ -188,6 +191,7 @@ spec:
           volumeMounts:
             - {name: socket, mountPath: /run/claim-witness}
             - {name: signing-key, mountPath: /etc/claim-witness/signing, readOnly: true}
+            - {name: signer-wrap, mountPath: /etc/claim-witness/signer-wrap, readOnly: true}
           securityContext:
             allowPrivilegeEscalation: false
             readOnlyRootFilesystem: true
@@ -200,6 +204,14 @@ spec:
           emptyDir: {medium: Memory, sizeLimit: 1Mi}
         - name: signing-key
           secret: {secretName: claim-witness-signing-key, defaultMode: 0440}
+        # C2: the signer's wrap key (signer container only), optional so the pod starts before the Secret exists
+        - name: signer-wrap
+          secret:
+            secretName: claim-witness-signer-wrap
+            optional: true
+            defaultMode: 0440
+            items:
+              - {key: key, path: key}
         - name: attempt-key
           secret: {secretName: claim-witness-attempt-key, defaultMode: 0440}
         - name: master-key

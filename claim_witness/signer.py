@@ -7,6 +7,12 @@
 - Every signature is appended to the signing log (seq, payload id, predicateType, time) before the answer goes back.
 - Key lists are signed only by the operator command (`python -m claim_witness signer keylist init|rotate`), run inside the
   container, with the outgoing and the incoming key; they are logged too.
+- M-20261128-SIGNER-KEYS C2: the op {"op": "rotate", "reason"?, "revoke"?} makes a new seed here (os.urandom(32)), stores it
+  sealed under the wrap key (WITNESS_SIGNER_WRAP_KEY_FILE, crypto.seal_box(wrap, "signer-key/1|" + key_id)) in signer_keys,
+  signs key list n+1 with the outgoing and the incoming key, then switches to it under the lock. The seed never leaves this
+  process: it is not in any answer and is never printed. Without a wrap key the op is refused ("rotation is not configured").
+- C3: at start, the sealed seed of the latest key list's current key when signer_keys holds it, else WITNESS_SIGNING_KEY_FILE.
+- Action receipts (B1, predicateType action/v1) are signed like claims; their `at` follows the 300 s rule.
 """
 import argparse
 import base64
@@ -20,7 +26,7 @@ import threading
 import time
 
 from . import crypto, dsse, ids, jcs, schemas
-from .schemas import BATCH_TYPE, CLAIM_TYPE, KEYLIST_TYPE, OBSERVATION_TYPE
+from .schemas import ACTION_TYPE, BATCH_TYPE, CLAIM_TYPE, KEYLIST_TYPE, OBSERVATION_TYPE
 from .storage import TIERS
 
 BATCH_PAYLOAD_TYPE = "application/vnd.onedroid.witness.batch-header+json"
@@ -57,6 +63,59 @@ def read_seed(path):
     if len(raw) != 32:
         raise SystemExit(f"{path}: not an Ed25519 seed (32 bytes, base64 or raw)")
     return raw
+
+
+SEALED_CONTEXT = "signer-key/1|"
+WRAP_ENV = "WITNESS_SIGNER_WRAP_KEY_FILE"
+
+
+def read_wrap_key(path):
+    """The 32-byte wrap key (standard base64 of 32 bytes) from WITNESS_SIGNER_WRAP_KEY_FILE, or None when the variable is
+    empty or the file is absent (an optional Secret that was never made): rotation is then not configured."""
+    path = (path or "").strip()
+    if not path or not os.path.isfile(path):
+        return None
+    with open(path, "rb") as f:
+        data = f.read().strip()
+    try:
+        raw = base64.b64decode(data, validate=True)
+    except ValueError:
+        raw = b""
+    if len(raw) != 32:
+        raise SystemExit(f"{WRAP_ENV}: the file does not hold standard base64 of 32 bytes")
+    return raw
+
+
+def current_key_entry(predicate):
+    """The key list's current key: neither ended nor revoked (None when there is none)."""
+    live = [k for k in predicate["keys"] if not k.get("valid_to") and not k.get("revoked_at")]
+    return live[-1] if live else None
+
+
+def load_signing_key(storage, witness_id, wrap_key, file_seed, file_key_id):
+    """C3: (seed, key_id) the signer starts with. When signer_keys holds the latest key list's current key, its sealed seed
+    (which needs the wrap key: without it, or with a wrong one, the signer refuses to start); else the key file's seed and
+    WITNESS_KEY_ID, which SignerCore then requires to be current (as before)."""
+    latest = storage.latest_key_list()
+    if latest is not None:
+        pred = _predicate_of(latest["envelope"])
+        cur = current_key_entry(pred) if pred.get("witness") == witness_id else None
+        row = storage.get_signer_key(cur["key_id"]) if cur is not None else None
+        if row is not None:
+            if wrap_key is None:
+                raise SystemExit(f"the current key {cur['key_id']} of key list {pred['seq']} was made by a rotation and is stored "
+                                 f"sealed; the signer needs {WRAP_ENV} (the Secret claim-witness-signer-wrap) to start")
+            try:
+                seed = crypto.open_box(wrap_key, SEALED_CONTEXT + cur["key_id"], row["sealed"])
+            except Exception:
+                raise SystemExit(f"the sealed key {cur['key_id']} does not open with {WRAP_ENV}: the wrap key is not the one "
+                                 "it was sealed with") from None
+            if base64.b64encode(crypto.ed25519_public(seed)).decode() != cur["public"]:
+                raise SystemExit(f"the sealed key {cur['key_id']} does not match its key list entry")
+            return seed, cur["key_id"]
+    if file_seed is None or not file_key_id:
+        raise SystemExit("WITNESS_SIGNING_KEY_FILE and WITNESS_KEY_ID are required")
+    return file_seed, file_key_id
 
 
 # --------------------------------------------------------------------------------------------------------------------- key lists
@@ -119,11 +178,54 @@ def keylist_rotate(storage, out_seed, out_key_id, in_seed, in_key_id, witness_id
 
 
 class SignerCore:
-    def __init__(self, seed, key_id, witness_id, storage, clock=time.time):
+    def __init__(self, seed, key_id, witness_id, storage, clock=time.time, wrap_key=None):
         self.seed, self.key_id, self.witness_id, self.storage, self.clock = seed, key_id, witness_id, storage, clock
+        self.wrap_key = wrap_key  # C2: None = rotation is not configured
         self.public = crypto.ed25519_public(seed)
         self.lock = threading.Lock()
         self.seq = self._current_seq()
+
+    def __repr__(self):  # never the seed or the wrap key
+        return f"SignerCore({self.witness_id}, {self.key_id}, key list {self.seq})"
+
+    def _new_key_id(self, pred):
+        day = time.strftime("%Y%m%d", time.gmtime(int(self.clock())))
+        have = {k["key_id"] for k in pred["keys"]}
+        n = 1
+        while f"{self.witness_id}:{day}-{n}" in have or self.storage.get_signer_key(f"{self.witness_id}:{day}-{n}") is not None:
+            n += 1
+        return f"{self.witness_id}:{day}-{n}"
+
+    def rotate(self, reason=None, revoke=False):
+        """C2: a new key made here, sealed and stored, key list n+1 signed by the outgoing and the incoming key, then the switch,
+        all under the lock (a second rotation waits and rotates again). A failure before the key list is stored leaves the old
+        key current. The answer names the new key and the new list; never a seed."""
+        if self.wrap_key is None:
+            raise Refused("rotation is not configured (WITNESS_SIGNER_WRAP_KEY_FILE is not set on the signer)")
+        if reason is not None and (not isinstance(reason, str) or not 0 < len(reason) <= 500):
+            raise Refused("reason: 1 to 500 characters")
+        with self.lock:
+            try:
+                self.seq = self._current_seq()
+            except SystemExit as e:
+                raise Refused(str(e)) from None
+            prev = _predicate_of(self.storage.latest_key_list()["envelope"])
+            new_id = self._new_key_id(prev)
+            new_seed = os.urandom(32)
+            now = int(self.clock())
+            self.storage.put_signer_key({"key_id": new_id, "witness_id": self.witness_id, "created_at": now,
+                                         "sealed": crypto.seal_box(self.wrap_key, SEALED_CONTEXT + new_id, new_seed)})
+            revoke_reason = (reason or "revoked at rotation") if revoke else None
+            try:
+                env = keylist_rotate(self.storage, self.seed, self.key_id, new_seed, new_id, self.witness_id, clock=self.clock,
+                                     revoke_reason=revoke_reason)
+            except SystemExit as e:  # the old key stays current
+                raise Refused(str(e)) from None
+            previous = self.key_id
+            self.seed, self.key_id, self.public = new_seed, new_id, crypto.ed25519_public(new_seed)
+            self.seq = _predicate_of(env)["seq"]
+            return {"key_id": new_id, "previous_key_id": previous, "key_list_seq": self.seq, "key_list": env,
+                    "public": base64.b64encode(self.public).decode(), "revoked_previous": bool(revoke)}
 
     def _current_seq(self):
         latest = self.storage.latest_key_list()
@@ -159,9 +261,10 @@ class SignerCore:
             except schemas.SchemaError as e:
                 raise Refused(str(e)) from None
             now = int(self.clock())
-            if predicate_type in (CLAIM_TYPE, OBSERVATION_TYPE):
+            if predicate_type in (CLAIM_TYPE, OBSERVATION_TYPE, ACTION_TYPE):
                 p = payload["predicate"]
-                t = p.get("witnessed_at") if predicate_type == CLAIM_TYPE else p.get("fetched_at")
+                t = {CLAIM_TYPE: "witnessed_at", OBSERVATION_TYPE: "fetched_at", ACTION_TYPE: "at"}[predicate_type]
+                t = p.get(t)
                 if abs(parse_iso(t) - now) > TIME_SKEW:
                     raise Refused(f"the payload's time {t} is more than {TIME_SKEW} s from the signer's clock")
             raw = jcs.canonical(payload)
@@ -182,6 +285,16 @@ class SignerCore:
         op = req.get("op", "sign")
         if op == "info":
             return self.info()
+        if op == "rotate":
+            if set(req) - {"op", "reason", "revoke"} or not isinstance(req.get("revoke", False), bool) \
+                    or not (req.get("reason") is None or isinstance(req.get("reason"), str)):
+                return {"error": "bad-request", "detail": "rotate: {reason?: text, revoke?: true|false}"}
+            try:
+                return self.rotate(req.get("reason"), req.get("revoke", False))
+            except Refused as e:
+                return {"error": "refused", "detail": str(e)}
+            except Exception as e:  # noqa: BLE001 - storage failed: the old key is still current; name the type only
+                return {"error": "rotate-failed", "detail": f"{type(e).__name__}; the old key is still current"}
         if op != "sign":
             return {"error": "bad-request", "detail": f"unknown op {op!r}"}
         try:
@@ -206,6 +319,13 @@ class LocalSignerClient:
 
     def info(self):
         return self._call({"op": "info"})
+
+    def rotate(self, reason=None, revoke=False):
+        """C2: the signer makes, seals and switches to a new key; the answer names it (never a seed)."""
+        req = {"op": "rotate", "revoke": bool(revoke)}
+        if reason is not None:
+            req["reason"] = reason
+        return self._call(req)
 
     def sign(self, predicate_type, payload, tier="public"):
         req = {"op": "sign", "predicateType": predicate_type, "payload": payload}
@@ -296,6 +416,20 @@ def socket_path_from_env(env):
 # --------------------------------------------------------------------------------------------------------------------- CLI
 
 
+def start_core(env, st, witness_id, say=lambda env_: None):
+    """The core `signer serve` (and `dev`) runs: the bootstrap key list when asked and none exists, then C3's key choice."""
+    key_file = (env.get("WITNESS_SIGNING_KEY_FILE") or "").strip()
+    key_id = (env.get("WITNESS_KEY_ID") or "").strip()
+    file_seed = read_seed(key_file) if key_file else None
+    wrap_key = read_wrap_key(env.get(WRAP_ENV))
+    if env.get("WITNESS_SIGNER_BOOTSTRAP") == "1" and st.latest_key_list() is None:
+        if file_seed is None or not key_id:
+            raise SystemExit("WITNESS_SIGNING_KEY_FILE and WITNESS_KEY_ID are required")
+        say(keylist_init(st, file_seed, key_id, witness_id, batch_interval_s=int(env.get("WITNESS_BATCH_INTERVAL_S") or 3600)))
+    seed, kid = load_signing_key(st, witness_id, wrap_key, file_seed, key_id)
+    return SignerCore(seed, kid, witness_id, st, wrap_key=wrap_key)
+
+
 def main(argv, env=None):
     from . import storage as storage_mod
     env = dict(os.environ) if env is None else env
@@ -339,16 +473,10 @@ def main(argv, env=None):
             print(json.dumps(latest["envelope"]), flush=True)
         return 0
     path = socket_path_from_env(env)
-    key_file = (env.get("WITNESS_SIGNING_KEY_FILE") or "").strip()
-    key_id = (env.get("WITNESS_KEY_ID") or "").strip()
-    if not key_file or not key_id:
-        raise SystemExit("WITNESS_SIGNING_KEY_FILE and WITNESS_KEY_ID are required")
-    seed = read_seed(key_file)
-    if env.get("WITNESS_SIGNER_BOOTSTRAP") == "1" and st.latest_key_list() is None:
-        say(keylist_init(st, seed, key_id, witness_id, batch_interval_s=int(env.get("WITNESS_BATCH_INTERVAL_S") or 3600)))
-    core = SignerCore(seed, key_id, witness_id, st)
+    core = start_core(env, st, witness_id, say)
     srv = make_socket_server(path, core)
-    print(f"signer: {witness_id} key {key_id}, key list {core.seq}, on {path}", flush=True)
+    print(f"signer: {witness_id} key {core.key_id}, key list {core.seq}, rotation "
+          f"{'configured' if core.wrap_key is not None else 'not configured (no ' + WRAP_ENV + ')'}, on {path}", flush=True)
     try:
         srv.serve_forever()
     finally:

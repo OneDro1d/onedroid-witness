@@ -46,6 +46,13 @@ class Storage:
     def add_agent_key(self, row): raise NotImplementedError
     def get_agent_key(self, agent_key_id): raise NotImplementedError
     def use_nonce(self, agent_key_id, nonce, at, window): raise NotImplementedError
+    # M-20261128-SIGNER-KEYS: agent key list and revocation (A3), sealed signer keys (C2), action receipts (B)
+    def agent_keys_of(self, account): raise NotImplementedError  # newest first, revoked included
+    def revoke_agent_key(self, agent_key_id, at): raise NotImplementedError  # True when it was active
+    def put_signer_key(self, row): raise NotImplementedError  # Conflict when the key id exists
+    def get_signer_key(self, key_id): raise NotImplementedError
+    def add_action_receipt(self, row): raise NotImplementedError
+    def action_receipts(self, subject_kind, subject): raise NotImplementedError  # envelopes, oldest first
     def add_attempt(self, tag, outcome, at): raise NotImplementedError
     def count_attempts(self, tag, since): raise NotImplementedError
     def put_key_list(self, seq, envelope, sha256, at): raise NotImplementedError
@@ -137,6 +144,7 @@ class MemoryStorage(Storage):
         self.observations, self.obs_files, self.fresh = {}, {}, {}
         self.batch_rows, self.seal_rows, self.kept, self.kept_ev, self.index, self.shares = {}, {}, {}, {}, set(), {}
         self.ndim_chain_rows = {}
+        self.signer_keys, self.receipts = {}, []
         self.nodes, self.edges, self.docs = {}, {}, {}
         from .unlisted_seed import SEED_UNLISTED
         self.br_subjects, self.br_links, self.br_words, self.br_types = {}, {}, {}, {}
@@ -203,13 +211,51 @@ class MemoryStorage(Storage):
 
     def add_agent_key(self, row):
         with self.lock:
-            self.agent_keys.setdefault(row["agent_key_id"], dict(row))
+            self.agent_keys.setdefault(row["agent_key_id"], dict(row, label=row.get("label"), revoked_at=None))
             self._changed()
 
     def get_agent_key(self, agent_key_id):
         with self.lock:
             r = self.agent_keys.get(agent_key_id)
+            return dict(r, label=r.get("label"), revoked_at=r.get("revoked_at")) if r else None
+
+    def agent_keys_of(self, account):
+        with self.lock:
+            rows = [self.get_agent_key(k) for k, r in self.agent_keys.items() if r["account"] == account]
+        return sorted(rows, key=lambda r: (-r["created_at"], r["agent_key_id"]))
+
+    def revoke_agent_key(self, agent_key_id, at):
+        with self.lock:
+            r = self.agent_keys.get(agent_key_id)
+            if r is None or r.get("revoked_at") is not None:
+                return False
+            r["revoked_at"] = int(at)
+            self._changed()
+            return True
+
+    def put_signer_key(self, row):
+        with self.lock:
+            if row["key_id"] in self.signer_keys:
+                raise Conflict(f"signer key {row['key_id']} exists")
+            self.signer_keys[row["key_id"]] = {"key_id": row["key_id"], "witness_id": row["witness_id"],
+                                               "sealed": bytes(row["sealed"]), "created_at": int(row["created_at"])}
+            self._changed()
+
+    def get_signer_key(self, key_id):
+        with self.lock:
+            r = self.signer_keys.get(key_id)
             return dict(r) if r else None
+
+    def add_action_receipt(self, row):
+        with self.lock:
+            self.receipts.append({"receipt_id": row["receipt_id"], "action": row["action"], "subject_kind": row["subject_kind"],
+                                  "subject": row["subject"], "envelope": copy.deepcopy(row["envelope"]), "at": int(row["at"])})
+            self._changed()
+
+    def action_receipts(self, subject_kind, subject):
+        with self.lock:
+            return [copy.deepcopy(r["envelope"]) for r in self.receipts
+                    if r["subject_kind"] == subject_kind and r["subject"] == subject]
 
     def use_nonce(self, agent_key_id, nonce, at, window):
         with self.lock:
@@ -684,6 +730,8 @@ class FileStorage(MemoryStorage):
             self.jobs = {k: dict(v, answer=base64.b64decode(v["answer"]) if v.get("answer") else None)
                          for k, v in doc.get("jobs", {}).items()}
             self.outputs = doc.get("judge_outputs", [])
+            self.signer_keys = {k: dict(v, sealed=base64.b64decode(v["sealed"])) for k, v in doc.get("signer_keys", {}).items()}
+            self.receipts = doc.get("action_receipts", [])
 
     def _changed(self):
         jobs = {k: dict(v, answer=base64.b64encode(bytes(v["answer"])).decode() if v.get("answer") else None)
@@ -691,7 +739,11 @@ class FileStorage(MemoryStorage):
         doc = {"log": self.log, "agent_keys": self.agent_keys, "attempts": self.attempts,
                "key_lists": {str(k): v for k, v in self.key_lists.items()},
                "nonces": {"\x00".join(k): v for k, v in self.nonces.items()}, "jobs": jobs,
-               "judge_outputs": getattr(self, "outputs", [])}
+               "judge_outputs": getattr(self, "outputs", []),
+               # the sealed bytes only (AES-256-GCM under the wrap key), never a seed
+               "signer_keys": {k: dict(v, sealed=base64.b64encode(bytes(v["sealed"])).decode())
+                               for k, v in getattr(self, "signer_keys", {}).items()},
+               "action_receipts": getattr(self, "receipts", [])}
         tmp = f"{self.path}.{os.getpid()}.tmp"
         with open(tmp, "w", encoding="utf-8") as f:
             json.dump(doc, f)

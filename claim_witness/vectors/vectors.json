@@ -1,5 +1,129 @@
 {
  "about": "claim witness test vectors (SPEC TS-23); regenerate with python3 -m claim_witness.vectors --write",
+ "agent_messages": {
+  "agent_key_id": "ak_vector",
+  "public_b64": "MSWQOgvdQ+gD+KXQ320F5/ae7Q3PjV9NOmhegzD2vCA=",
+  "seed_hex": "a9d64920b13d9e5ddf23bdd0f7a2dbd06c31681033a07062bd0b64ba4726f8d1",
+  "v1": {
+   "agent_sig": "E35FYwV0PDmgW8K3h09UdXLVuKrrJLAp/aiRsjeAlMIAbMp8ATe8j3R1ni0q/QCneTOjVIMtQLGr28JQtR/KAg==",
+   "agent_time": "2026-11-25T09:47:40Z",
+   "claim": {
+    "assertion": true,
+    "method": "quote.in-source",
+    "method_major": 1,
+    "params": {
+     "quote": "not a judge of truth"
+    },
+    "statement": null
+   },
+   "evidence": [
+    "5367614b90167ffecf8ebe9af0a0f0f272d67b51b420012b5fbd48fa4cf24aae"
+   ],
+   "message": "{\"agent_time\":\"2026-11-25T09:47:40Z\",\"claim_id\":\"a8346c187a6a28162b1f88be7299662aafa0e65f0229189b8edc0d9a0344f3ee\",\"evidence\":[\"5367614b90167ffecf8ebe9af0a0f0f272d67b51b420012b5fbd48fa4cf24aae\"],\"nonce\":\"nonce-vector-v1-check\",\"witness_id\":\"witness:vectors\"}",
+   "nonce": "nonce-vector-v1-check"
+  },
+  "v2": [
+   {
+    "action": "observe",
+    "agent_time": "2026-11-25T09:47:40Z",
+    "block": {
+     "agent_key_id": "ak_vector",
+     "agent_sig": "cI6LaDGa8iCsG+XZmaK8oH7k2M5MbNoFs+1YZbzMLb/NgszXLzytbx2WRxz9k3C4UQcz8e33d+PlOP0fWKrnDQ==",
+     "agent_time": "2026-11-25T09:47:40Z",
+     "nonce": "nonce-vector-v2-observe"
+    },
+    "header": "eyJhZ2VudF9rZXlfaWQiOiJha192ZWN0b3IiLCJhZ2VudF9zaWciOiJjSTZMYURHYThpQ3NHK1habWFLOG9IN2syTTVNYk5vRnMrMVlaYnpNTGIvTmdzelhMenl0YngyV1J4ejlrM0M0VVFjejhlMzNkK1BsT1AwZldLcm5EUT09IiwiYWdlbnRfdGltZSI6IjIwMjYtMTEtMjVUMDk6NDc6NDBaIiwibm9uY2UiOiJub25jZS12ZWN0b3ItdjItb2JzZXJ2ZSJ9",
+    "message": "{\"action\":\"observe\",\"agent_time\":\"2026-11-25T09:47:40Z\",\"nonce\":\"nonce-vector-v2-observe\",\"target\":\"https://vectors.example/page?q=1\",\"v\":2,\"witness_id\":\"witness:vectors\"}",
+    "nonce": "nonce-vector-v2-observe",
+    "target": "https://vectors.example/page?q=1"
+   },
+   {
+    "action": "keep",
+    "agent_time": "2026-11-25T09:47:40Z",
+    "block": {
+     "agent_key_id": "ak_vector",
+     "agent_sig": "x/72/M0bhj1CHIR7kZ20Xq/GiIVltqK75K1+72ECAXT95/U6jHUr4/OBOeWG62aIg8elUbpbK3b5SIE+/wbICQ==",
+     "agent_time": "2026-11-25T09:47:40Z",
+     "nonce": "nonce-vector-v2-keep"
+    },
+    "header": "eyJhZ2VudF9rZXlfaWQiOiJha192ZWN0b3IiLCJhZ2VudF9zaWciOiJ4LzcyL00wYmhqMUNISVI3a1oyMFhxL0dpSVZsdHFLNzVLMSs3MkVDQVhUOTUvVTZqSFVyNC9PQk9lV0c2MmFJZzhlbFVicGJLM2I1U0lFKy93YklDUT09IiwiYWdlbnRfdGltZSI6IjIwMjYtMTEtMjVUMDk6NDc6NDBaIiwibm9uY2UiOiJub25jZS12ZWN0b3ItdjIta2VlcCJ9",
+    "message": "{\"action\":\"keep\",\"agent_time\":\"2026-11-25T09:47:40Z\",\"nonce\":\"nonce-vector-v2-keep\",\"target\":\"e8b4bccc3636c4ab4ce29a109d23a1b0bd4765ef6dc2d8c30ca91b4c10dd980e\",\"v\":2,\"witness_id\":\"witness:vectors\"}",
+    "nonce": "nonce-vector-v2-keep",
+    "target": "e8b4bccc3636c4ab4ce29a109d23a1b0bd4765ef6dc2d8c30ca91b4c10dd980e"
+   },
+   {
+    "action": "share-create",
+    "agent_time": "2026-11-25T09:47:40Z",
+    "block": {
+     "agent_key_id": "ak_vector",
+     "agent_sig": "TX9LbHhdAq44Se31E87NdMsT/RpWWdM0ZRdTXfTVwDyw1dOxy8zjqdD9AZisFuXlXAg26qSoppPXM7FtHYWpCA==",
+     "agent_time": "2026-11-25T09:47:40Z",
+     "nonce": "nonce-vector-v2-share-create"
+    },
+    "header": "eyJhZ2VudF9rZXlfaWQiOiJha192ZWN0b3IiLCJhZ2VudF9zaWciOiJUWDlMYkhoZEFxNDRTZTMxRTg3TmRNc1QvUnBXV2RNMFpSZFRYZlRWd0R5dzFkT3h5OHpqcWREOUFaaXNGdVhsWEFnMjZxU29wcFBYTTdGdEhZV3BDQT09IiwiYWdlbnRfdGltZSI6IjIwMjYtMTEtMjVUMDk6NDc6NDBaIiwibm9uY2UiOiJub25jZS12ZWN0b3ItdjItc2hhcmUtY3JlYXRlIn0",
+    "message": "{\"action\":\"share-create\",\"agent_time\":\"2026-11-25T09:47:40Z\",\"nonce\":\"nonce-vector-v2-share-create\",\"target\":\"e8b4bccc3636c4ab4ce29a109d23a1b0bd4765ef6dc2d8c30ca91b4c10dd980e\",\"v\":2,\"witness_id\":\"witness:vectors\"}",
+    "nonce": "nonce-vector-v2-share-create",
+    "target": "e8b4bccc3636c4ab4ce29a109d23a1b0bd4765ef6dc2d8c30ca91b4c10dd980e"
+   },
+   {
+    "action": "share-revoke",
+    "agent_time": "2026-11-25T09:47:40Z",
+    "block": {
+     "agent_key_id": "ak_vector",
+     "agent_sig": "nuV+MqrKekE+CsKza8mMdxBDUjYqvKcfdBjk2tZoUD0cE7ebELlPgwqWBpvewxeT9ps3XkHMtzD5gIUXHhHTDA==",
+     "agent_time": "2026-11-25T09:47:40Z",
+     "nonce": "nonce-vector-v2-share-revoke"
+    },
+    "header": "eyJhZ2VudF9rZXlfaWQiOiJha192ZWN0b3IiLCJhZ2VudF9zaWciOiJudVYrTXFyS2VrRStDc0t6YThtTWR4QkRVallxdktjZmRCamsydFpvVUQwY0U3ZWJFTGxQZ3dxV0JwdmV3eGVUOXBzM1hrSE10ekQ1Z0lVWEhoSFREQT09IiwiYWdlbnRfdGltZSI6IjIwMjYtMTEtMjVUMDk6NDc6NDBaIiwibm9uY2UiOiJub25jZS12ZWN0b3ItdjItc2hhcmUtcmV2b2tlIn0",
+    "message": "{\"action\":\"share-revoke\",\"agent_time\":\"2026-11-25T09:47:40Z\",\"nonce\":\"nonce-vector-v2-share-revoke\",\"target\":\"e8b4bccc3636c4ab4ce29a109d23a1b0bd4765ef6dc2d8c30ca91b4c10dd980e/tok_0123456789abcdef\",\"v\":2,\"witness_id\":\"witness:vectors\"}",
+    "nonce": "nonce-vector-v2-share-revoke",
+    "target": "e8b4bccc3636c4ab4ce29a109d23a1b0bd4765ef6dc2d8c30ca91b4c10dd980e/tok_0123456789abcdef"
+   },
+   {
+    "action": "takedown",
+    "agent_time": "2026-11-25T09:47:40Z",
+    "block": {
+     "agent_key_id": "ak_vector",
+     "agent_sig": "9B9yYLZkywjjqxDeoQ824YxO7WIc0TdTl8qwZgGoZYha57HxZPKBpX1TJRdczptrw+fRbUEt4SWzMeYkVTJUAQ==",
+     "agent_time": "2026-11-25T09:47:40Z",
+     "nonce": "nonce-vector-v2-takedown"
+    },
+    "header": "eyJhZ2VudF9rZXlfaWQiOiJha192ZWN0b3IiLCJhZ2VudF9zaWciOiI5Qjl5WUxaa3l3ampxeERlb1E4MjRZeE83V0ljMFRkVGw4cXdaZ0dvWlloYTU3SHhaUEtCcFgxVEpSZGN6cHRydytmUmJVRXQ0U1d6TWVZa1ZUSlVBUT09IiwiYWdlbnRfdGltZSI6IjIwMjYtMTEtMjVUMDk6NDc6NDBaIiwibm9uY2UiOiJub25jZS12ZWN0b3ItdjItdGFrZWRvd24ifQ",
+    "message": "{\"action\":\"takedown\",\"agent_time\":\"2026-11-25T09:47:40Z\",\"nonce\":\"nonce-vector-v2-takedown\",\"target\":\"e8b4bccc3636c4ab4ce29a109d23a1b0bd4765ef6dc2d8c30ca91b4c10dd980e\",\"v\":2,\"witness_id\":\"witness:vectors\"}",
+    "nonce": "nonce-vector-v2-takedown",
+    "target": "e8b4bccc3636c4ab4ce29a109d23a1b0bd4765ef6dc2d8c30ca91b4c10dd980e"
+   },
+   {
+    "action": "delete",
+    "agent_time": "2026-11-25T09:47:40Z",
+    "block": {
+     "agent_key_id": "ak_vector",
+     "agent_sig": "PC6lqw2Rm1OpVUGD5gNI229W/3ErKzFAmjc8HVAbRbltiZpv7bUPED4JjauLJEvjcUh1I3qZMUwRQEYJwmzzCw==",
+     "agent_time": "2026-11-25T09:47:40Z",
+     "nonce": "nonce-vector-v2-delete"
+    },
+    "header": "eyJhZ2VudF9rZXlfaWQiOiJha192ZWN0b3IiLCJhZ2VudF9zaWciOiJQQzZscXcyUm0xT3BWVUdENWdOSTIyOVcvM0VyS3pGQW1qYzhIVkFiUmJsdGlacHY3YlVQRUQ0SmphdUxKRXZqY1VoMUkzcVpNVXdSUUVZSndtenpDdz09IiwiYWdlbnRfdGltZSI6IjIwMjYtMTEtMjVUMDk6NDc6NDBaIiwibm9uY2UiOiJub25jZS12ZWN0b3ItdjItZGVsZXRlIn0",
+    "message": "{\"action\":\"delete\",\"agent_time\":\"2026-11-25T09:47:40Z\",\"nonce\":\"nonce-vector-v2-delete\",\"target\":\"e8b4bccc3636c4ab4ce29a109d23a1b0bd4765ef6dc2d8c30ca91b4c10dd980e\",\"v\":2,\"witness_id\":\"witness:vectors\"}",
+    "nonce": "nonce-vector-v2-delete",
+    "target": "e8b4bccc3636c4ab4ce29a109d23a1b0bd4765ef6dc2d8c30ca91b4c10dd980e"
+   },
+   {
+    "action": "delete-evidence",
+    "agent_time": "2026-11-25T09:47:40Z",
+    "block": {
+     "agent_key_id": "ak_vector",
+     "agent_sig": "jSKwAHs+O7hRclwsoHnKPdW4ocmvr4PEyAkfyWFKushhnZtROnZlp135mAwRcJqx0+mFqplZRI7A4pC/0toECQ==",
+     "agent_time": "2026-11-25T09:47:40Z",
+     "nonce": "nonce-vector-v2-delete-evidence"
+    },
+    "header": "eyJhZ2VudF9rZXlfaWQiOiJha192ZWN0b3IiLCJhZ2VudF9zaWciOiJqU0t3QUhzK083aFJjbHdzb0huS1BkVzRvY212cjRQRXlBa2Z5V0ZLdXNoaG5adFJPblpscDEzNW1Bd1JjSnF4MCttRnFwbFpSSTdBNHBDLzB0b0VDUT09IiwiYWdlbnRfdGltZSI6IjIwMjYtMTEtMjVUMDk6NDc6NDBaIiwibm9uY2UiOiJub25jZS12ZWN0b3ItdjItZGVsZXRlLWV2aWRlbmNlIn0",
+    "message": "{\"action\":\"delete-evidence\",\"agent_time\":\"2026-11-25T09:47:40Z\",\"nonce\":\"nonce-vector-v2-delete-evidence\",\"target\":\"e8b4bccc3636c4ab4ce29a109d23a1b0bd4765ef6dc2d8c30ca91b4c10dd980e\",\"v\":2,\"witness_id\":\"witness:vectors\"}",
+    "nonce": "nonce-vector-v2-delete-evidence",
+    "target": "e8b4bccc3636c4ab4ce29a109d23a1b0bd4765ef6dc2d8c30ca91b4c10dd980e"
+   }
+  ],
+  "witness_id": "witness:vectors"
+ },
  "attempt_tag": [
   {
    "account": "acct_a",

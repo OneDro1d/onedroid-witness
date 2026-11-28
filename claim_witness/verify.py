@@ -75,6 +75,7 @@ NEEDS_IMAGE = ("match.screenshot",)
 IMAGE_TEXT = ("match.image-text",)  # NS-11: R1 re-runs over the transcription the record's body keeps
 RECORD_METHODS = ("record.valid", "record.disclose")  # B5b: their evidence names records, given with --record or a bundle
 KEYLIST_TYPE = "https://onedroid.ai/witness/key-list/v1"
+ACTION_TYPE = "https://onedroid.ai/witness/action/v1"  # M-20261128-SIGNER-KEYS B1: an action receipt
 BATCH_PAYLOAD_TYPE = "application/vnd.onedroid.witness.batch-header+json"
 MAX_INT = 2 ** 53 - 1
 SEAL_GRACE_S = 900
@@ -290,6 +291,11 @@ OUTCOME = {("positive", True): "SUPPORTED", ("positive", False): "NOT_SUPPORTED"
 
 def outcome_for(finding_class, assertion):
     return OUTCOME.get((finding_class, bool(assertion)), "CANNOT_WITNESS")
+
+
+def agent_message_v2(witness_id, action, target, nonce, agent_time):
+    """M-20261128-SIGNER-KEYS A4: what an agent signs for every account action but a check."""
+    return canonical({"v": 2, "witness_id": witness_id, "action": action, "target": target, "nonce": nonce, "agent_time": agent_time})
 
 
 def agent_message(witness_id, claim, evidence, nonce, agent_time):
@@ -1102,8 +1108,71 @@ def run_observation_checks(r, env, keys, st, raw, files, tar_bytes, expect_id, d
     return r.nfail == failed_before, manifest, named
 
 
+def _valid_at(entry, at):
+    """An action receipt carries no seal in a bundle, so the unsealed rule applies: a revoked key fails, else `at` must lie
+    in the key's validity window."""
+    if entry.get("revoked_at"):
+        return f"key {entry['key_id']} was revoked at {entry['revoked_at']}; an unsealed receipt cannot prove it was signed before"
+    if not (entry.get("valid_from", "") <= at and (entry.get("valid_to") is None or at <= entry["valid_to"])):
+        return f"{at} is outside the key's validity {entry.get('valid_from')}..{entry.get('valid_to')}"
+    return None
+
+
+def check_actions(r, actions, keys, kl, agent_keys=(), record_id=None):
+    """B3: each action receipt (actions/<n>.json): `action-signature` (the witness's signature by a key of the key list, valid
+    at the receipt's `at`; payload canonical; predicateType action/v1; subject digest H(canonical predicate); this witness; the
+    target is this record) and `action-agent-signature` (the agent's v2 signature, rebuilt from action, target, nonce and
+    agent_time, when the agent key is given; SKIP when the action was not signed by an agent or the key is not given)."""
+    by_id = {k.get("agent_key_id"): k for k in agent_keys or () if isinstance(k, dict)}
+    for n, env in actions:
+        try:
+            raw = _envelope_payload(env)
+            st = loads_strict(raw)
+            p = st["predicate"]
+            what = f"action {n} ({p['action']} of {p['target']} by {p['account']}, result {p['result']!r})"
+        except (KeyError, TypeError, ValueError) as e:
+            r.fail("action-signature", f"action {n}: unreadable receipt: {e}")
+            continue
+        kid = (env.get("signatures") or [{}])[0].get("keyid")
+        entry = keys.get(kid) if keys else None
+        why = None
+        if env.get("payloadType") != PAYLOAD_TYPE or st.get("predicateType") != ACTION_TYPE:
+            why = "not an action receipt (payloadType in-toto, predicateType action/v1)"
+        elif entry is None:
+            why = f"key {kid!r} is not in the key list"
+        elif not _verify_sig(env, kid, base64.b64decode(entry["public"])):
+            why = f"the signature does not verify with {kid}"
+        elif canonical(st) != raw:
+            why = "the payload is not canonical JSON"
+        elif st.get("subject", [{}])[0].get("digest", {}).get("sha256") != sha256_hex(canonical(p)):
+            why = "the subject digest is not H(canonical predicate)"
+        elif (p.get("witness") or {}).get("key_id") != kid or (kl is not None and (p.get("witness") or {}).get("id") != kl.get("witness")):
+            why = "the receipt's witness block does not name this witness and its signing key"
+        elif record_id is not None and p["target"] != record_id and not str(p["target"]).startswith(record_id + "/"):
+            why = f"the receipt is for {p['target']}, not this record"
+        else:
+            why = _valid_at(entry, p.get("at", ""))
+        r.check("action-signature", why is None, f"{what}: {why}", f"{what} signed by {kid}")
+        a = p.get("agent")
+        if a is None:
+            r.skip("action-agent-signature", f"action {n} ({p['action']}) was not signed by an agent")
+            continue
+        ak = by_id.get(a.get("agent_key_id")) if isinstance(a, dict) else None
+        if ak is None:
+            r.skip("action-agent-signature", f"action {n}: no agent key given for {a.get('agent_key_id') if isinstance(a, dict) else a!r} "
+                                             "(--agent-key FILE, from GET /v1/agent-keys/{id})")
+            continue
+        try:
+            msg = agent_message_v2(p["witness"]["id"], p["action"], p["target"], a["nonce"], a["agent_time"])
+            ok = ed25519_verify(base64.b64decode(ak["public_key"]), base64.b64decode(a["agent_sig"]), msg)
+        except (KeyError, TypeError, ValueError):
+            ok = False
+        r.check("action-agent-signature", ok, f"action {n} ({p['action']}): the v2 signature does not verify with "
+                                              f"{a.get('agent_key_id')}", f"action {n} ({p['action']}) by {a.get('agent_key_id')}")
+
+
 def run_checks(r, env, keys_env, trusted=False, disclosure=None, agent_key=None, files=(), tar_bytes=None, expect_id=None,
-               seal=None, records=None, observations=None):
+               seal=None, records=None, observations=None, actions=None, agent_keys=None):
     r.line("ed25519: " + ("cryptography" if _backend() is not None else "pure-python"))
     kl, keys = check_key_list(r, keys_env, trusted) if keys_env is not None else (None, None)
     if keys_env is None:
@@ -1174,6 +1243,8 @@ def run_checks(r, env, keys_env, trusted=False, disclosure=None, agent_key=None,
         r.skip("method-rerun", "private record and no disclosure given")
     # step 7
     sub = (view or {}).get("submitter") or {}
+    if agent_keys:  # several keys given (--agent-key repeated, a bundle's agent_key.json): the one the record names
+        agent_key = next((k for k in agent_keys if k.get("agent_key_id") == sub.get("agent_key_id")), agent_key or agent_keys[0])
     if "agent_sig" not in sub:
         r.skip("agent-signature", "no agent signature in the record" if view is not None else "private record and no disclosure")
     elif agent_key is None:
@@ -1186,7 +1257,12 @@ def run_checks(r, env, keys_env, trusted=False, disclosure=None, agent_key=None,
             ok = ed25519_verify(base64.b64decode(agent_key["public_key"]), base64.b64decode(sub["agent_sig"]), msg)
         except (KeyError, TypeError, ValueError):
             ok = False
-        r.check("agent-signature", ok, "does not verify with the agent key", sub["agent_key_id"])
+        note = sub["agent_key_id"] + (f" (key revoked at {agent_key['revoked_at']}, after this record)"
+                                      if agent_key.get("revoked_at") else "")
+        r.check("agent-signature", ok, "does not verify with the agent key", note)
+    # B3: the record's action receipts (a bundle's actions/<n>.json, or --action FILE)
+    if actions:
+        check_actions(r, actions, keys, kl, list(agent_keys or ()) + ([agent_key] if agent_key else []), rid)
 
 
 def main(argv=None, out=None):
@@ -1198,7 +1274,11 @@ def main(argv=None, out=None):
     ap.add_argument("--trust")
     ap.add_argument("--disclosure", help="a private record's disclosure {salt, body} (the owner or a token holder reads it from "
                                          "GET /v1/records/{id}); a bundle never carries it; also taken from DIR/disclosure.json")
-    ap.add_argument("--agent-key")
+    ap.add_argument("--agent-key", action="append", default=[],
+                    help="an agent key {agent_key_id, agent, public_key, revoked_at?} (GET /v1/agent-keys/{id}); repeatable: "
+                         "the record's and each action receipt's key is picked by its id")
+    ap.add_argument("--action", action="append", default=[],
+                    help="an action receipt envelope (GET /v1/records/{id}/actions, a bundle's actions/<n>.json); repeatable")
     ap.add_argument("--methods")
     ap.add_argument("--evidence", action="append", default=[],
                     help="an evidence file, or a folder whose files are all read (like a bundle's evidence/); repeatable")
@@ -1232,13 +1312,20 @@ def main(argv=None, out=None):
     except OSError as e:
         print(f"witness-verify: cannot read input: {e}", file=sys.stderr)
         return 2
-    env_path, keys_path, disc_path, agent_path, tar_path = a.envelope, a.keys, a.disclosure, a.agent_key, a.methods
+    env_path, keys_path, disc_path, tar_path = a.envelope, a.keys, a.disclosure, a.methods
+    agent_paths = list(a.agent_key)
+    action_paths = [(str(i), p) for i, p in enumerate(a.action, 1)]
     seal_path = a.seal
     if a.bundle:
         b = pathlib.Path(a.bundle)
         pick = lambda cur, name: cur or (str(b / name) if (b / name).is_file() else None)
         env_path, keys_path = pick(env_path, "envelope.json"), pick(keys_path, "keys.json")
-        disc_path, agent_path = pick(disc_path, "disclosure.json"), pick(agent_path, "agent_key.json")
+        disc_path = pick(disc_path, "disclosure.json")
+        if (b / "agent_key.json").is_file():
+            agent_paths.append(str(b / "agent_key.json"))
+        if (b / "actions").is_dir():  # B3: actions/<n>.json, in n order
+            got = [p for p in (b / "actions").iterdir() if p.is_file() and p.stem.isdigit() and p.suffix == ".json"]
+            action_paths += [(p.stem, str(p)) for p in sorted(got, key=lambda p: int(p.stem))]
         seal_path = pick(seal_path, "seal.json")
         tars = sorted(b.glob("witness-methods-*.tar.gz"))
         tar_path = tar_path or (str(tars[0]) if tars else None)
@@ -1269,7 +1356,9 @@ def main(argv=None, out=None):
             env = env["envelope"]
         trusted = bool(a.trust)
         keys_env = _read_json(a.trust or keys_path) if (a.trust or keys_path) else None
-        agent_key = _read_json(agent_path) if agent_path else None
+        agent_keys = [_read_json(p) for p in agent_paths]
+        agent_key = agent_keys[0] if agent_keys else None
+        actions = [(n, _read_json(p)) for n, p in action_paths]
         records = {}
         for x in a.record:
             got = _record_of(x if isinstance(x, dict) else _read_json(x))
@@ -1286,7 +1375,8 @@ def main(argv=None, out=None):
         return 2
     r = Report(out)
     r.rpc, r.sealer_flags = a.rpc, tuple(a.sealer)
-    run_checks(r, env, keys_env, trusted, disclosure, agent_key, files, tar_bytes, a.record_id, seal, records, observations)
+    run_checks(r, env, keys_env, trusted, disclosure, agent_key, files, tar_bytes, a.record_id, seal, records, observations,
+               actions=actions, agent_keys=agent_keys)
     r.line("RESULT: " + ("FAIL" if r.failed else "PASS"))
     return 1 if r.failed else 0
 

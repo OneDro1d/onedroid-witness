@@ -21,7 +21,8 @@
            NS-11: WITNESS_IMAGE_TEXT_MODELS_FILE (match.image-text's ordered transcriber list, with WITNESS_JUDGE_BASE_URL and
            WITNESS_JUDGE_API_KEY_FILE; unset: the method answers 503), WITNESS_IMAGE_TEXT_MAX_TOKENS (8192).
   signer   the signer sidecar (`signer serve`) and the operator key-list commands (`signer keylist init|rotate|show`); see
-           claim_witness/signer.py.
+           claim_witness/signer.py. WITNESS_SIGNER_WRAP_KEY_FILE (optional): the wrap key that lets the admin route rotate
+           the witness key inside the signer (M-20261128-SIGNER-KEYS C2); unset or absent, rotation answers 503.
   dev      API and signer in one process for a laptop: memory storage unless WITNESS_DATABASE_URL is set, a throwaway
            signing key unless WITNESS_SIGNING_KEY_FILE is set, throwaway attempt and master keys. Never for a cluster.
 """
@@ -130,7 +131,9 @@ def main(argv, env=None):
         key_id = env.get("WITNESS_KEY_ID") or f"{witness_id}:dev"
         if st.latest_key_list() is None:
             signer.keylist_init(st, seed, key_id, witness_id)
-        core = signer.SignerCore(seed, key_id, witness_id, st)
+        wrap_key = signer.read_wrap_key(env.get(signer.WRAP_ENV))  # rotation (C2) only with a wrap key
+        seed, key_id = signer.load_signing_key(st, witness_id, wrap_key, seed, key_id)
+        core = signer.SignerCore(seed, key_id, witness_id, st, wrap_key=wrap_key)
         return run_api(env, signer.LocalSignerClient(core), st, os.urandom(32), os.urandom(32))
     print(f"unknown command {cmd!r}\n{__doc__}", file=sys.stderr)
     return 2

@@ -570,9 +570,14 @@ class Browse:
             raise WitnessError(422, "invalid-request", "an unlist is {reason?: text}; the reason is not stored")
         if not isinstance(rid, str) or not HEX64.match(rid) or self.st.get_kept(rid) is None:
             raise WitnessError(404, "not-found", "no kept record with this id")
-        if self.st.get_unlisted(rid) is None:
-            self.st.unlist(rid, self.w.now(), "operator")
-            self._dependents(rid)
+        already = self.st.get_unlisted(rid) is not None
+
+        def commit():  # M-20261128-SIGNER-KEYS B1: the unlist receipt is signed first (no agent block: an operator action)
+            if not already:
+                self.st.unlist(rid, self.w.now(), "operator")
+                self._dependents(rid)
+
+        self.w.receipted("unlist", rid, account, None, "already-unlisted" if already else "unlisted", "record", rid, commit)
         u = self.st.get_unlisted(rid)
         return {"record_id": rid, "unlisted": True, "at": iso(u["at"]), "reason": u["reason"],
                 "note": "the record leaves every browse list and count; its own page, its seal and the signed record stay"}

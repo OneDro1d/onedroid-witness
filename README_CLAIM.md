@@ -717,6 +717,7 @@ delete the files afterwards. Values on hosted come from Key Vault `kv-pww-poland
 | `armarium-claim-witness` | `token` | api, `/etc/claim-witness/notary/token` (optional) | armarium's notary token (`anchor:write` + read, profile `hash/1`, chains lab-qbft and base-sepolia), B3W; armarium renews it |
 | `armarium-claim-witness-objects` | `token` | api, `/etc/claim-witness/armarium-objects/token` (optional) | armarium object token (object:read, object:write, lifecycle, read; bound to case `1e59334fee73fc758f793ce01c3cdd00`), B3W; armarium renews it |
 | `claim-pg-credentials` | `username`, `password`, `database`, `url` | claim-pg (first three), api and signer (`url`) | `url` = `postgresql://<username>:<password>@claim-pg.witness-dev.svc.cluster.local:5432/<database>` |
+| `claim-witness-signer-wrap` | `key` | signer only, `/etc/claim-witness/signer-wrap/key` (optional) | base64 of 32 random bytes, the wrap key that seals keys made by an admin rotation (M-20261128-SIGNER-KEYS C2); without it rotation answers 503 |
 
 ```
 umask 077
@@ -755,6 +756,10 @@ python3 -m claim_witness signer keylist rotate --outgoing-key-file /etc/claim-wi
 
 The new list is signed by both keys, logged, and served at `/v1/key-lists/{seq}`. Then replace the Secret with the new seed,
 set `WITNESS_KEY_ID` to the new id, and restart the pod: the signer refuses to sign with a key that is no longer current.
+
+Since M-20261128-SIGNER-KEYS there is a second way that needs no shell in the pod: `POST /v1/admin/witness-keys/rotate` (an
+operator account; the admin page calls it through the BFF). The signer makes the key itself and keeps it sealed in the
+database under `claim-witness-signer-wrap`; see "Agent keys, action receipts and witness key rotation" below.
 
 ## Builder decisions
 
@@ -1871,3 +1876,152 @@ every one of the 16 vision models (32/32; gemini-3.5-flash ran 52 of the 64 case
 211. **Not changed:** match.screenshot, match.text and every other method's behaviour, judge.supports and its model list, the
      price list, migrations, the k8s manifest (the example list is not applied). Serving the method needs the image rebuilt
      and a ConfigMap for `WITNESS_IMAGE_TEXT_MODELS_FILE`; the BFF, MCP and site follow separately.
+
+## Agent keys, action receipts and witness key rotation (M-20261128-SIGNER-KEYS A, B, C)
+
+Agent keys are optional. Without one, an account's actions are tied to the account only (API key or MCP token), exactly as
+before. With one, an agent signs each action with its own Ed25519 key and the witness records the signature.
+
+### Routes
+
+| Route | Who | What |
+|---|---|---|
+| `POST /v1/agent-keys` `{public_key, label?}` | account | register a key: `public_key` is standard base64 of the raw 32 bytes (the BFF turns an `ssh-ed25519 ...` line into that); `label` 1-64 printable characters. Answers `{agent_key_id, agent}`. Same key again = same ids; it changes nothing, not the label, and it never undoes a revocation. At most 20 active keys per account (`409 agent-key-limit`). Text with `PRIVATE KEY` in it is refused (`422 private-key-pasted`). |
+| `GET /v1/agent-keys` | account | `{"keys": [{agent_key_id, agent, public_key, label, created_at, revoked_at}]}`, the caller's own, newest first, revoked included |
+| `POST /v1/agent-keys/{id}/revoke` `{reason?}` | owner (404 for anyone else) | the key row as above; idempotent; the reason is not stored. New signatures by the key are refused (`403 agent-key-revoked`); what it signed before stays valid |
+| `GET /v1/agent-keys/{id}` | anyone | `{agent_key_id, agent, public_key, created_at, revoked_at}` (no account, no label), for any verifier |
+| `GET /v1/agent-keys/{id}/actions` | owner (404 otherwise) | `{"actions": [envelope, ...]}`: the key's register and revoke receipts, oldest first |
+| `GET /v1/records/{id}/actions` | the reader rule of `GET /v1/records/{id}` | `{"actions": [envelope, ...]}`, oldest first: a public record's to anyone (410 once taken down, but to its owner), a private record's to its owner and to a share-token holder (`403 not-reader` otherwise) |
+| `GET /v1/admin/witness-keys` | operator (`403 not-operator`) | `{"agent_types": [{"type": "claim-witness", "witness_id", "current_key_id", "key_list_seq", "keys": [the latest key list's entries]}]}` |
+| `POST /v1/admin/witness-keys/rotate` `{reason?, revoke?}` | operator | the same, plus `key_list` (the new key list envelope) and `receipt` (the witness-key-rotate receipt, signed by the new key) |
+
+### The agent block and the two messages
+
+The block is always `{agent_key_id, agent_sig, nonce, agent_time}`: `agent_sig` standard base64 of the Ed25519 signature,
+`nonce` 8-128 of `A-Z a-z 0-9 _ . : -`, `agent_time` like `2026-11-25T09:47:40Z`. On a JSON POST it is the body field `agent`;
+on a DELETE (and on a multipart POST) it is the header `X-OneDroid-Agent` = base64url without padding of the block's JCS
+bytes. The witness takes either on every route below; both at once is `400 invalid-agent`. The header is not a secret but is
+never logged. Unlist, agent-key register and revoke, and witness-key rotate take no block (a header there is `400 invalid-agent`).
+
+Every block is checked the same way, in this order: the key is this account's (`403 agent-key-not-yours`) and not revoked
+(`403 agent-key-revoked`); `agent_time` within 300 s of the witness's clock (`401 stale-agent-time`); the signature
+(`401 bad-agent-signature`); the nonce not used by this key in 24 h, in the one nonce table shared by every action and check
+(`401 nonce-reused`, consumed by the check). A refused block refuses the action: nothing is done, signed or charged.
+
+**v1, a check** (`POST /v1/witness`, unchanged): JCS of
+`{"witness_id", "claim_id": H(JCS(claim)), "evidence": [object sha256s, url items' URLs, observation and record ids, sorted],
+"nonce", "agent_time"}`. Worked example (the A5 vector: agent seed = sha256("claim-witness-vector-agent-1"), public key
+`MSWQOgvdQ+gD+KXQ320F5/ae7Q3PjV9NOmhegzD2vCA=`, witness `witness:vectors`, the quote.in-source claim of the vectors):
+
+```
+{"agent_time":"2026-11-25T09:47:40Z","claim_id":"a8346c187a6a28162b1f88be7299662aafa0e65f0229189b8edc0d9a0344f3ee","evidence":["5367614b90167ffecf8ebe9af0a0f0f272d67b51b420012b5fbd48fa4cf24aae"],"nonce":"nonce-vector-v1-check","witness_id":"witness:vectors"}
+agent_sig = E35FYwV0PDmgW8K3h09UdXLVuKrrJLAp/aiRsjeAlMIAbMp8ATe8j3R1ni0q/QCneTOjVIMtQLGr28JQtR/KAg==
+```
+
+**v2, every other action**: JCS of `{"v": 2, "witness_id", "action", "target", "nonce", "agent_time"}`:
+
+| action | route | target |
+|---|---|---|
+| observe | `POST /v1/observe` | the URL exactly as sent |
+| keep | `POST /v1/records/{id}/keep` | the record id |
+| share-create | `POST /v1/records/{id}/shares` | the record id |
+| share-revoke | `DELETE /v1/records/{id}/shares/{token_id}` | `<record id>/<token_id>` |
+| takedown | `POST /v1/records/{id}/takedown` | the record id |
+| delete | `DELETE /v1/records/{id}` | the record id |
+| delete-evidence | `DELETE /v1/records/{id}/evidence` | the record id |
+
+Worked example, keep (same vector key and witness; target sha256("claim-witness-vector-record")):
+
+```
+{"action":"keep","agent_time":"2026-11-25T09:47:40Z","nonce":"nonce-vector-v2-keep","target":"e8b4bccc3636c4ab4ce29a109d23a1b0bd4765ef6dc2d8c30ca91b4c10dd980e","v":2,"witness_id":"witness:vectors"}
+agent_sig = x/72/M0bhj1CHIR7kZ20Xq/GiIVltqK75K1+72ECAXT95/U6jHUr4/OBOeWG62aIg8elUbpbK3b5SIE+/wbICQ==
+X-OneDroid-Agent: eyJhZ2VudF9rZXlfaWQiOiJha192ZWN0b3IiLCJhZ2VudF9zaWciOiJ4LzcyL00wYmhqMUNISVI3a1oyMFhxL0dpSVZsdHFLNzVLMSs3MkVDQVhUOTUvVTZqSFVyNC9PQk9lV0c2MmFJZzhlbFVicGJLM2I1U0lFKy93YklDUT09IiwiYWdlbnRfdGltZSI6IjIwMjYtMTEtMjVUMDk6NDc6NDBaIiwibm9uY2UiOiJub25jZS12ZWN0b3ItdjIta2VlcCJ9
+```
+
+`claim_witness/vectors/vectors.json` key `agent_messages` holds the v1 vector and one v2 vector per action (fixed seed, nonce
+and time), each with its signature, block and header; `python3 -m claim_witness.vectors --check` rebuilds each message in the
+witness (`claim_witness/actions.py`) and in witness-verify, reproduces each signature and decodes each header.
+
+### Action receipts
+
+Every action is signed by the witness as a receipt: predicateType `https://onedroid.ai/witness/action/v1`, the same DSSE
+envelope as a record, subject `[{"name": "action", "digest": {"sha256": H(JCS(predicate))}}]`, predicate
+`{action, target, account, agent: null | {agent, agent_key_id, agent_sig, nonce, agent_time}, at, result, witness: {id,
+key_id, key_list_seq}}`. The signer schema-checks it and `at` must be within 300 s of its clock. It goes in the signing log
+with its leaf, so it is sealed and anchored in batches like the rest. Actions: keep, share-create, share-revoke, takedown,
+delete, delete-evidence, unlist, agent-key-register, agent-key-revoke, witness-key-rotate. A check's record and an
+observation are their own receipts. `result` is a short word: `kept` / `already-kept`, `created tok_...` (the token id, never
+the token), `revoked` / `already-revoked`, `taken-down` / `already-taken-down`, `deleted` / `already-deleted`,
+`evidence-deleted` / `no-evidence-held`, `unlisted` / `already-unlisted`, `registered` / `already-registered`, and
+`key list <n>, <old key id> ended|revoked` for a rotation. A repeated (idempotent) action gets its own receipt.
+
+A bundle carries the record's receipts as `actions/1.json`, `actions/2.json`, ... (oldest first). witness-verify checks each
+one: `action-signature` (a key of the key list, valid at the receipt's `at` by the unsealed rule; payload canonical;
+predicateType; subject digest; this witness; the target is this record) and `action-agent-signature` (the v2 signature, when
+the agent key is given: the bundle's `agent_key.json` for a public record, or `--agent-key FILE` from `GET
+/v1/agent-keys/{id}`, repeatable; SKIP when the action was not signed by an agent). `--action FILE` checks receipts outside a
+bundle. `agent_key.json` now carries `revoked_at`.
+
+### Witness key rotation from the admin page
+
+One witness agent type today: `claim-witness` (`witness:onedroid-dev` on dev, `witness:onedroid` on prod); the fetcher and the
+judge models sign nothing. The signer's op `{"op": "rotate", "reason"?, "revoke"?}`:
+
+1. makes a new seed inside the signer (`os.urandom(32)`), key id `<witness_id>:<YYYYMMDD>-<n>` (n = 1, 2, ... unused in the
+   list);
+2. stores it sealed, `crypto.seal_box(wrap key, "signer-key/1|" + key_id, seed)`, in table `signer_keys`;
+3. signs key list n+1 with the outgoing and the incoming key (`revoke` also revokes the outgoing key, with the reason);
+4. switches to the new key, all under the signer's lock (a second rotation waits, then rotates again; the key list's primary
+   key refuses two lists with one seq). A failure before step 3 leaves the old key current.
+
+The seed never leaves the signer process: no answer carries it and nothing prints it. At start the signer uses the sealed seed
+when `signer_keys` holds the latest key list's current key, else `WITNESS_SIGNING_KEY_FILE` (which must be current, as
+before); a sealed current key and no wrap key, or a wrong one, stops the signer with a message naming
+`WITNESS_SIGNER_WRAP_KEY_FILE`. Records signed before stay valid: the old key's validity window is in every later list.
+
+The wrap key: Secret `claim-witness-signer-wrap`, key `key`, base64 of 32 random bytes, mounted into the signer container only
+(`k8s/claim-dev.yaml`, optional). Make it like the others:
+
+```
+umask 077
+python3 -c "import os,base64; print(base64.b64encode(os.urandom(32)).decode())" > signer-wrap.key
+kubectl -n witness-dev create secret generic claim-witness-signer-wrap --from-file=key=signer-wrap.key
+shred -u signer-wrap.key
+```
+
+Losing the wrap key after a rotation means the signer cannot start on the sealed key; recovery is the operator command above
+(`signer keylist rotate` from a key file), which makes a new current key that is not sealed. Keep the wrap key in Key Vault.
+
+### Builder decisions, M-20261128-SIGNER-KEYS (212-)
+
+212. **B2, a commit that fails after its receipt is signed.** The receipt is signed first with the result the witness is
+     about to commit. If the commit then raises, the first receipt stays (in the signing log and in `/actions`) and the witness
+     signs a second receipt for the same action and target, `result: "not-committed"`, no agent; the answer is
+     `500 commit-failed`. A reader of `/actions` sees the claim followed by its retraction; nobody can take the first one for a
+     done action. A signer that cannot sign refuses the action before anything is done (`503 signer-unavailable`). Tested
+     (`test_b2_a_failed_commit_leaves_the_receipt_and_a_second_one_says_so`).
+213. **The rotate receipt follows the rotation.** C4 asks for it to be signed by the new key, which exists only after the
+     switch, so witness-key-rotate is the one action B2's order cannot apply to. The api holds a lock across the rotation and
+     its receipt, so the receipt names the key list the rotation made.
+214. **Observe has no receipt and its agent signature is checked, not recorded.** SPEC B1 says the observation is the
+     receipt, but the observation payload (`OBS_PUBLIC_KEYS`) has no submitter or agent field, and adding one would change the
+     observation wire format, which the SPEC does not do. So a signed observe is verified (all of A4's checks, before
+     anything is fetched) and refused when it fails; the signature is not in any signed payload. Raised to the mission.
+215. **Agent-key receipts.** `GET /v1/agent-keys/{id}/actions` lists the key's own register and revoke receipts (not the
+     actions the key signed: those are in each record's `/actions`). A repeat registration or revocation gets its own
+     receipt (`already-registered`, `already-revoked`).
+216. **Revoke reason, takedown reason**: accepted, not stored (as takedown's already is); the receipt's `result` does not
+     carry it. A rotation's reason goes into the key list's `revoke_reason` when `revoke` is true (default "revoked at
+     rotation" when no reason is given), as `keylist_rotate` already does.
+217. **A header where no block belongs is refused** (`400 invalid-agent`) rather than dropped, so an agent never believes an
+     unlist or a key registration was signed.
+218. **The 20-active limit and concurrency.** The count and the insert run under one lock in the api process; two api replicas
+     racing could reach 21. The witness runs one api replica today.
+219. **witness-verify `--agent-key` is repeatable** (the record's key and each receipt's key are picked by id); one key still
+     works as before. A bundle's `agent_key.json` is added to the keys given.
+220. **Vectors.** Only `agent_messages` was added to `vectors.json` (written by hand from `generate()`'s output): the other
+     vectors were made on python3.14 (decision 209) and a full `--write` on 3.12 would rewrite them with `runtime:
+     python3.12`. `--check` passes.
+221. **Migration** `010_agent_keys.sql` (never 001): `agent_keys.label`, `agent_keys.revoked_at`, `signer_keys`,
+     `action_receipts`. The manifest gains only the wrap key's env and optional volume on the signer (`k8s/claim-dev.yaml`; the
+     brief said `k8s/dev.yaml`, which is the old onedroid_witness manifest with no signer).

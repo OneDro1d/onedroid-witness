@@ -180,12 +180,14 @@ class Records:
 
     # ------------------------------------------------------------------------------------------------------- keep
 
-    def keep(self, account, rid, body, parts=None):
+    def keep(self, account, rid, body, parts=None, agent_header=None):
         parts = parts or {}
         if not isinstance(rid, str) or not HEX64.match(rid):
             raise WitnessError(404, "not-found", "a record id is 64 lowercase hex")
         if not isinstance(body, dict):
             raise WitnessError(400, "malformed", "the request is a JSON object")
+        body = dict(body)
+        block = self.w.agent_from(body.pop("agent", None), agent_header)  # A4: body field or header, never both
         extra = set(body) - KEEP_KEYS
         if extra:
             raise WitnessError(422, "invalid-request", f"unknown field(s): {', '.join(sorted(extra))} (a keep request has no "
@@ -222,54 +224,61 @@ class Records:
         if existing is not None:
             if existing["deleted_at"] is not None:
                 raise WitnessError(410, "deleted", "the owner deleted this record's private data; it cannot be kept again")
-            return self._keep_answer(existing, already=True)
+            agent = self.w.check_action_agent(account, block, "keep", rid)
+            return self.w.receipted("keep", rid, account, agent, "already-kept", "record", rid,
+                                    lambda: self._keep_answer(existing, already=True))
         days, files = self._evidence_request(body, parts, view)
-        now = self.now()
-        dk = os.urandom(32)
-        rb = rid.encode()
-        arm = self.w.cfg.armarium is not None
-        # the owner's claimant chain is created in the background (ndim_sync_all), never in this request
-        nd = {"chain": None, "record": {"state": "pending" if arm else "not-configured"}, "evidence": None}
-        row = {"record_id": rid, "account": account, "visibility": vis, "method": pred["method"]["id"], "outcome": pred["outcome"],
-               "witnessed_at": pred["witnessed_at"], "envelope": env, "wrapped_key": _box(self.kek, b"record-key|" + rb, dk),
-               "body_box": None, "evidence_key_box": None, "evidence_expires_at": None, "evidence_deleted_at": None,
-               "kept_at": now, "deleted_at": None, "taken_down_at": None, "takedown_by": None, "ndim": nd}
-        if disclosure is not None:
-            row["body_box"] = _box(dk, b"body|" + rb, jcs.canonical(disclosure))
-        ek, ev_rows = None, []
-        if files:
-            ek = os.urandom(32)
-            row["evidence_key_box"] = _box(dk, b"evidence-key|" + rb, ek)
-            row["evidence_expires_at"] = now + days * DAY
-            for sha, f in sorted(files.items()):
-                doc = jcs.canonical({"media_type": f["media_type"], "name": f["name"], "content_b64": base64.b64encode(f["data"]).decode()})
-                ev_rows.append({"sha256": sha, "box": _box(ek, f"evidence|{rid}|{sha}".encode(), doc)})
-            if self.w.cfg.ndim_store_evidence:
-                nd["evidence"] = {"state": "pending" if arm else "not-configured"}
-        try:
-            self.st.put_kept(row)
-        except Exception as e:  # a concurrent keep of the same record
-            from .storage import Conflict
-            if isinstance(e, Conflict):
-                return self._keep_answer(self.st.get_kept(rid), already=True)
-            raise
-        if ev_rows:
-            self.st.put_kept_evidence(rid, ev_rows)
-        if disclosure is not None:
-            self.st.put_index(rid, account, [self._token(account, w) for w in _words(searchable(view))])
-        else:  # B7: a public record's text goes to the public full-text index; a private one's never does
-            self.w.search.index(rid, view)
-            try:  # NS-4A: its subjects, keywords and type; a failure must not lose the keep (browse.backfill writes them at start)
-                self.w.browse.index(rid, view)
-            except Exception as e:
-                print(f"browse: rows for {rid[:12]} not written ({type(e).__name__})", flush=True)
-        for r in view.get("relied_on") or []:
-            if isinstance(r, dict) and isinstance(r.get("id"), str) and self.st.get_observation(r["id"]) is not None:
-                self.st.set_observation_kept(r["id"], True)  # kept as long as the record (SPEC §8 retention)
-        out = self._keep_answer(self.st.get_kept(rid), already=False)
-        if ek is not None:
-            out["evidence_key"] = ids.b64url(ek)
-        return out
+        agent = self.w.check_action_agent(account, block, "keep", rid)
+
+        def commit():
+            now = self.now()
+            dk = os.urandom(32)
+            rb = rid.encode()
+            arm = self.w.cfg.armarium is not None
+            # the owner's claimant chain is created in the background (ndim_sync_all), never in this request
+            nd = {"chain": None, "record": {"state": "pending" if arm else "not-configured"}, "evidence": None}
+            row = {"record_id": rid, "account": account, "visibility": vis, "method": pred["method"]["id"], "outcome": pred["outcome"],
+                   "witnessed_at": pred["witnessed_at"], "envelope": env, "wrapped_key": _box(self.kek, b"record-key|" + rb, dk),
+                   "body_box": None, "evidence_key_box": None, "evidence_expires_at": None, "evidence_deleted_at": None,
+                   "kept_at": now, "deleted_at": None, "taken_down_at": None, "takedown_by": None, "ndim": nd}
+            if disclosure is not None:
+                row["body_box"] = _box(dk, b"body|" + rb, jcs.canonical(disclosure))
+            ek, ev_rows = None, []
+            if files:
+                ek = os.urandom(32)
+                row["evidence_key_box"] = _box(dk, b"evidence-key|" + rb, ek)
+                row["evidence_expires_at"] = now + days * DAY
+                for sha, f in sorted(files.items()):
+                    doc = jcs.canonical({"media_type": f["media_type"], "name": f["name"], "content_b64": base64.b64encode(f["data"]).decode()})
+                    ev_rows.append({"sha256": sha, "box": _box(ek, f"evidence|{rid}|{sha}".encode(), doc)})
+                if self.w.cfg.ndim_store_evidence:
+                    nd["evidence"] = {"state": "pending" if arm else "not-configured"}
+            try:
+                self.st.put_kept(row)
+            except Exception as e:  # a concurrent keep of the same record
+                from .storage import Conflict
+                if isinstance(e, Conflict):
+                    return self._keep_answer(self.st.get_kept(rid), already=True)
+                raise
+            if ev_rows:
+                self.st.put_kept_evidence(rid, ev_rows)
+            if disclosure is not None:
+                self.st.put_index(rid, account, [self._token(account, w) for w in _words(searchable(view))])
+            else:  # B7: a public record's text goes to the public full-text index; a private one's never does
+                self.w.search.index(rid, view)
+                try:  # NS-4A: its subjects, keywords and type; a failure must not lose the keep (browse.backfill writes them at start)
+                    self.w.browse.index(rid, view)
+                except Exception as e:
+                    print(f"browse: rows for {rid[:12]} not written ({type(e).__name__})", flush=True)
+            for r in view.get("relied_on") or []:
+                if isinstance(r, dict) and isinstance(r.get("id"), str) and self.st.get_observation(r["id"]) is not None:
+                    self.st.set_observation_kept(r["id"], True)  # kept as long as the record (SPEC §8 retention)
+            out = self._keep_answer(self.st.get_kept(rid), already=False)
+            if ek is not None:
+                out["evidence_key"] = ids.b64url(ek)
+            return out
+
+        return self.w.receipted("keep", rid, account, agent, "kept", "record", rid, commit)
 
     def _check_disclosure(self, stmt, d):
         try:
@@ -350,6 +359,16 @@ class Records:
                 out["disclosure"] = d
         return out
 
+    def actions_view(self, account, rid, token=None):
+        """GET /v1/records/{id}/actions (B3): the record's signed action receipts, oldest first. The reader rule of GET
+        /v1/records/{id}: a public record to anyone (410 to all but its owner once taken down), a private record's to its owner
+        and to a share-token holder only."""
+        row = self._row(rid)
+        owner, share = self._reader(account, row, token)
+        if row["visibility"] == "private" and not owner and share is None:
+            raise WitnessError(403, "not-reader", "a private record's actions are read by its owner or with a share token")
+        return {"actions": self.st.action_receipts("record", rid)}
+
     def evidence_file(self, account, rid, sha, token=None):
         row = self._row(rid)
         owner, share = self._reader(account, row, token)
@@ -361,13 +380,14 @@ class Records:
 
     # ------------------------------------------------------------------------------------------------------- shares
 
-    def share_create(self, account, rid, body):
+    def share_create(self, account, rid, body, agent_header=None):
         row = self._owned(account, rid)
         if row["visibility"] != "private":
             raise WitnessError(422, "public-record", "a public record is read without a token")
         if row["deleted_at"] is not None:
             raise WitnessError(410, "deleted", "the owner deleted this record's private data")
-        body = body if body is not None else {}
+        body = dict(body) if isinstance(body, dict) else ({} if body is None else body)
+        block = self.w.agent_from(body.pop("agent", None) if isinstance(body, dict) else None, agent_header)
         if not isinstance(body, dict) or set(body) - SHARE_KEYS:
             raise WitnessError(422, "invalid-request", "a share is {days?: 1-365, evidence?: true|false}")
         days, evidence = body.get("days", DEFAULT_SHARE_DAYS), body.get("evidence", False)
@@ -380,7 +400,10 @@ class Records:
         now = self.now()
         srow = {"token_id": "tok_" + th[:16], "token_hash": th, "record_id": rid, "account": account, "evidence": evidence,
                 "created_at": now, "expires_at": now + days * DAY, "revoked_at": None}
-        self.st.put_share(srow)
+        agent = self.w.check_action_agent(account, block, "share-create", rid)
+        # the receipt names the token id (never the token)
+        self.w.receipted("share-create", rid, account, agent, f"created {srow['token_id']}", "record", rid,
+                         lambda: self.st.put_share(srow))
         return {"token_id": srow["token_id"], "token": token, "link": self._link(rid, token), "expires_at": iso(srow["expires_at"]),
                 "evidence": evidence}
 
@@ -390,14 +413,22 @@ class Records:
                             "revoked_at": iso(s["revoked_at"]) if s["revoked_at"] is not None else None,
                             "evidence": bool(s["evidence"])} for s in self.st.shares_of(rid)]}
 
-    def share_revoke(self, account, rid, token_id):
+    def share_revoke(self, account, rid, token_id, agent_header=None):
         self._owned(account, rid)
+        block = self.w.agent_from(None, agent_header)  # A4: a DELETE carries the block in X-OneDroid-Agent
         s = next((x for x in self.st.shares_of(rid) if x["token_id"] == token_id), None)
         if s is None:
             raise WitnessError(404, "not-found", "no such share token for this record")
-        if s["revoked_at"] is None:
-            self.st.update_share(token_id, revoked_at=self.now())
-            s["revoked_at"] = self.now()
+        target = f"{rid}/{token_id}"
+        agent = self.w.check_action_agent(account, block, "share-revoke", target)
+        already = s["revoked_at"] is not None
+
+        def commit():
+            if not already:
+                self.st.update_share(token_id, revoked_at=self.now())
+                s["revoked_at"] = self.now()
+
+        self.w.receipted("share-revoke", target, account, agent, "already-revoked" if already else "revoked", "record", rid, commit)
         return {"token_id": token_id, "revoked_at": iso(s["revoked_at"])}
 
     # ------------------------------------------------------------------------------------------------------- search
@@ -439,13 +470,19 @@ class Records:
 
     # ------------------------------------------------------------------------------------------------------- delete
 
-    def delete(self, account, rid):
+    def delete(self, account, rid, agent_header=None):
         row = self._owned(account, rid)
         if row["visibility"] != "private":
             raise WitnessError(422, "use-takedown", "a public record's content is public: take it down "
                                                     f"(POST /v1/records/{rid}/takedown) or delete its kept evidence")
+        block = self.w.agent_from(None, agent_header)  # A4: a DELETE carries the block in X-OneDroid-Agent
+        agent = self.w.check_action_agent(account, block, "delete", rid)
         if row["deleted_at"] is not None:
-            return self._delete_answer(row, None, already=True)
+            return self.w.receipted("delete", rid, account, agent, "already-deleted", "record", rid,
+                                    lambda: self._delete_answer(row, None, already=True))
+        return self.w.receipted("delete", rid, account, agent, "deleted", "record", rid, lambda: self._delete_commit(account, rid, row))
+
+    def _delete_commit(self, account, rid, row):
         d = self._disclosure(row)
         had_evidence = row["evidence_key_box"] is not None
         n_ev = self.st.delete_kept_evidence(rid)
@@ -490,14 +527,22 @@ class Records:
         out["ndim"] = self.ndim_view(row)
         return out
 
-    def delete_evidence(self, account, rid):
+    def delete_evidence(self, account, rid, agent_header=None):
         row = self._owned(account, rid)
         if row["deleted_at"] is not None:
             raise WitnessError(410, "deleted", "the owner deleted this record's private data")
-        n = self.st.delete_kept_evidence(rid)
-        now = self.now()
-        if row["evidence_key_box"] is not None or n:
-            self.st.update_kept(rid, evidence_key_box=None, evidence_deleted_at=now)
+        block = self.w.agent_from(None, agent_header)  # A4: a DELETE carries the block in X-OneDroid-Agent
+        agent = self.w.check_action_agent(account, block, "delete-evidence", rid)
+        had = row["evidence_key_box"] is not None
+
+        def commit():
+            n = self.st.delete_kept_evidence(rid)
+            if row["evidence_key_box"] is not None or n:
+                self.st.update_kept(rid, evidence_key_box=None, evidence_deleted_at=self.now())
+            return n
+
+        n = self.w.receipted("delete-evidence", rid, account, agent, "evidence-deleted" if had else "no-evidence-held", "record",
+                             rid, commit)
         self.ndim_sync(rid)
         row = self.st.get_kept(rid)
         return {"record_id": rid, "evidence_deleted_at": iso(row["evidence_deleted_at"]) if row["evidence_deleted_at"] else None,
@@ -505,20 +550,28 @@ class Records:
                 "kept": ["the record, its envelope and its seal", "the evidence_key returned at keep time, wherever its holder keeps it"],
                 "ndim": self.ndim_view(row)}
 
-    def takedown(self, account, rid, body):
+    def takedown(self, account, rid, body, agent_header=None):
         row = self._row(rid)
         owner = hmac.compare_digest(row["account"], account)
         operator = account in (self.w.cfg.operator_accounts or ())
         if not (owner or operator):
             raise WitnessError(403, "not-owner", "a takedown is made by the record's owner or an operator")
-        body = body if body is not None else {}
+        body = dict(body) if isinstance(body, dict) else ({} if body is None else body)
+        block = self.w.agent_from(body.pop("agent", None) if isinstance(body, dict) else None, agent_header)
         if not isinstance(body, dict) or set(body) - {"reason"} or not isinstance(body.get("reason", ""), str) \
                 or len(body.get("reason", "")) > 500:
             raise WitnessError(422, "invalid-request", "a takedown is {reason?: text}; the reason is not stored")
-        if row["taken_down_at"] is None:
-            self.st.update_kept(rid, taken_down_at=self.now(), takedown_by="owner" if owner else "operator")
-            self.w.search.remove(rid)  # B7: the indexed text goes with the page (graph reads the kept row's taken_down_at)
-            self.w.browse.remove(rid)  # NS-4A: its browse rows, in the same request (V36)
+        agent = self.w.check_action_agent(account, block, "takedown", rid)
+        already = row["taken_down_at"] is not None
+
+        def commit():
+            if not already:
+                self.st.update_kept(rid, taken_down_at=self.now(), takedown_by="owner" if owner else "operator")
+                self.w.search.remove(rid)  # B7: the indexed text goes with the page (graph reads the kept row's taken_down_at)
+                self.w.browse.remove(rid)  # NS-4A: its browse rows, in the same request (V36)
+
+        self.w.receipted("takedown", rid, account, agent, "already-taken-down" if already else "taken-down", "record", rid, commit)
+        if not already:
             row = self.st.get_kept(rid)
         return {"record_id": rid, "taken_down_at": iso(row["taken_down_at"]), "by": row["takedown_by"],
                 "note": "the public page and the bundle are hidden; the signed record and its seal stay valid wherever someone holds them"}
@@ -548,13 +601,19 @@ class Records:
             view = json.loads(dsse.payload_bytes(row["envelope"]))["predicate"]
             sub = view.get("submitter") or {}
             ak = st.get_agent_key(sub["agent_key_id"]) if sub.get("agent_key_id") else None
-            if ak is not None:
+            if ak is not None:  # A3: with its revocation time (records it signed before stay valid)
                 files["agent_key.json"] = json.dumps({"agent_key_id": ak["agent_key_id"], "agent": ak["agent"],
-                                                      "public_key": ak["public_key"]}, indent=1).encode()
+                                                      "public_key": ak["public_key"],
+                                                      "revoked_at": iso(ak["revoked_at"]) if ak.get("revoked_at") is not None else None},
+                                                     indent=1).encode()
         elif reader_private:
             d = self._disclosure(row)
             if d is not None:
                 view = d["body"]  # BD17: read only to pick the observations and records this reader may see; never written out
+        # B3: the record's signed action receipts, oldest first, as actions/1.json, actions/2.json, ... (same reader rule as
+        # the bundle itself; a receipt holds the account and the record id, never a private body)
+        for n, env in enumerate(st.action_receipts("record", rid), 1):
+            files[f"actions/{n}.json"] = json.dumps(env, indent=1).encode()
         if row["visibility"] == "public" or owner or (share is not None and share["evidence"]):
             for sha, f in self._evidence_files(row).items():
                 files[f"evidence/{sha}"] = f["data"]

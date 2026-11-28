@@ -34,12 +34,12 @@ import uuid
 
 import urllib.parse
 
-from . import (attempts, crypto, dsse, ids, jcs, judge as judge_mod, methods, observation, ocr, record, screen,
+from . import (actions, attempts, crypto, dsse, ids, jcs, judge as judge_mod, methods, observation, ocr, record, screen,
                signer as signer_mod, tarball)
 from .fetcher import FetchFailed
 from .methods import judge_supports, match_image_text, page_live, post_by_author, recordcheck
 from .methods.result import Result
-from .schemas import CLAIM_TYPE, KEYLIST_TYPE, OBSERVATION_TYPE
+from .schemas import ACTION_TYPE, CLAIM_TYPE, KEYLIST_TYPE, OBSERVATION_TYPE
 from .storage import Conflict
 
 DAY = 86400
@@ -68,7 +68,13 @@ OBSERVE_OPTION_KEYS = {"billing"}
 URL_ITEM_KEYS = {"slot", "kind", "url", "capture", "max_age"}
 RECORD_ITEM_KEYS = {"slot", "kind", "id"}
 OBS_ITEM_KEYS = {"slot", "kind", "id", "envelope", "key_list", "files"}
-OBSERVE_KEYS = {"url", "capture", "handle", "visibility", "max_age", "wait", "options"}
+OBSERVE_KEYS = {"url", "capture", "handle", "visibility", "max_age", "wait", "options", "agent"}
+# M-20261128-SIGNER-KEYS A3: agent keys
+AGENT_KEY_ID = re.compile(r"^ak_[0-9a-f]{32}$")
+AGENT_KEY_LIMIT = 20
+AGENT_KEY_FIELDS = ("agent_key_id", "agent", "public_key", "label", "created_at", "revoked_at")
+PRIVATE_KEY_MARK = "PRIVATE KEY"
+AGENT_TYPE = "claim-witness"  # C1: the one witness agent type
 FILE_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
 MAX_AGE = 30 * DAY
 KINDS = ("object", "url", "observation", "record")
@@ -263,6 +269,8 @@ class Witness:
         self.slots = threading.BoundedSemaphore(config.workers)
         self.last_purge = None
         self.host_limit = HostLimit(config.host_fetches_per_minute)
+        self.agent_key_lock = threading.Lock()  # A3: the 20-active count and the insert, one registration at a time
+        self.rotate_lock = threading.Lock()  # C4: a rotation and its receipt, one at a time in this process
         self.lookup_key = hmac.new(config.master_key, b"claim-witness/observation-lookup/1", hashlib.sha256).digest()
         from .records import Records  # B3; imported here: records.py imports WitnessError from this module
         from .sealer import Sealer
@@ -367,9 +375,27 @@ class Witness:
 
     # ------------------------------------------------------------------------------------------------------- agent keys
 
+    @staticmethod
+    def _refuse_private_key(*texts):
+        """A1: text holding "PRIVATE KEY" is refused wherever it can be typed: the platform never takes a private key."""
+        for t in texts:
+            if isinstance(t, str) and PRIVATE_KEY_MARK in t.upper():
+                raise WitnessError(422, "private-key-pasted", "this looks like a private key: give the PUBLIC key (the .pub line, "
+                                                              "or its 32 bytes in base64); keep the private key with the agent")
+
     def register_agent_key(self, account, body):
-        if not isinstance(body, dict) or set(body) != {"public_key"} or not isinstance(body["public_key"], str):
-            raise WitnessError(400, "invalid-request", "send {\"public_key\": standard base64 of the raw 32-byte Ed25519 key}")
+        """POST /v1/agent-keys {public_key, label?} (A3): the ids are H(account | key) as before, so registering the same key
+        again answers the same ids and changes nothing (not the label, not a revocation). At most 20 active keys per account.
+        The receipt (agent-key-register) is signed before the key is stored (B2)."""
+        if isinstance(body, dict):
+            self._refuse_private_key(body.get("public_key"), body.get("label"))
+        if not isinstance(body, dict) or "public_key" not in body or set(body) - {"public_key", "label"} \
+                or not isinstance(body["public_key"], str):
+            raise WitnessError(400, "invalid-request", "send {\"public_key\": standard base64 of the raw 32-byte Ed25519 key, "
+                                                       "\"label\"?: 1-64 printable characters}")
+        label = body.get("label")
+        if label is not None and not (isinstance(label, str) and 1 <= len(label) <= 64 and label.isprintable()):
+            raise WitnessError(400, "invalid-request", "label: 1 to 64 printable characters (no line breaks or tabs), or absent")
         try:
             pub = base64.b64decode(body["public_key"], validate=True)
         except (binascii.Error, ValueError):
@@ -379,10 +405,211 @@ class Witness:
         tag = account.encode("utf-8") + b"|" + pub
         row = {"agent_key_id": "ak_" + hashlib.sha256(b"claim-witness/agent-key/1|" + tag).hexdigest()[:32],
                "account": account, "agent": "agt_" + hashlib.sha256(b"claim-witness/agent/1|" + tag).hexdigest()[:24],
-               "public_key": base64.b64encode(pub).decode("ascii"), "created_at": self.now()}
-        self.storage.add_agent_key(row)
+               "public_key": base64.b64encode(pub).decode("ascii"), "created_at": self.now(), "label": label}
+        with self.agent_key_lock:
+            got = self.storage.get_agent_key(row["agent_key_id"])
+            if got is None:
+                active = [r for r in self.storage.agent_keys_of(account) if r.get("revoked_at") is None]
+                if len(active) >= AGENT_KEY_LIMIT:
+                    raise WitnessError(409, "agent-key-limit", f"an account has at most {AGENT_KEY_LIMIT} active agent keys: "
+                                                               "revoke one first")
+            self.receipted("agent-key-register", row["agent_key_id"], account, None,
+                           "already-registered" if got is not None else "registered", "agent-key", row["agent_key_id"],
+                           lambda: None if got is not None else self.storage.add_agent_key(row))
         got = self.storage.get_agent_key(row["agent_key_id"])
         return {"agent_key_id": got["agent_key_id"], "agent": got["agent"]}
+
+    @staticmethod
+    def _key_view(r, private=True):
+        out = {"agent_key_id": r["agent_key_id"], "agent": r["agent"], "public_key": r["public_key"], "label": r.get("label"),
+               "created_at": iso(r["created_at"]), "revoked_at": iso(r["revoked_at"]) if r.get("revoked_at") is not None else None}
+        if not private:
+            out.pop("label")
+        return out
+
+    def list_agent_keys(self, account):
+        """GET /v1/agent-keys: the caller's own keys, newest first, revoked included."""
+        return {"keys": [self._key_view(r) for r in self.storage.agent_keys_of(account)]}
+
+    def _own_key(self, account, agent_key_id):
+        r = self.storage.get_agent_key(agent_key_id) if isinstance(agent_key_id, str) and AGENT_KEY_ID.match(agent_key_id) else None
+        if r is None or not hmac.compare_digest(r["account"], account or ""):
+            raise WitnessError(404, "not-found", "no agent key with this id for this account")
+        return r
+
+    def agent_key_view(self, agent_key_id):
+        """GET /v1/agent-keys/{id} (open): what any verifier needs; no account, no label."""
+        r = self.storage.get_agent_key(agent_key_id) if isinstance(agent_key_id, str) and AGENT_KEY_ID.match(agent_key_id) else None
+        if r is None:
+            raise WitnessError(404, "not-found", "no agent key with this id")
+        return self._key_view(r, private=False)
+
+    def revoke_agent_key(self, account, agent_key_id, body):
+        """POST /v1/agent-keys/{id}/revoke {reason?} (A3): owner only (404 otherwise), idempotent. The reason is not stored.
+        New signatures by the key are refused from now on; what it signed before stays valid."""
+        r = self._own_key(account, agent_key_id)
+        body = body if body is not None else {}
+        if not isinstance(body, dict) or set(body) - {"reason"} or not isinstance(body.get("reason", ""), str) \
+                or len(body.get("reason", "")) > 500:
+            raise WitnessError(422, "invalid-request", "a revoke is {reason?: text up to 500 characters}; the reason is not stored")
+        self._refuse_private_key(body.get("reason"))
+        already = r.get("revoked_at") is not None
+        now = self.now()
+        self.receipted("agent-key-revoke", agent_key_id, account, None, "already-revoked" if already else "revoked", "agent-key",
+                       agent_key_id, lambda: None if already else self.storage.revoke_agent_key(agent_key_id, now))
+        return self._key_view(self.storage.get_agent_key(agent_key_id))
+
+    def agent_key_actions(self, account, agent_key_id):
+        """GET /v1/agent-keys/{id}/actions: the key's register and revoke receipts, oldest first, to its owner only."""
+        self._own_key(account, agent_key_id)
+        return {"actions": self.storage.action_receipts("agent-key", agent_key_id)}
+
+    # ------------------------------------------------------------------------------------------------------- agent blocks (A4)
+
+    def agent_from(self, body_agent, header):
+        """The agent block of a request: the JSON body field `agent` or the X-OneDroid-Agent header (never both), checked for
+        shape; None when neither is sent (today's behaviour)."""
+        if header is not None:
+            if body_agent is not None:
+                raise WitnessError(400, "invalid-agent", "send the agent block in the body field `agent` or in the "
+                                                         "X-OneDroid-Agent header, not both")
+            try:
+                body_agent = actions.decode_header(header)
+            except ValueError as e:
+                raise WitnessError(400, "invalid-agent", str(e)) from None
+        return self._agent_block(body_agent)
+
+    def no_agent(self, header, action):
+        """Actions the agent block does not cover (unlist, agent-key register and revoke, witness-key rotate): a header is
+        refused rather than silently dropped."""
+        if header is not None:
+            raise WitnessError(400, "invalid-agent", f"{action} takes no agent block (SPEC A4 lists the actions an agent signs)")
+
+    def _verify_agent(self, account, block, msg, now):
+        """The checks of every agent block, in order: the key is this account's (403 agent-key-not-yours) and not revoked (403
+        agent-key-revoked), agent_time within AGENT_SKEW (401 stale-agent-time), the signature over msg (401
+        bad-agent-signature), the nonce unused for 24 h in the one nonce table (401 nonce-reused, consumed here)."""
+        row = self.storage.get_agent_key(block["agent_key_id"])
+        if row is None or not hmac.compare_digest(row["account"], account):
+            raise WitnessError(403, "agent-key-not-yours", "the agent key is not registered for this account")
+        if row.get("revoked_at") is not None:
+            raise WitnessError(403, "agent-key-revoked", f"the agent key was revoked at {iso(row['revoked_at'])}: its new "
+                                                         "signatures are refused (what it signed before stays valid)")
+        try:
+            t = parse_iso(block["agent_time"])
+        except ValueError:
+            raise WitnessError(400, "invalid-agent", "agent.agent_time is not a time") from None
+        if abs(now - t) > AGENT_SKEW:
+            raise WitnessError(401, "stale-agent-time", f"agent_time is more than {AGENT_SKEW} s from the witness's clock")
+        pub = base64.b64decode(row["public_key"])
+        if not crypto.ed25519_verify(pub, base64.b64decode(block["agent_sig"]), msg):
+            raise WitnessError(401, "bad-agent-signature", "agent_sig does not verify with the registered key")
+        if not self.storage.use_nonce(block["agent_key_id"], block["nonce"], at=now, window=NONCE_WINDOW):
+            raise WitnessError(401, "nonce-reused", "this nonce was used in the last 24 h")
+        return row
+
+    def check_action_agent(self, account, block, action, target):
+        """A4 v2: verify an action's agent block over JCS {"v": 2, witness_id, action, target, nonce, agent_time}; the
+        receipt's agent object, or None without a block."""
+        if block is None:
+            return None
+        msg = actions.agent_message_v2(self.cfg.witness_id, action, target, block["nonce"], block["agent_time"])
+        row = self._verify_agent(account, block, msg, self.now())
+        return {"agent": row["agent"], "agent_key_id": block["agent_key_id"], "agent_sig": block["agent_sig"],
+                "nonce": block["nonce"], "agent_time": block["agent_time"]}
+
+    # ------------------------------------------------------------------------------------------------------- receipts (B)
+
+    def sign_receipt(self, action, target, account, agent, result):
+        """B1: the signed receipt of one action, appended to the signing log with its leaf (sealed in batches like the rest)."""
+        info = self.signer.info()
+        stmt = actions.receipt_statement(action, target, account, agent, iso(self.now()), result,
+                                         {"id": self.cfg.witness_id, "key_id": info["key_id"], "key_list_seq": info["key_list_seq"]})
+        return self.signer.sign(ACTION_TYPE, stmt)["envelope"]
+
+    def store_receipt(self, env, action, subject_kind, subject):
+        try:  # the receipt is in the signing log already; a failure here only loses the /actions row
+            self.storage.add_action_receipt({"receipt_id": ids.record_id(dsse.payload_bytes(env)), "action": action,
+                                             "subject_kind": subject_kind, "subject": subject, "envelope": env, "at": self.now()})
+        except Exception as e:  # noqa: BLE001
+            print(f"receipts: {action} receipt for {subject[:16]} not stored ({type(e).__name__})", flush=True)
+
+    def receipted(self, action, target, account, agent, result, subject_kind, subject, commit):
+        """B2: sign the receipt first, then commit. A signer that cannot sign refuses the action (503, nothing done). When the
+        commit raises, the first receipt stays (signing log and /actions) and a second receipt for the same action and target,
+        result "not-committed" and no agent, says that it was not done; the answer is 500 commit-failed."""
+        try:
+            env = self.sign_receipt(action, target, account, agent, result)
+        except (signer_mod.SignerUnavailable, signer_mod.Refused) as e:
+            raise WitnessError(503, "signer-unavailable", f"the action's receipt cannot be signed ({type(e).__name__}); "
+                                                          "nothing was done") from None
+        try:
+            out = commit()
+        except WitnessError:
+            raise
+        except Exception as e:  # noqa: BLE001
+            self.store_receipt(env, action, subject_kind, subject)
+            try:
+                self.store_receipt(self.sign_receipt(action, target, account, None, "not-committed"), action, subject_kind, subject)
+            except Exception:  # noqa: BLE001 - the signer is gone too: the first receipt stays, the 500 says what happened
+                pass
+            raise WitnessError(500, "commit-failed", f"{action} was not committed ({type(e).__name__}); its receipt says "
+                                                     "\"not-committed\"") from None
+        self.store_receipt(env, action, subject_kind, subject)
+        return out
+
+    # ------------------------------------------------------------------------------------------------------- witness keys (C4)
+
+    def _operator(self, account):
+        if account not in (self.cfg.operator_accounts or ()):
+            raise WitnessError(403, "not-operator", "only an operator account (WITNESS_OPERATOR_ACCOUNTS) manages witness keys")
+
+    def _witness_keys(self):
+        latest = self.storage.latest_key_list()
+        if latest is None:
+            raise WitnessError(503, "no-key-list", "the witness has no key list yet")
+        pred = json.loads(dsse.payload_bytes(latest["envelope"]))["predicate"]
+        cur = signer_mod.current_key_entry(pred)
+        return {"agent_types": [{"type": AGENT_TYPE, "witness_id": self.cfg.witness_id,
+                                 "current_key_id": cur["key_id"] if cur else None, "key_list_seq": pred["seq"],
+                                 "keys": pred["keys"]}]}
+
+    def witness_keys_view(self, account):
+        """GET /v1/admin/witness-keys (C4), operator accounts only."""
+        self._operator(account)
+        return self._witness_keys()
+
+    def rotate_witness_key(self, account, body):
+        """POST /v1/admin/witness-keys/rotate {reason?, revoke?} (C4): the signer makes and switches to a new key (C2); the
+        answer is the GET view plus the new key list envelope and the witness-key-rotate receipt, signed by the NEW key. The
+        receipt follows the rotation (it needs the new key), so this action is the one B2 order cannot apply to. One rotation
+        at a time here; the signer's lock and the key list's primary key keep two rotations from sharing a seq anywhere."""
+        self._operator(account)
+        body = body if body is not None else {}
+        if not isinstance(body, dict) or set(body) - {"reason", "revoke"}:
+            raise WitnessError(422, "invalid-request", "a rotation is {reason?: text up to 500 characters, revoke?: true|false}")
+        reason, revoke = body.get("reason"), body.get("revoke", False)
+        if reason is not None and not (isinstance(reason, str) and 1 <= len(reason) <= 500):
+            raise WitnessError(422, "invalid-request", "reason: 1 to 500 characters")
+        if not isinstance(revoke, bool):
+            raise WitnessError(422, "invalid-request", "revoke: true or false")
+        self._refuse_private_key(reason)
+        with self.rotate_lock:
+            try:
+                got = self.signer.rotate(reason, revoke)
+            except signer_mod.Refused as e:
+                if "not configured" in str(e):
+                    raise WitnessError(503, "rotation-not-configured", str(e)) from None
+                raise WitnessError(409, "rotation-refused", str(e)) from None
+            except signer_mod.SignerUnavailable as e:
+                raise WitnessError(503, "signer-unavailable", f"the signer did not rotate ({e})") from None
+            result = f"key list {got['key_list_seq']}" + (f", {got['previous_key_id']} revoked" if revoke else
+                                                          f", {got['previous_key_id']} ended")
+            env = self.sign_receipt("witness-key-rotate", got["key_id"], account, None, result)
+            self.store_receipt(env, "witness-key-rotate", "witness-key", self.cfg.witness_id)
+        out = self._witness_keys()
+        out.update(key_list=got["key_list"], receipt=env)
+        return out
 
     # ------------------------------------------------------------------------------------------------------- jobs
 
@@ -423,11 +650,14 @@ class Witness:
 
     # ------------------------------------------------------------------------------------------------------- POST /v1/witness
 
-    def submit(self, account, body, parts=None, idem_key=None, model_key=None):
+    def submit(self, account, body, parts=None, idem_key=None, model_key=None, agent_header=None):
         """(status, body, headers) for one POST /v1/witness. `model_key` is the X-Witness-Model-Key header as sent (own model
-        key, C1): used only with options.billing own-key, never stored, logged or echoed."""
+        key, C1): used only with options.billing own-key, never stored, logged or echoed. `agent_header` is X-OneDroid-Agent
+        (A4): the same block as the body field `agent` (never both), signed over the unchanged v1 message."""
         if not isinstance(body, dict):
             raise WitnessError(400, "malformed", "the request is a JSON object")
+        if agent_header is not None:  # the header's block is taken as the body field, so idempotency sees it the same way
+            body = dict(body, agent=self.agent_from(body.get("agent"), agent_header))
         self._maybe_purge()
         self.rate.check(account)
         now = self.now()
@@ -1090,11 +1320,14 @@ class Witness:
 
     # ------------------------------------------------------------------------------------------------------- POST /v1/observe
 
-    def observe(self, account, body, idem_key=None, model_key=None):
-        """(status, body, headers) for POST /v1/observe {url, capture?, visibility?, max_age?, wait?}: a signed observation
-        with no claim. A failed fetch is 422 with the reason as the error; nothing is signed then."""
+    def observe(self, account, body, idem_key=None, model_key=None, agent_header=None):
+        """(status, body, headers) for POST /v1/observe {url, capture?, visibility?, max_age?, wait?, agent?}: a signed
+        observation with no claim. A failed fetch is 422 with the reason as the error; nothing is signed then. An agent block
+        (body `agent` or X-OneDroid-Agent, A4) is checked over the v2 message, action observe, target the URL as sent, before
+        anything is fetched; a failed check refuses the request."""
         if not isinstance(body, dict):
             raise WitnessError(400, "malformed", "the request is a JSON object")
+        agent_block = self.agent_from(body.get("agent"), agent_header)
         self._maybe_purge()
         self.rate.check(account)
         extra = set(body) - OBSERVE_KEYS
@@ -1150,6 +1383,7 @@ class Witness:
             raise WitnessError(503, "fetcher-not-configured", "POST /v1/observe needs the fetcher (FETCHER_URL)")
         if tier == "own":  # worst case one fresh fetch: refused before anything when the free allowance is used up
             self._own_observations_left(account, 1)
+        self.check_action_agent(account, agent_block, "observe", url)
         p = Prepared()
         p.account, p.idem_key, p.auto_fp = account, None, None
         p.request_sha256 = self._request_sha256(dict(body, _route="observe"))
@@ -1539,21 +1773,8 @@ class Witness:
                               "nonce": p.agent["nonce"], "agent_time": p.agent["agent_time"]})
 
     def _check_agent(self, p, now):
-        row = self.storage.get_agent_key(p.agent["agent_key_id"])
-        if row is None or not hmac.compare_digest(row["account"], p.account):
-            raise WitnessError(403, "agent-key-not-yours", "the agent key is not registered for this account")
-        try:
-            t = parse_iso(p.agent["agent_time"])
-        except ValueError:
-            raise WitnessError(400, "invalid-agent", "agent.agent_time is not a time") from None
-        if abs(now - t) > AGENT_SKEW:
-            raise WitnessError(401, "stale-agent-time", f"agent_time is more than {AGENT_SKEW} s from the witness's clock")
-        pub = base64.b64decode(row["public_key"])
-        if not crypto.ed25519_verify(pub, base64.b64decode(p.agent["agent_sig"]), self.agent_message(p)):
-            raise WitnessError(401, "bad-agent-signature", "agent_sig does not verify with the registered key")
-        if not self.storage.use_nonce(p.agent["agent_key_id"], p.agent["nonce"], at=now, window=NONCE_WINDOW):
-            raise WitnessError(401, "nonce-reused", "this nonce was used in the last 24 h")
-        p.agent_row = row
+        """A check's agent block: the v1 message (agent_message, unchanged), the same checks as every action (A4)."""
+        p.agent_row = self._verify_agent(p.account, p.agent, self.agent_message(p), now)
 
     def _screen(self, p, statement):
         ev = [dict(e, data=p.objects[e["sha256"]]) if e["kind"] == "object" else dict(e) for e in p.evidence]
