@@ -1962,6 +1962,12 @@ the agent key is given: the bundle's `agent_key.json` for a public record, or `-
 /v1/agent-keys/{id}`, repeatable; SKIP when the action was not signed by an agent). `--action FILE` checks receipts outside a
 bundle. `agent_key.json` now carries `revoked_at`.
 
+A receipt is a leaf of the signing log, so it has its own seal: its id is the sha256 of its payload (witness-verify prints
+`receipt id: ...`), and `GET /v1/records/{receipt id}/seal` serves the seal once its batch is anchored. To check one receipt
+with its seal: `witness-verify --envelope actions/1.json --keys keys.json --seal receipt-seal.json [--agent-key FILE]
+[--rpc URL]`: action-signature, action-agent-signature, seal (and seal-chain with --rpc), then key-validity at the anchor time,
+else at the receipt's `at`. The record checks (claim-id, agent-signature, method re-run) do not run on a receipt.
+
 ### Witness key rotation from the admin page
 
 One witness agent type today: `claim-witness` (`witness:onedroid-dev` on dev, `witness:onedroid` on prod); the fetcher and the

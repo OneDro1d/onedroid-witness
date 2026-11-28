@@ -23,6 +23,11 @@ B2b: an observation envelope (predicateType observation/v1) is verified too: sig
 manifest digest (a public observation's subject is H(canonical manifest)), key validity at fetched_at, every file given with
 --evidence against the manifest, and text.canonical.txt recomputed from rendered.html with the tarball's canon/1.
 
+An action receipt given alone (--envelope, predicateType action/v1, e.g. a bundle's actions/1.json) is verified as a receipt:
+`receipt id: <sha256 of the payload>`, action-signature and action-agent-signature as for a bundle's receipts, then its seal
+(--seal, from GET /v1/records/{receipt id}/seal: a receipt is in the signing log like a record) and key-validity at the anchor
+time, else at the receipt's own `at`. The record checks (claim-id, agent-signature, method re-run) do not run on it.
+
 Observation re-run (VR-13): a record whose evidence is an observation or a URL (page.live, match.text, post.by-author) is re-run
 from the observation folders of the bundle, observations/<id>/ (envelope.json, seal.json, files/<name>; or --observation DIR).
 Each observation the record names is verified as above first, and only then are its files given to the method from the tarball,
@@ -1118,7 +1123,7 @@ def _valid_at(entry, at):
     return None
 
 
-def check_actions(r, actions, keys, kl, agent_keys=(), record_id=None):
+def check_actions(r, actions, keys, kl, agent_keys=(), record_id=None, validity=True):
     """B3: each action receipt (actions/<n>.json): `action-signature` (the witness's signature by a key of the key list, valid
     at the receipt's `at`; payload canonical; predicateType action/v1; subject digest H(canonical predicate); this witness; the
     target is this record) and `action-agent-signature` (the agent's v2 signature, rebuilt from action, target, nonce and
@@ -1150,7 +1155,7 @@ def check_actions(r, actions, keys, kl, agent_keys=(), record_id=None):
             why = "the receipt's witness block does not name this witness and its signing key"
         elif record_id is not None and p["target"] != record_id and not str(p["target"]).startswith(record_id + "/"):
             why = f"the receipt is for {p['target']}, not this record"
-        else:
+        elif validity:  # a receipt given alone checks its key's validity after its seal (run_action_checks)
             why = _valid_at(entry, p.get("at", ""))
         r.check("action-signature", why is None, f"{what}: {why}", f"{what} signed by {kid}")
         a = p.get("agent")
@@ -1171,6 +1176,19 @@ def check_actions(r, actions, keys, kl, agent_keys=(), record_id=None):
                                               f"{a.get('agent_key_id')}", f"action {n} ({p['action']}) by {a.get('agent_key_id')}")
 
 
+def run_action_checks(r, env, keys, kl, st, raw, seal=None, agent_keys=()):
+    """An action receipt given alone: the receipt checks of check_actions (without its unsealed validity rule), then the
+    seal (a receipt is a leaf of the signing log like a record) and key-validity at the anchor time, else at its own `at`."""
+    r.line(f"receipt id: {sha256_hex(raw)}")
+    check_actions(r, [(1, env)], keys, kl, agent_keys, validity=False)
+    kid = (env.get("signatures") or [{}])[0].get("keyid")
+    entry = keys.get(kid) if keys else None
+    seal_failed, anchor = check_seal(r, seal, raw, keys, kl, "pending: this receipt is signed by its key; its time is not proven")
+    if entry is not None and (anchor or not seal_failed):
+        at = (st.get("predicate") or {}).get("at", "")
+        key_validity(r, entry, kid, at, anchor, (seal or {}).get("batch_header", {}).get("interval_s"), "receipt")
+
+
 def run_checks(r, env, keys_env, trusted=False, disclosure=None, agent_key=None, files=(), tar_bytes=None, expect_id=None,
                seal=None, records=None, observations=None, actions=None, agent_keys=None):
     r.line("ed25519: " + ("cryptography" if _backend() is not None else "pure-python"))
@@ -1188,6 +1206,9 @@ def run_checks(r, env, keys_env, trusted=False, disclosure=None, agent_key=None,
         if env.get("payloadType") != PAYLOAD_TYPE:
             r.fail("signature", f"payloadType {env.get('payloadType')!r} is not {PAYLOAD_TYPE}")
         run_observation_checks(r, env, keys, st, raw, list(files), tar_bytes, expect_id, disclosure, seal, kl)
+        return
+    if st.get("predicateType") == ACTION_TYPE:
+        run_action_checks(r, env, keys, kl, st, raw, seal, agent_keys or ([agent_key] if agent_key else []))
         return
     rid = sha256_hex(raw)
     r.line(f"record id: {rid}")
