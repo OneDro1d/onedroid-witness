@@ -542,6 +542,26 @@ class RecordDisclose(Base, unittest.TestCase):
         self.assertNotIn("jane.roe", json.dumps(out))
         self.assertEqual(self.s.log_count(), before)
 
+    def test_w18_the_witness_own_fields_are_not_screened(self):
+        """W-18 (Argus, 30 Nov): after a rotation the key id is date-shaped ("witness:test:20261125-1", 9 digits = a phone
+        number to the rule). The disclosed body carries it (witness.key_id), and the methods code_sha256 and times; only the
+        strings the caller wrote are screened, as for any public check."""
+        self.s.core.wrap_key = bytes(range(32))
+        self.s.core.rotate()
+        rec = self.sealed_private(label="no personal data here")
+        self.assertRegex(rec["disclosure"]["body"]["witness"]["key_id"], r":\d{8}-\d+$")
+        code, out = self.run_disclose(rec["record_id"], rec["disclosure"])
+        self.assertEqual(code, 200, out)
+        self.assertEqual(predicate(out)["finding"], "disclosed")
+
+    def test_w18_caller_fields_are_still_screened_after_a_rotation(self):
+        self.s.core.wrap_key = bytes(range(32))
+        self.s.core.rotate()
+        rec = self.sealed_private(label=EMAIL_LABEL)
+        code, out = self.run_disclose(rec["record_id"], rec["disclosure"])
+        self.assertEqual((code, out["error"]), (422, "personal-data"), out)
+        self.assertEqual(out["detail"].count("rules: email"), 1, out)
+
     def test_a_public_record_in_the_slot_is_422(self):
         rec = self.sealed_public()
         code, out = self.run_disclose(rec["record_id"], {"salt": "AAAAAAAAAAAAAAAAAAAAAA", "body": {}})
