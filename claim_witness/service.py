@@ -1299,7 +1299,7 @@ class Witness:
         if verdict != "disclosed":
             raise WitnessError(422, "invalid-record", f"the record cannot be disclosed ({verdict})")
         p.disclosure = d
-        p.disclosed_texts = list(screen._strings(d["body"]))
+        p.disclosed_texts = screen.caller_texts(d["body"])  # W-18: the caller's words only, as for any public check
 
     def _require_services(self, p):
         if any(e["kind"] == "url" for e in p.evidence) and self.cfg.fetcher is None:
