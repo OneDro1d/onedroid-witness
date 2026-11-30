@@ -147,7 +147,46 @@ def keylist_init(storage, seed, key_id, witness_id, clock=time.time, batch_inter
     return _keylist_envelope(storage, pred, [(key_id, seed)], now)
 
 
-def keylist_rotate(storage, out_seed, out_key_id, in_seed, in_key_id, witness_id, clock=time.time, revoke_reason=None):
+SEALER_CHAINS = ("base-sepolia", "lab-qbft")
+SEALER_FIELDS = {"chain", "address", "valid_from", "valid_to"}
+MAX_SEALERS = 16
+
+
+def _utc_text(v):
+    if not isinstance(v, str):
+        return False
+    try:
+        return iso(parse_iso(v)) == v
+    except (ValueError, OverflowError):
+        return False
+
+
+def check_sealers(sealers):
+    """W-9: the key list's `sealers`, who may send an anchor transaction and when. A list (at most 16) of exactly
+    {chain, address, valid_from, valid_to}: chain base-sepolia or lab-qbft, address 0x + 40 lowercase hex, valid_from a UTC
+    time YYYY-MM-DDTHH:MM:SSZ, valid_to null or such a time not before valid_from. Answers a copy; Refused otherwise."""
+    if not isinstance(sealers, list) or len(sealers) > MAX_SEALERS:
+        raise Refused(f"sealers: a list of at most {MAX_SEALERS} entries")
+    out = []
+    for i, s in enumerate(sealers):
+        where = f"sealers[{i}]"
+        if not isinstance(s, dict) or set(s) != SEALER_FIELDS:
+            raise Refused(f"{where}: exactly {{chain, address, valid_from, valid_to}}")
+        if s["chain"] not in SEALER_CHAINS:
+            raise Refused(f"{where}.chain: one of {list(SEALER_CHAINS)}")
+        a = s["address"]
+        if not (isinstance(a, str) and len(a) == 42 and a.startswith("0x") and all(c in "0123456789abcdef" for c in a[2:])):
+            raise Refused(f"{where}.address: 0x and 40 lowercase hex digits")
+        if not _utc_text(s["valid_from"]):
+            raise Refused(f"{where}.valid_from: a UTC time YYYY-MM-DDTHH:MM:SSZ")
+        if s["valid_to"] is not None and (not _utc_text(s["valid_to"]) or s["valid_to"] < s["valid_from"]):
+            raise Refused(f"{where}.valid_to: null, or a UTC time YYYY-MM-DDTHH:MM:SSZ not before valid_from")
+        out.append({"chain": s["chain"], "address": a, "valid_from": s["valid_from"], "valid_to": s["valid_to"]})
+    return out
+
+
+def keylist_rotate(storage, out_seed, out_key_id, in_seed, in_key_id, witness_id, clock=time.time, revoke_reason=None,
+                   sealers=None):
     """Key list n+1: the outgoing key ends (valid_to now; revoked_at now with a reason when revoking), the incoming key
     starts. Signed by both (SPEC §7.4)."""
     latest = storage.latest_key_list()
@@ -171,6 +210,11 @@ def keylist_rotate(storage, out_seed, out_key_id, in_seed, in_key_id, witness_id
     keys.append({"key_id": in_key_id, "alg": "ed25519", "public": base64.b64encode(crypto.ed25519_public(in_seed)).decode(),
                  "valid_from": iso(now), "valid_to": None, "revoked_at": None, "revoke_reason": None})
     pred = dict(prev, seq=prev["seq"] + 1, keys=keys)
+    if sealers is not None:  # W-9: replaces the list; absent = carried over
+        try:
+            pred["sealers"] = check_sealers(sealers)
+        except Refused as e:
+            raise SystemExit(str(e)) from None
     return _keylist_envelope(storage, pred, [(out_key_id, out_seed), (in_key_id, in_seed)], now)
 
 
@@ -196,14 +240,17 @@ class SignerCore:
             n += 1
         return f"{self.witness_id}:{day}-{n}"
 
-    def rotate(self, reason=None, revoke=False):
+    def rotate(self, reason=None, revoke=False, sealers=None):
         """C2: a new key made here, sealed and stored, key list n+1 signed by the outgoing and the incoming key, then the switch,
         all under the lock (a second rotation waits and rotates again). A failure before the key list is stored leaves the old
-        key current. The answer names the new key and the new list; never a seed."""
+        key current. The answer names the new key and the new list; never a seed. W-9: `sealers` (checked before anything is
+        made) replaces the key list's sealers; None carries them over."""
         if self.wrap_key is None:
             raise Refused("rotation is not configured (WITNESS_SIGNER_WRAP_KEY_FILE is not set on the signer)")
         if reason is not None and (not isinstance(reason, str) or not 0 < len(reason) <= 500):
             raise Refused("reason: 1 to 500 characters")
+        if sealers is not None:
+            sealers = check_sealers(sealers)
         with self.lock:
             try:
                 self.seq = self._current_seq()
@@ -218,7 +265,7 @@ class SignerCore:
             revoke_reason = (reason or "revoked at rotation") if revoke else None
             try:
                 env = keylist_rotate(self.storage, self.seed, self.key_id, new_seed, new_id, self.witness_id, clock=self.clock,
-                                     revoke_reason=revoke_reason)
+                                     revoke_reason=revoke_reason, sealers=sealers)
             except SystemExit as e:  # the old key stays current
                 raise Refused(str(e)) from None
             previous = self.key_id
@@ -286,11 +333,11 @@ class SignerCore:
         if op == "info":
             return self.info()
         if op == "rotate":
-            if set(req) - {"op", "reason", "revoke"} or not isinstance(req.get("revoke", False), bool) \
+            if set(req) - {"op", "reason", "revoke", "sealers"} or not isinstance(req.get("revoke", False), bool) \
                     or not (req.get("reason") is None or isinstance(req.get("reason"), str)):
-                return {"error": "bad-request", "detail": "rotate: {reason?: text, revoke?: true|false}"}
+                return {"error": "bad-request", "detail": "rotate: {reason?: text, revoke?: true|false, sealers?: [...]}"}
             try:
-                return self.rotate(req.get("reason"), req.get("revoke", False))
+                return self.rotate(req.get("reason"), req.get("revoke", False), req.get("sealers"))
             except Refused as e:
                 return {"error": "refused", "detail": str(e)}
             except Exception as e:  # noqa: BLE001 - storage failed: the old key is still current; name the type only
@@ -320,11 +367,14 @@ class LocalSignerClient:
     def info(self):
         return self._call({"op": "info"})
 
-    def rotate(self, reason=None, revoke=False):
-        """C2: the signer makes, seals and switches to a new key; the answer names it (never a seed)."""
+    def rotate(self, reason=None, revoke=False, sealers=None):
+        """C2: the signer makes, seals and switches to a new key; the answer names it (never a seed). W-9: `sealers` replaces
+        the key list's sealers (None carries them over)."""
         req = {"op": "rotate", "revoke": bool(revoke)}
         if reason is not None:
             req["reason"] = reason
+        if sealers is not None:
+            req["sealers"] = sealers
         return self._call(req)
 
     def sign(self, predicate_type, payload, tier="public"):
@@ -449,8 +499,22 @@ def main(argv, env=None):
     r.add_argument("--incoming-key-id", required=True)
     r.add_argument("--revoke", metavar="REASON", help="also revoke the outgoing key, with this reason")
     ks.add_parser("show")
+    ro = sub.add_parser("rotate", help="operator command, run inside the pod: ask the RUNNING signer (WITNESS_SIGNER_SOCKET) to "
+                                       "rotate its key; --sealers-file replaces the key list's sealers (W-9)")
+    ro.add_argument("--sealers-file", help="a JSON list of {chain, address, valid_from, valid_to}")
+    ro.add_argument("--reason")
     a = ap.parse_args(argv)
     witness_id = env.get("WITNESS_ID") or "witness:onedroid"
+    if a.cmd == "rotate":
+        sealers = None
+        if a.sealers_file:
+            with open(a.sealers_file, encoding="utf-8") as f:
+                sealers = json.load(f)
+        out = SocketSignerClient(socket_path_from_env(env)).rotate(a.reason, False, sealers)
+        pred = _predicate_of(out["key_list"])
+        print(f"key list {out['key_list_seq']} of {pred['witness']}: key {out['key_id']} (was {out['previous_key_id']}); "
+              f"sealers {json.dumps(pred.get('sealers', []))}", flush=True)
+        return 0
     st = storage_mod.from_env(env)
 
     def say(env_):

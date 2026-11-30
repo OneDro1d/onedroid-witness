@@ -588,7 +588,7 @@ class Witness:
         at a time here; the signer's lock and the key list's primary key keep two rotations from sharing a seq anywhere."""
         self._operator(account)
         body = body if body is not None else {}
-        if not isinstance(body, dict) or set(body) - {"reason", "revoke"}:
+        if not isinstance(body, dict) or set(body) - {"reason", "revoke", "sealers"}:
             raise WitnessError(422, "invalid-request", "a rotation is {reason?: text up to 500 characters, revoke?: true|false}")
         reason, revoke = body.get("reason"), body.get("revoke", False)
         if reason is not None and not (isinstance(reason, str) and 1 <= len(reason) <= 500):
@@ -596,9 +596,15 @@ class Witness:
         if not isinstance(revoke, bool):
             raise WitnessError(422, "invalid-request", "revoke: true or false")
         self._refuse_private_key(reason)
+        sealers = body.get("sealers")
+        if sealers is not None:  # W-9: checked here so a bad list is a 422, not a signer refusal
+            try:
+                sealers = signer_mod.check_sealers(sealers)
+            except signer_mod.Refused as e:
+                raise WitnessError(422, "invalid-request", str(e)) from None
         with self.rotate_lock:
             try:
-                got = self.signer.rotate(reason, revoke)
+                got = self.signer.rotate(reason, revoke, sealers) if sealers is not None else self.signer.rotate(reason, revoke)
             except signer_mod.Refused as e:
                 if "not configured" in str(e):
                     raise WitnessError(503, "rotation-not-configured", str(e)) from None

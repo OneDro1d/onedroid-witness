@@ -591,6 +591,12 @@ SPEC §7.1, §7.2. `claim_witness/sealer.py`, `merkle.py`; a thread of the API p
   checked. lab-qbft and any other chain: a SKIP naming it as the operator's own chain. Give
   the seal with `--seal`, inside the answer file, or as `seal.json` of a bundle.
   `witness-verify --bundle DIR --rpc https://sepolia.base.org` is the whole check, with the one network call the verifier makes.
+- **Naming the sealers** (W-9): a key list after seq 1 needs the outgoing and the incoming key, so the sealers change rides on
+  a rotation. Inside the pod: `python -m claim_witness signer rotate --sealers-file F [--reason R]` (the running signer, over
+  WITNESS_SIGNER_SOCKET), or `POST /v1/admin/witness-keys/rotate {sealers}` (operator accounts). F is a JSON list of exactly
+  `{chain, address, valid_from, valid_to}` (chain base-sepolia or lab-qbft, address 0x + 40 lowercase hex, UTC times
+  `YYYY-MM-DDTHH:MM:SSZ`, valid_to null or not before valid_from, at most 16); it replaces the list, and a rotation without it
+  carries the list over. Name an earlier sender with its valid_to, so anchors sent before the switch still pass.
 
 ## n-dim
 
