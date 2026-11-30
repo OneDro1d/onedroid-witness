@@ -319,8 +319,11 @@ Slots `submitted` (an image object, so private claims only: VR-21 refuses images
   dark mode, re-compressed or rescaled images were not in it. Pages were 116 to 165 tokens: on a much longer page one replaced
   sentence moves a full-page screenshot less than the gap, so a full-page shot of a long page with one sentence changed can
   be `consistent` (as with match.text, decision 48). A crop of the changed part is what this method can tell apart.
-- `method.code_sha256` is the image digest from `WITNESS_IMAGE_DIGEST` (`sha256:<hex>`; the orchestrator sets it at
-  rollout, `IMAGE_DIGEST_PLACEHOLDER` in the manifest), `runtime` is `python3.12+tesseract-<version>`. Without the digest or
+- `method.code_sha256` is the running image's digest as plain hex (as every code_sha256), read from `WITNESS_IMAGE_DIGEST`
+  (the setting takes `sha256:<hex>` or plain hex; `IMAGE_DIGEST_PLACEHOLDER` in the manifest). Roll out with
+  `python3 tools/rollout_claim.py --context CTX --namespace NS IMAGE@sha256:<hex>`: one patch sets both containers' image
+  and the digest, so they cannot drift apart (W-16: the digest stayed at dev-50c4fb8 through three image-only rollouts,
+  28-30 Nov). `runtime` is `python3.12+tesseract-<version>`. Without the digest or
   Tesseract the method answers 503 `ocr-unavailable` and signs nothing. witness-verify prints `SKIP method-rerun: re-run
   skipped (needs image)`.
 
