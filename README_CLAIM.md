@@ -2357,7 +2357,11 @@ trilix's probes H8 and H9 on PR #9 (optional, not blocking).
      tarball re-archived). Tests: `tests_claim/test_public_anchor_second.py` (RED first, 6 of 12 fail; `FakeNotary.extra`).
 238. **The claim and its evidence can't be the same text (judge.supports 1.3.0, D122): every occurrence of the claim in an
      evidence text is masked before any model sees it.** `judge_supports.self_reference_spans(statement, visible)`: the
-     statement canon/1 normalised and both sides read as casefolded word tokens (`[^\W_]+`, the datamark a space), so case,
+     statement canon/1 normalised and both sides read as casefolded tokens (`_sr_tokens`: `[^\W_]+` words, the datamark a
+     space; in a script written without spaces (Han, Hiragana, Katakana incl. halfwidth, Bopomofo, Thai, Lao, Khmer, Myanmar)
+     every character is one token, so a claim inside a longer Chinese, Japanese or Thai sentence is found (trilix holdout on
+     #12, H1/H2); Unicode format characters (soft hyphen, zero-width space/joiners, bidi marks, word joiner, BOM) inside a word
+     do not split it and stay inside the masked span), so case,
      quote style, dashes, punctuation, line breaks and extra spaces do not matter; an occurrence is a contiguous run of the
      statement's words of at least min(len(S), max(5, ceil(0.6 x len(S)))) words (the whole claim, the claim inside a longer
      sentence, a long fragment; a price table's "$20 a month" against "Pro costs $20 a month" is not one), widened over the

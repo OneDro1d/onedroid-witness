@@ -195,11 +195,26 @@ def item_from_observation(text_canonical, hidden_nodes_json=None):
 # ------------------------------------------------------------------------------------------------------------- self-reference
 
 _SR_WORD = re.compile(r"[^\W_]+")
+# Scripts written without spaces between words (trilix holdout on #12; as Indie's clause rule, talos #27/#30): each character
+# is one token, so a claim inside a longer sentence is found. Han (incl. ext. A, B-G, compatibility, 々〆〇), Hiragana,
+# Katakana (incl. phonetic extensions and halfwidth), Bopomofo, Thai, Lao, Khmer, Myanmar. Hangul is spaced: it stays by words.
+_SR_NOSPACE = ("฀-໿က-႟ក-៿々-〇ぁ-ゖゝ-ゟァ-ヺー-ヿ"
+               "㄀-ㄯㆠ-ㆿㇰ-ㇿ㐀-䶿一-鿿豈-﫿ｦ-ﾟ"
+               "\U00020000-\U0003134F")
+# Unicode format characters (category Cf: soft hyphen, zero-width space/joiners, bidi marks, word joiner, BOM): invisible, so
+# inside a word they do not split it (P1a); they stay in the span's offsets, so masking covers them.
+_SR_FORMAT = "­؜᠎​-‏‪-‮⁠-⁤⁦-⁯﻿"
+_SR_LETTER = f"(?:(?![{_SR_NOSPACE}])[^\\W_])"
+_SR_TOKEN = re.compile(f"[{_SR_NOSPACE}]|{_SR_LETTER}+(?:[{_SR_FORMAT}]+{_SR_LETTER}+)*")
+_SR_FORMAT_RE = re.compile(f"[{_SR_FORMAT}]")
 
 
 def _sr_tokens(text):
-    """[(casefolded word, start, end)] of a text, the datamark read as a space (it is one character, so offsets hold)."""
-    return [(m.group().casefold(), m.start(), m.end()) for m in _SR_WORD.finditer(text.replace(MARK, " "))]
+    """[(casefolded token, start, end)] of a text, the datamark read as a space (it is one character, so offsets hold): a
+    word ([^\\W_]+, format characters inside it dropped from the token but kept in its offsets), or one character of a
+    no-space script."""
+    return [(_SR_FORMAT_RE.sub("", m.group()).casefold(), m.start(), m.end())
+            for m in _SR_TOKEN.finditer(text.replace(MARK, " "))]
 
 
 def self_reference_threshold(n):
@@ -209,8 +224,10 @@ def self_reference_threshold(n):
 
 def self_reference_spans(statement, visible):
     """1.3.0 (D122): [(start, end)] of every occurrence of the statement in an item's visible text, merged, in order. The
-    statement is normalised as quotes are (canon/1, the datamark read as a space); both sides are compared as casefolded word
-    tokens ([^\\W_]+), so case, quote style, dashes, punctuation, line breaks and extra spaces do not matter. An occurrence is
+    statement is normalised as quotes are (canon/1, the datamark read as a space); both sides are compared as casefolded
+    tokens (_sr_tokens: words, one token per character of a no-space script such as Chinese, Japanese or Thai, invisible format
+    characters inside a word ignored), so case, quote style, dashes, punctuation, line breaks and extra spaces do not matter
+    and a claim inside a longer sentence is found in any script. An occurrence is
     a contiguous run of the statement's words of at least self_reference_threshold(len(S)) words; a span runs from its first
     word's start to its last word's end."""
     sw = [w for w, _, _ in _sr_tokens(canon.normalise((statement or "").replace(MARK, " ")))]
