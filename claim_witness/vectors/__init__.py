@@ -281,6 +281,11 @@ JUDGE_SQ_CASES = [
                  [_f("The Model X widget has a two-year warranty", _q(JUDGE_PAGE, "two-year warranty")),
                   _f("costs 40 EUR", _q(JUDGE_PAGE, "40 EUR")),
                   _f("ships in 3 days", {"source": 0, "start": 0, "end": 15, "text": "ships in 3 days"})])], 1),
+    # a fact left out of the list entirely is not shown (coverage in code, trilix holdout 1)
+    (JUDGE_SQ_STATEMENT, True, [{"visible": JUDGE_PAGE, "hidden": []}],
+     [_facts_ans("judged-supports", [_q(JUDGE_PAGE, "two-year warranty")],
+                 [_f("The Model X widget has a two-year warranty", _q(JUDGE_PAGE, "two-year warranty")),
+                  _f("costs 40 EUR", _q(JUDGE_PAGE, "40 EUR"))])], 1),
     # a support without facts is no finding (note no-facts); a fact not in the statement is rejected
     (JUDGE_SQ_STATEMENT, True, [{"visible": JUDGE_PAGE, "hidden": []}],
      [_ans("judged-supports", [_q(JUDGE_PAGE, "two-year warranty")]),

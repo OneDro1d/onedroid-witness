@@ -179,9 +179,10 @@ class FactsRules(unittest.TestCase):
         self.assertEqual(d["finding"], "judged-supports")
 
     def test_a_fact_may_be_written_with_the_datamark(self):
-        out = chat("judged-supports", [q(ITEMS, "two-year warranty")],
-                   [fact(F_WARRANTY.replace(" ", js.MARK), q(ITEMS, "two-year warranty")), fact(F_PRICE, q(ITEMS, "40 EUR"))])
-        d = js.decide(STATEMENT, True, ITEMS, [out], 1, second_question=True)
+        out = chat("judged-supports", [q(ALL_ITEMS, "two-year warranty")],
+                   [fact(F_WARRANTY.replace(" ", js.MARK), q(ALL_ITEMS, "two-year warranty")),
+                    fact(F_PRICE, q(ALL_ITEMS, "40 EUR")), fact(F_SHIPS.replace(" ", js.MARK), q(ALL_ITEMS, "ships in 3 days"))])
+        d = js.decide(STATEMENT, True, ALL_ITEMS, [out], 1, second_question=True)
         self.assertEqual((d["finding"], d["runs"][0]["facts_rejected"]), ("judged-supports", 0))
 
     def test_a_support_without_facts_is_no_finding(self):

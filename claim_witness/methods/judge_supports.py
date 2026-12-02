@@ -484,6 +484,9 @@ def judge_run(text, items, statement=None, second_question=False):
         if facts is None:
             return {"finding": None, "quotes": [], "note": "no-facts", "rejected": rejected}
         r["facts"], r["facts_rejected"] = facts, facts_rejected
+        unlisted = unlisted_spans(statement, facts)
+        if unlisted:  # parts of the statement the run did not list: not shown (trilix holdout 1, R3b)
+            r["unlisted"] = unlisted
     return r
 
 
@@ -504,33 +507,65 @@ def facts_of(text, statement, items):
     span twice is kept once; at most MAX_FACTS facts are read, the rest rejected."""
     obj = first_object(text) if isinstance(text, str) else None
     raw = obj.get("facts") if isinstance(obj, dict) else None
-    if not isinstance(raw, list):
+    if not isinstance(raw, list) or len(raw) > MAX_FACTS:  # over the cap: no list at all, never a silent cut
         return None, 0
     st = statement_text(statement)
-    out, seen, rejected = [], set(), 0
-    for n, f in enumerate(raw):
+    listings, rejected = {}, 0
+    for f in raw:
         if not isinstance(f, dict) or not isinstance(f.get("fact"), str):
             return None, 0
         qs = f.get("quotes", [])
         qs = [] if qs is None else qs
         if not isinstance(qs, list):
             return None, 0
-        if n >= MAX_FACTS:
-            rejected += 1
-            continue
         span = find_quote(f["fact"], st)
         if span is None or not _enough(st[span[0]:span[1]]):
             rejected += 1
             continue
-        if span in seen:
-            continue
-        seen.add(span)
         ok, _ = verify_quotes(qs, items)
-        out.append({"start": span[0], "end": span[1], "quotes": [x for x in ok if not _in_reliance_lines(x, items)]})
-    if not out:
+        listings.setdefault(span, []).append([x for x in ok if not _in_reliance_lines(x, items)])
+    if not listings:
         return None, rejected
-    out.sort(key=lambda x: (x["start"], x["end"]))
+    out = []
+    for span in sorted(listings):  # a span listed more than once is shown only if every listing shows it
+        shown = all(listings[span])
+        quotes = sorted({(x["source"], x["start"], x["end"]) for lst in listings[span] for x in lst}) if shown else []
+        out.append({"start": span[0], "end": span[1], "quotes": [{"source": s, "start": a, "end": b} for s, a, b in quotes]})
     return out, rejected
+
+
+_WORD_RE = re.compile(r"[^\W_]+")
+JOINING_WORDS = frozenset(
+    "and or but nor yet so with the a an of to in on at by for from as its it is are was were be been that this these those "
+    "which who whom also plus than then while both each per via into onto over our their your his her".split())
+
+
+def _content_word(w):
+    """A word that carries part of a fact: any digit, or 3 or more letters and not a joining word."""
+    return any(c.isdigit() for c in w) or (len(w) >= 3 and w.casefold() not in JOINING_WORDS)
+
+
+def unlisted_spans(statement, facts):
+    """R3b coverage, in code: [{start, end}] of each stretch of the statement (statement_text) outside every listed fact
+    span that holds a content word, trimmed to its first and last content word. Joining words and punctuation left out
+    are no fact."""
+    st = statement_text(statement)
+    covered = bytearray(len(st))
+    for f in facts:
+        covered[f["start"]:f["end"]] = b"\x01" * (f["end"] - f["start"])
+    out, i = [], 0
+    while i < len(st):
+        if covered[i]:
+            i += 1
+            continue
+        j = i
+        while j < len(st) and not covered[j]:
+            j += 1
+        words = [m for m in _WORD_RE.finditer(st, i, j) if _content_word(m.group())]
+        if words:
+            out.append({"start": words[0].start(), "end": words[-1].end()})
+        i = j
+    return out
 
 
 def second_question_finding(statement, finding, runs):
@@ -544,7 +579,8 @@ def second_question_finding(statement, finding, runs):
     if not backed:
         return None, []
     st = statement_text(statement)
-    spans = sorted({(f["start"], f["end"]) for r in backed for f in r["facts"] if not f["quotes"]})
+    spans = sorted({(f["start"], f["end"]) for r in backed for f in r["facts"] if not f["quotes"]} |
+                   {(u["start"], u["end"]) for r in backed for u in r.get("unlisted", [])})
     uncovered = [st[a:b] for a, b in spans]
     return (PARTLY if uncovered else finding), uncovered
 

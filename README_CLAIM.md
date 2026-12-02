@@ -146,8 +146,10 @@ and ships in the methods tarball. `claim_witness/judge.py` makes the model calls
   still votes on the first question, and a selection with no chat model is 422 `second-question-needs-chat-model` (nothing
   runs). A fact counts only when it is a verbatim span of the statement (else it is rejected and counted in the run's
   `facts_rejected`); its quotes are verified like any quote, and a quote wholly inside a reliance line does not count. A
-  supporting chat run without a usable facts list is no finding (note `no-facts`). After agreement, `judged-supports` stands
-  only when every fact listed by every supporting chat run is shown; otherwise the finding is `judged-partly-supported`
+  supporting chat run without a usable facts list (or with more than 20 facts) is no finding (note `no-facts`). A part of
+  the statement a supporting run did not list that holds a content word is a fact not shown (`unlisted`, decision 231), and
+  a span listed twice is shown only if every listing shows it. After agreement, `judged-supports` stands
+  only when every fact of every supporting chat run is shown; otherwise the finding is `judged-partly-supported`
   (negative: outcome `NOT_SUPPORTED`), and `judgment.uncovered` lists the facts not shown, as spans of the statement in
   statement order. A support no chat run backed with facts is `undecided`. The record adds `options_used.second_question:
   true`, `judgment.uncovered` (empty when every fact is shown), and on each supporting chat run `facts` (`{start, end,
@@ -2157,3 +2159,12 @@ Source: trilix's design `ideas/brief-gaps-design-2026-12-02/WITNESS.md` W1 (brie
      (RED first, 24 of 26 failing on fb00f67); the 1.1.0 and 1.10.0 pins in `test_witness_reliance.py` and
      `test_match_image_text.py` moved in their own commit. No model was called by any test (scripted answers on a local
      fake); the real dev check runs on Michal's spend decision.
+231. **Coverage is checked in code, not left to the prompt** (trilix's holdout on 1a2f6b7, 2 of 5 passed; supersedes the
+     "a model can still leave a fact out" of decision 226). (1) After a supporting chat run lists its facts, every stretch
+     of the statement outside the union of its fact spans that holds a content word (any digit, or a word of 3 or more
+     letters that is not a joining word, `JOINING_WORDS`) is a fact not shown: it is recorded in that run's `unlisted`
+     (`{start, end}`, trimmed to its first and last content word) and goes into `uncovered`. Joining words and
+     punctuation left out are no fact. This leans to `judged-partly-supported` when a model splits the statement loosely,
+     never toward `judged-supports`. (2) A facts list longer than `MAX_FACTS` (20) is no usable list (`no-facts`), never a
+     silent cut that could drop a fact not shown. (3) A span listed more than once is shown only if every listing shows
+     it, so the order of the listings never matters; when it is shown its quotes are the union, sorted.
