@@ -153,6 +153,17 @@ spec:
             - {name: ARMARIUM_CASE, value: "1e59334fee73fc758f793ce01c3cdd00"}
             - {name: NDIM_STORE_EVIDENCE, value: "0"}
             - {name: WITNESS_LINK_BASE, value: "https://evidence.onedroid.ai"}
+            # P3 kept observation files on the homelab S3 store (armarium-lab, through the AKS notary bridge) until Azure
+            # Poland roles exist (README_CLAIM.md decision 242). Keys: Secret armarium-claim-witness-blobs (keys
+            # `access-key-id` and `secret-access-key`, one bucket); CA: ConfigMap armarium-ca (the homelab CA, the
+            # notary's). The volume is optional: without the Secret the key files are absent, the API starts with no blob
+            # store and says so (unless files already moved, then it refuses to start). CONFIRM host, port, bucket and the
+            # Secret's name and keys with loom-armarium before the Secret is created.
+            - {name: WITNESS_BLOB_URL, value: "s3+https://armarium-blobs.armarium-lab.svc.cluster.local:9000/claim-witness"}
+            - {name: WITNESS_BLOB_S3_ACCESS_KEY_ID_FILE, value: /etc/claim-witness/blobs-s3/access-key-id}
+            - {name: WITNESS_BLOB_S3_SECRET_ACCESS_KEY_FILE, value: /etc/claim-witness/blobs-s3/secret-access-key}
+            - {name: WITNESS_BLOB_S3_CA_FILE, value: /etc/claim-witness/armarium-ca/ca.crt}
+            - {name: WITNESS_BLOB_S3_REGION, value: "us-east-1"}
           volumeMounts:
             - {name: socket, mountPath: /run/claim-witness}
             - {name: attempt-key, mountPath: /etc/claim-witness/attempt, readOnly: true}
@@ -165,6 +176,7 @@ spec:
             - {name: armarium-token, mountPath: /etc/claim-witness/armarium-objects, readOnly: true}
             - {name: armarium-ca, mountPath: /etc/claim-witness/armarium-ca, readOnly: true}
             - {name: armarium-objects-ca, mountPath: /etc/claim-witness/armarium-objects-ca, readOnly: true}
+            - {name: blobs-s3, mountPath: /etc/claim-witness/blobs-s3, readOnly: true}
           readinessProbe:
             httpGet: {path: /healthz, port: 8080}
             initialDelaySeconds: 3
@@ -268,6 +280,15 @@ spec:
             optional: true
             items:
               - {key: ca.crt, path: ca.crt}
+        # P3 (decision 242): the homelab S3 store's one-bucket access key, optional (the pod starts without it)
+        - name: blobs-s3
+          secret:
+            secretName: armarium-claim-witness-blobs
+            optional: true
+            defaultMode: 0440
+            items:
+              - {key: access-key-id, path: access-key-id}
+              - {key: secret-access-key, path: secret-access-key}
 ---
 apiVersion: v1
 kind: Service

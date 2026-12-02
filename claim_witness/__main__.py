@@ -1,4 +1,4 @@
-"""python3 -m claim_witness api | signer ... | dev
+"""python3 -m claim_witness api | signer ... | dev | blobs move --to URL
 
   api      the HTTP API. Env: WITNESS_ID, WITNESS_SIGNER_SOCKET (the signer sidecar's Unix socket), WITNESS_DATABASE_URL
            (Postgres, first connection retried up to WITNESS_DB_START_TIMEOUT_S = 120, then migrated), WITNESS_ATTEMPT_KEY_FILE,
@@ -22,7 +22,13 @@
            NS-4A: WITNESS_KEYWORD_DENYLIST_FILE (one word a line: never a listed browse keyword; unset: none).
            NS-11: WITNESS_IMAGE_TEXT_MODELS_FILE (match.image-text's ordered transcriber list, with WITNESS_JUDGE_BASE_URL and
            WITNESS_JUDGE_API_KEY_FILE; unset: the method answers 503), WITNESS_IMAGE_TEXT_MAX_TOKENS (8192).
-  signer   the signer sidecar (`signer serve`) and the operator key-list commands (`signer keylist init|rotate|show`); see
+           P3: WITNESS_BLOB_URL (unset: kept files stay in the database; https://<account>.blob.core.windows.net/<container>
+           with the workload identity; s3+https://host:port/bucket with WITNESS_BLOB_S3_ACCESS_KEY_ID_FILE,
+           WITNESS_BLOB_S3_SECRET_ACCESS_KEY_FILE, WITNESS_BLOB_S3_CA_FILE, WITNESS_BLOB_S3_REGION (us-east-1); file:///path),
+           WITNESS_BLOB_RECOVERY_DAYS (7). README_CLAIM decisions 232 and 242.
+  blobs    `blobs move --to URL [--prefix P]`: copy the WITNESS_BLOB_URL store into another (every blob the target lacks),
+           verify count and sha256 of every blob on both sides, print counts only; safe to re-run (decision 242).
+  signer  the signer sidecar (`signer serve`) and the operator key-list commands (`signer keylist init|rotate|show`); see
            claim_witness/signer.py. WITNESS_SIGNER_WRAP_KEY_FILE (optional): the wrap key that lets the admin route rotate
            the witness key inside the signer (M-20261128-SIGNER-KEYS C2); unset or absent, rotation answers 503.
   dev      API and signer in one process for a laptop: memory storage unless WITNESS_DATABASE_URL is set, a throwaway
@@ -73,7 +79,7 @@ def run_api(env, signer_client, storage, attempt_key, master_key):
                          link_base=(env.get("WITNESS_LINK_BASE") or "").strip() or "https://evidence.onedroid.ai",
                          operator_accounts=[a.strip() for a in (env.get("WITNESS_OPERATOR_ACCOUNTS") or "").split(",") if a.strip()],
                          embedder=search.embedder_from_env(env), keyword_denylist=browse.denylist_from_env(env),
-                         image_text=transcribe.from_env(env, log=log), blobs=blobs.from_env(env),
+                         image_text=transcribe.from_env(env, log=log), blobs=blobs.from_env(env, log=log),
                          blob_recovery_days=int(env.get("WITNESS_BLOB_RECOVERY_DAYS") or 7))
     print(f"claim-witness: fetcher {'configured' if cfg.fetcher else 'not configured (url evidence answers 503)'}; "
           f"match.screenshot {'ready' if cfg.image_digest and cfg.tesseract_bin else 'unavailable (needs WITNESS_IMAGE_DIGEST and tesseract)'}; "
@@ -125,6 +131,44 @@ def run_api(env, signer_client, storage, attempt_key, master_key):
     return 0
 
 
+def run_blobs(argv, env):
+    """`blobs move --to URL [--prefix P]`: copy the store WITNESS_BLOB_URL names into the store URL names (same URL rules
+    and key settings as WITNESS_BLOB_URL), then verify count and sha256 of every blob on both sides. Prints counts only.
+    Exit 0 when every source blob is in the target with the same bytes, 1 when not (or a store failed), 2 on bad input."""
+    import argparse
+
+    from . import blobs
+    p = argparse.ArgumentParser(prog="python -m claim_witness blobs")
+    sub = p.add_subparsers(dest="action", required=True)
+    mv = sub.add_parser("move", help="copy every blob the target lacks, then verify both sides")
+    mv.add_argument("--to", required=True, help="the target store, as a WITNESS_BLOB_URL value")
+    mv.add_argument("--prefix", default="", help="only keys under this prefix (default: every key)")
+    a = p.parse_args(argv)
+    src_url, dst_url = (env.get("WITNESS_BLOB_URL") or "").strip(), a.to.strip()
+    if not src_url:
+        print("blobs move: WITNESS_BLOB_URL (the source store) is not set", file=sys.stderr)
+        return 2
+    if src_url.rstrip("/").lower() == dst_url.rstrip("/").lower():
+        print("blobs move: the target is the source", file=sys.stderr)
+        return 2
+    try:
+        src, dst = blobs.from_env(env), blobs.from_env(dict(env, WITNESS_BLOB_URL=dst_url))
+    except SystemExit as e:
+        print(f"blobs move: {e}", file=sys.stderr)
+        return 2
+    if src is None or dst is None:
+        print(f"blobs move: the {'source' if src is None else 'target'} store is not configured (its key files are absent)",
+              file=sys.stderr)
+        return 2
+    try:
+        out = blobs.move(src, dst, a.prefix)
+    except blobs.BlobError as e:
+        print(f"blobs move: a store failed ({e}); nothing was overwritten, run it again", file=sys.stderr)
+        return 1
+    print("blobs move: " + " ".join(f"{k}={out[k]}" for k in blobs.MOVE_COUNTS), flush=True)
+    return 0 if out["ok"] else 1
+
+
 def main(argv, env=None):
     env = dict(os.environ) if env is None else env
     if not argv or argv[0] in ("-h", "--help"):
@@ -134,6 +178,8 @@ def main(argv, env=None):
     if cmd == "signer":
         from . import signer
         return signer.main(rest, env)
+    if cmd == "blobs":
+        return run_blobs(rest, env)
     from . import signer, storage as storage_mod
     if cmd == "api":
         st = storage_mod.from_env(env)

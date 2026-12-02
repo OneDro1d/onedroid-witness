@@ -4,12 +4,20 @@ A file moves here when its observation is kept (Storage.move_observation_files_t
 and go after 24 h. The bytes are exactly what the database held: sealed boxes for a private observation, the fetched bytes for
 a public one, so custody (BD1) does not change. Key: obs/<observation id>/<file name>.
 
-Three implementations of one contract: MemoryBlobStore (tests), DirBlobStore (a laptop), AzureBlobStore (deployed: the Blob
-REST API over urllib with an Entra ID bearer token from the pod's workload identity; no SDK, no account key)."""
+Four implementations of one contract: MemoryBlobStore (tests), DirBlobStore (a laptop), AzureBlobStore (deployed: the Blob
+REST API over urllib with an Entra ID bearer token from the pod's workload identity; no SDK, no account key), S3BlobStore
+(an S3-compatible store, path-style, AWS SigV4 over urllib, no SDK; the homelab store until Azure roles exist, README_CLAIM
+decision 242). move() copies one store into another (`python -m claim_witness blobs move --to URL`)."""
+import datetime
 import email.utils
+import hashlib
+import hmac
+import http.client
 import json
 import os
 import pathlib
+import re
+import ssl
 import threading
 import time
 import urllib.error
@@ -19,6 +27,9 @@ import xml.etree.ElementTree as ET
 
 API_VERSION = "2023-11-03"
 STORAGE_SCOPE = "https://storage.azure.com/.default"
+S3_REGION = "us-east-1"
+S3_KEY_ENV = ("WITNESS_BLOB_S3_ACCESS_KEY_ID_FILE", "WITNESS_BLOB_S3_SECRET_ACCESS_KEY_FILE")
+_S3_KEY = re.compile(r"[\x21-\x7e]{1,512}")
 
 
 class BlobError(Exception):
@@ -47,8 +58,9 @@ def require_store(storage, store):
     if store is None:
         n = storage.count_blob_files()
         if n:
-            raise SystemExit(f"{n} kept observation file(s) live in the blob store but WITNESS_BLOB_URL is not set: refusing to "
-                             "start (every kept bundle would answer 503). Set WITNESS_BLOB_URL to the container that holds them.")
+            raise SystemExit(f"{n} kept observation file(s) live in the blob store but no store is configured (WITNESS_BLOB_URL "
+                             "is not set, or its S3 key files are absent): refusing to start (every kept bundle would answer "
+                             "503). Set WITNESS_BLOB_URL to the store that holds them.")
 
 
 class MemoryBlobStore(BlobStore):
@@ -245,18 +257,240 @@ class AzureBlobStore(BlobStore):
                 return out
 
 
-def from_env(env=os.environ):
+def sigv4_authorization(method, path, query, headers, payload_hash, access_key_id, secret, region, amz_date):
+    """The AWS Signature Version 4 Authorization header for S3. `path` is the URI path as sent (each segment already
+    percent-encoded once), `query` the canonical query string (sorted, encoded), `headers` the signed headers with
+    lower-case names and their values as sent, `amz_date` YYYYMMDDTHHMMSSZ. Reproduces AWS's documented S3 examples
+    (tests_claim/test_blob_store_s3.py, SigV4Vectors)."""
+    names = sorted(headers)
+    canonical = "\n".join([method, path, query, "".join(f"{n}:{' '.join(str(headers[n]).split())}\n" for n in names),
+                           ";".join(names), payload_hash])
+    scope = f"{amz_date[:8]}/{region}/s3/aws4_request"
+    to_sign = "\n".join(["AWS4-HMAC-SHA256", amz_date, scope, hashlib.sha256(canonical.encode()).hexdigest()])
+    k = ("AWS4" + secret).encode()
+    for part in (amz_date[:8], region, "s3", "aws4_request"):
+        k = hmac.new(k, part.encode(), hashlib.sha256).digest()
+    signature = hmac.new(k, to_sign.encode(), hashlib.sha256).hexdigest()
+    return f"AWS4-HMAC-SHA256 Credential={access_key_id}/{scope},SignedHeaders={';'.join(names)},Signature={signature}"
+
+
+def read_s3_key(path):
+    """One key from a mounted file: printable ASCII without spaces, surrounding whitespace dropped. ValueError (whose
+    message never holds the file's content) when it is not."""
+    raw = pathlib.Path(path).read_bytes()
+    try:
+        text = raw.decode("ascii").strip()
+    except UnicodeDecodeError:
+        text = ""
+    if not _S3_KEY.fullmatch(text):
+        raise ValueError("not one key (printable ASCII, no spaces)")
+    return text
+
+
+def _enc(s):
+    return urllib.parse.quote(str(s), safe="-_.~")
+
+
+def _iso_epoch(text):
+    try:
+        return datetime.datetime.fromisoformat(text.strip().replace("Z", "+00:00")).timestamp()
+    except (AttributeError, ValueError):
+        return None
+
+
+class S3BlobStore(BlobStore):
+    """One bucket of an S3-compatible store, path-style (https://host:port/bucket/key), signed with AWS SigV4. The access
+    key id and secret are read from their files on every request (so a rotated Secret is used, and the keys are never an
+    attribute, a repr or a message); TLS is always verified, against ca_file when given, else the system's trust."""
+
+    def __init__(self, endpoint, bucket, access_key_id_file, secret_access_key_file, ca_file=None, region=S3_REGION,
+                 clock=time.time, timeout=30):
+        u = urllib.parse.urlsplit(endpoint)
+        if u.scheme.lower() != "https" or not u.hostname or u.path.strip("/") or u.query or u.fragment or "@" in u.netloc:
+            raise ValueError("the S3 endpoint must be https://host[:port] (TLS is always verified)")
+        if not bucket or "/" in bucket:
+            raise ValueError("the S3 bucket must be one path segment")
+        self.host = u.netloc.lower()
+        self.endpoint = f"https://{self.host}"
+        self.bucket, self.region, self.clock, self.timeout = bucket, region or S3_REGION, clock, timeout
+        self.access_key_id_file, self.secret_access_key_file, self.ca_file = access_key_id_file, secret_access_key_file, ca_file
+        self.tls = ssl.create_default_context(cafile=ca_file) if ca_file else ssl.create_default_context()
+        if self.tls.verify_mode != ssl.CERT_REQUIRED or not self.tls.check_hostname:
+            raise ValueError("the S3 store's TLS context does not verify")
+
+    def __repr__(self):
+        return f"S3BlobStore({self.endpoint}/{self.bucket}, region {self.region})"
+
+    __str__ = __repr__
+
+    def _keys(self):
+        try:
+            return read_s3_key(self.access_key_id_file), read_s3_key(self.secret_access_key_file)
+        except (OSError, ValueError):
+            raise BlobError("the S3 key files cannot be read") from None
+
+    def _req(self, method, key=None, data=None, query=None):
+        path = f"/{self.bucket}" + ("/" + urllib.parse.quote(key, safe="/") if key is not None else "")
+        qs = "&".join(f"{_enc(k)}={_enc(v)}" for k, v in sorted((query or {}).items()))
+        body = b"" if data is None else bytes(data)
+        payload_hash = hashlib.sha256(body).hexdigest()
+        amz_date = time.strftime("%Y%m%dT%H%M%SZ", time.gmtime(self.clock()))
+        signed = {"host": self.host, "x-amz-content-sha256": payload_hash, "x-amz-date": amz_date}
+        key_id, secret = self._keys()
+        hd = {"Host": self.host, "x-amz-content-sha256": payload_hash, "x-amz-date": amz_date,
+              "Authorization": sigv4_authorization(method, path, qs, signed, payload_hash, key_id, secret, self.region,
+                                                   amz_date)}
+        del key_id, secret
+        if data is not None:
+            hd["Content-Length"] = str(len(body))
+            hd["Content-Type"] = "application/octet-stream"
+        req = urllib.request.Request(self.endpoint + path + ("?" + qs if qs else ""), data=body if data is not None else None,
+                                     method=method, headers=hd)
+        try:
+            with urllib.request.urlopen(req, timeout=self.timeout, context=self.tls) as r:
+                return r.status, r.read()
+        except urllib.error.HTTPError as e:
+            e.read()  # an S3 error body can name the access key id (SignatureDoesNotMatch): never repeated
+            code = e.code
+        except (urllib.error.URLError, OSError, http.client.HTTPException) as e:
+            raise BlobError(f"{method} failed ({type(e).__name__})") from None
+        return code, b""
+
+    def put(self, key, data):
+        code, _ = self._req("PUT", key, bytes(data))
+        if code not in (200, 201):
+            raise BlobError(f"PUT answered {code}")
+
+    def get(self, key):
+        code, body = self._req("GET", key)
+        if code == 404:
+            return None
+        if code != 200:
+            raise BlobError(f"GET answered {code}")
+        return body
+
+    def delete(self, key):
+        code, _ = self._req("DELETE", key)
+        if code not in (200, 202, 204, 404):
+            raise BlobError(f"DELETE answered {code}")
+
+    def list(self, prefix):
+        return sorted(self.list_modified(prefix))
+
+    def list_modified(self, prefix):
+        out, token = {}, ""
+        while True:
+            q = {"list-type": "2", "prefix": prefix}
+            if token:
+                q["continuation-token"] = token
+            code, body = self._req("GET", query=q)
+            if code != 200:
+                raise BlobError(f"LIST answered {code}")
+            try:
+                root = ET.fromstring(body)
+            except ET.ParseError:
+                raise BlobError("LIST answered unreadable XML") from None
+            for c in root.findall("{*}Contents"):  # any or no namespace (ElementPath; Element.iter takes no wildcard)
+                name = c.findtext("{*}Key")
+                if name:
+                    out[name] = _iso_epoch(c.findtext("{*}LastModified"))
+            truncated = (root.findtext("{*}IsTruncated") or "").strip().lower() == "true"
+            token = (root.findtext("{*}NextContinuationToken") or "").strip()
+            if not truncated or not token:
+                return out
+
+
+MOVE_COUNTS = ("source", "target", "copied", "already", "verified", "mismatched", "missing", "target_only")
+
+
+def move(src, dst, prefix=""):
+    """One-shot store-to-store copy (homelab to Azure). Copies every blob under prefix that dst lacks (a blob dst already
+    holds is never overwritten, even when it differs), then reads every source blob on both sides and compares sha256.
+    Safe to re-run. Counts only: ok is true when every source blob is in dst with the same bytes."""
+    src_keys = src.list(prefix)
+    before = set(dst.list(prefix))
+    copied = already = 0
+    for k in src_keys:
+        if k in before:
+            already += 1
+            continue
+        data = src.get(k)
+        if data is not None:
+            dst.put(k, data)
+            copied += 1
+    verified = mismatched = missing = 0
+    for k in src_keys:
+        a, b = src.get(k), dst.get(k)
+        if a is None or b is None:
+            missing += 1
+        elif hashlib.sha256(a).digest() == hashlib.sha256(b).digest():
+            verified += 1
+        else:
+            mismatched += 1
+    after = dst.list(prefix)
+    out = {"source": len(src_keys), "target": len(after), "copied": copied, "already": already, "verified": verified,
+           "mismatched": mismatched, "missing": missing, "target_only": len(set(after) - set(src_keys))}
+    out["ok"] = verified == len(src_keys) and not mismatched and not missing
+    return out
+
+
+def _s3_from_env(parts, env, log):
+    try:
+        parts.port
+    except ValueError:
+        raise SystemExit("WITNESS_BLOB_URL: the s3+https:// URL has a bad port") from None
+    if parts.username is not None or parts.password is not None or parts.query or parts.fragment or not parts.hostname:
+        raise SystemExit("WITNESS_BLOB_URL: an S3 store is s3+https://host[:port]/bucket, with no credentials, query or "
+                         f"fragment (the keys come from {S3_KEY_ENV[0]} and {S3_KEY_ENV[1]})")
+    bucket = parts.path.strip("/")
+    if not bucket or "/" in bucket:
+        raise SystemExit("WITNESS_BLOB_URL: an S3 store is s3+https://host[:port]/bucket, with exactly one bucket and no "
+                         "other path")
+    files = [(env.get(name) or "").strip() for name in S3_KEY_ENV]
+    if not all(files):
+        raise SystemExit(f"WITNESS_BLOB_URL is an s3+https:// URL but {S3_KEY_ENV[0]} and {S3_KEY_ENV[1]} are not both set")
+    present = [os.path.exists(f) for f in files]
+    if not any(present):  # the optional Secret volume is not created yet: no store, as with WITNESS_BLOB_URL unset
+        if log:
+            log(f"claim-witness: blob store S3 not configured: {S3_KEY_ENV[0]} and {S3_KEY_ENV[1]} are absent (their "
+                "optional Secret is not mounted); kept observation files stay in the database")
+        return None
+    for name, f, here in zip(S3_KEY_ENV, files, present):
+        if not here:
+            raise SystemExit(f"{name}: absent while the other S3 key file is there; refusing to start")
+        try:
+            read_s3_key(f)
+        except (OSError, ValueError):
+            raise SystemExit(f"{name}: not one key (printable ASCII, no spaces)") from None
+    ca = (env.get("WITNESS_BLOB_S3_CA_FILE") or "").strip() or None
+    region = (env.get("WITNESS_BLOB_S3_REGION") or "").strip() or S3_REGION
+    try:
+        return S3BlobStore(f"https://{parts.netloc}", bucket, files[0], files[1], ca_file=ca, region=region)
+    except (OSError, ssl.SSLError):
+        raise SystemExit("WITNESS_BLOB_S3_CA_FILE: not a readable PEM CA certificate") from None
+    except ValueError:
+        raise SystemExit("WITNESS_BLOB_URL: not a usable s3+https:// URL") from None
+
+
+def from_env(env=os.environ, log=None):
     """WITNESS_BLOB_URL unset: None (files stay in the database). An https:// URL: AzureBlobStore with the workload
-    identity. file:///path: DirBlobStore. Any other scheme (http:// would send the bearer token in clear) stops the start."""
+    identity. s3+https://host[:port]/bucket: S3BlobStore, keys from WITNESS_BLOB_S3_ACCESS_KEY_ID_FILE and
+    WITNESS_BLOB_S3_SECRET_ACCESS_KEY_FILE (both absent = no store, said through log; one absent, or a file that is not one
+    key, stops the start), CA from WITNESS_BLOB_S3_CA_FILE (else the system's trust), region WITNESS_BLOB_S3_REGION
+    (us-east-1). file:///path: DirBlobStore. Any other scheme stops the start (http:// would send the credentials in clear)."""
     url = (env.get("WITNESS_BLOB_URL") or "").strip()
     if not url:
         return None
-    scheme = urllib.parse.urlsplit(url).scheme.lower()
+    parts = urllib.parse.urlsplit(url)
+    scheme = parts.scheme.lower()
     if scheme == "file":
-        return DirBlobStore(urllib.parse.urlsplit(url).path)
+        return DirBlobStore(parts.path)
+    if scheme == "s3+https":
+        return _s3_from_env(parts, env, log)
     if scheme != "https":
-        raise SystemExit(f"WITNESS_BLOB_URL must be an https:// or file:// URL, not {scheme or 'a URL without a scheme'}://...: "
-                         "the store is read with a bearer token, never over plain http")
+        raise SystemExit(f"WITNESS_BLOB_URL must be an https://, s3+https:// or file:// URL, not "
+                         f"{scheme or 'a URL without a scheme'}://...: the store is read with credentials, never over plain "
+                         "http")
     token = WorkloadIdentityToken.from_env(env)
     if token is None:
         raise SystemExit("WITNESS_BLOB_URL is set but the workload identity is not (AZURE_TENANT_ID, AZURE_CLIENT_ID, "

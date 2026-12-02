@@ -2411,3 +2411,42 @@ trilix's probes H8 and H9 on PR #9 (optional, not blocking).
      observation lines are priced as before. Existing price tests moved from per-run lines to the judgment + run-fee lines
      (test_witness_pricing, test_witness_models, test_judge_api, test_integration, test_own_key, test_witness_reasoning,
      test_judge_writer_vendor). Tests: `PricePerClaim`, `test_1_through_the_api_nothing_left_no_model_run_fee_only`.
+
+### Builder decision, an S3 blob store and the move command (242; branch feat/blobs-s3, on main a4d0196)
+
+Source: trilix d607e595 (corr witness-blobs-homelab-2026-12-02); Michal, Slack C0C2V4LADEK 1796245326.455919: the homelab
+cluster holds blob storage until Azure Poland roles are granted. The store itself (armarium-lab, its CA, the bucket, the
+Secret) is loom-armarium's.
+
+242. **An S3 blob store, the fourth BlobStore (`S3BlobStore`): an S3-compatible bucket, path-style, AWS SigV4 over urllib, no SDK; selected by an
+     `s3+https://host:port/bucket` WITNESS_BLOB_URL; and `python -m claim_witness blobs move --to URL` to move every blob to
+     another store later (homelab to Azure).** (1) Same contract as AzureBlobStore: `put`, `get` (absent -> None), `delete`
+     (absent is not an error), `list`, `list_modified` (ListObjectsV2, paged by continuation token, LastModified as epoch);
+     a store that is down or refuses (any status but the expected ones, a TLS failure, a timeout) is `BlobError`, so every
+     P3 rule of decision 232 (503 `evidence-store-unavailable`, a failed move keeps the files in the database, the sweep
+     retries) holds unchanged. (2) Selection by scheme, not a second setting: `s3+https://` cannot be mistaken for an Azure
+     container URL, and `s3+http://`, `s3://` and anything else stop the start naming WITNESS_BLOB_URL (the credentials never
+     travel in clear). The URL holds exactly one bucket and no credentials, query or fragment. Settings:
+     `WITNESS_BLOB_S3_ACCESS_KEY_ID_FILE` and `WITNESS_BLOB_S3_SECRET_ACCESS_KEY_FILE` (one key each, printable ASCII without
+     spaces), `WITNESS_BLOB_S3_CA_FILE` (PEM; unset = the system's trust), `WITNESS_BLOB_S3_REGION` (default `us-east-1`,
+     signed into the credential scope). (3) Keys: read from their files on every request (a rotated Secret is used without a
+     restart), never an attribute, never in a repr (`S3BlobStore(https://host:port/bucket, region r)`), an exception or a log
+     line; an S3 error body (which can name the access key id) is never repeated; a bad key file stops the start naming the
+     variable, never its content. (4) TLS is always verified (`ssl.create_default_context`, CERT_REQUIRED and hostname
+     check, asserted at construction); there is no option to turn it off, and an `http://` endpoint is refused. (5) Both key
+     files absent = the optional Secret is not mounted yet: no store, one start-up line says so, and the start-up guard of
+     decision 232 (`require_store`) still refuses to start once any file has moved; one file without the other, or a CA file
+     that does not load, stops the start. (6) The move command reads the source from WITNESS_BLOB_URL and builds the target
+     from `--to` with the same URL rules and settings; it copies only the keys the target lacks (a target blob that exists is
+     never overwritten, even when it differs), then reads every source blob on both sides and compares sha256, and prints one
+     line of counts (`source target copied already verified mismatched missing target_only`), never a key. Exit 0 only when
+     every source blob is in the target with the same bytes; a mismatch or a store failure is exit 1 and a re-run is safe.
+     (7) `k8s/claim-dev.yaml`: the S3 settings on the api container only, the key files from the optional Secret
+     `armarium-claim-witness-blobs` (keys `access-key-id`, `secret-access-key`), the CA from ConfigMap `armarium-ca` (the
+     homelab CA already mounted for the notary). The host, port, bucket and the Secret's name and keys are this builder's
+     guess, to confirm with loom-armarium before the Secret is created. Nothing applied to a cluster. No signed format,
+     method, vector or methods tarball changes; `claim_witness/methods/` untouched. Tests: `tests_claim/test_blob_store_s3.py`
+     (RED first): the module's signer and the test's own step-by-step signer both reproduce AWS's documented S3 SigV4
+     examples (GET Object `f0e8bdb8...`, GET Bucket Lifecycle `fea454ca...`, List Objects `34b48302...`; access key
+     AKIAIOSFODNN7EXAMPLE, 2013-05-24), and a local HTTPS fake S3 (throwaway CA from `fake_seal.make_tls`) checks every
+     request's signature with the test's signer at a fixed clock.
