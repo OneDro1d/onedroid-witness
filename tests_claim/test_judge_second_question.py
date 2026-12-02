@@ -151,6 +151,19 @@ class FactsRules(unittest.TestCase):
         self.assertEqual(d["finding"], "judged-partly-supported")
         self.assertEqual(d["uncovered"], ["2026"])
 
+    def test_a_short_word_left_out_can_carry_the_fact(self):
+        # trilix's variants on f6b2f9c: "no" turns the statement into its opposite, "EU" is the claim
+        items = [item("The plan has a setup fee of 20 EUR.")]
+        out = chat("judged-supports", [q(items, "The plan has")],
+                   [fact("The plan has", q(items, "The plan has")), fact("setup fee", q(items, "setup fee"))])
+        d = js.decide("The plan has no setup fee.", True, items, [out], 1, second_question=True)
+        self.assertEqual((d["finding"], d["uncovered"]), ("judged-partly-supported", ["no"]))
+        items = [item("Customer data is stored in our data centres.")]
+        out = chat("judged-supports", [q(items, "Customer data is stored")],
+                   [fact("Customer data is stored", q(items, "Customer data is stored"))])
+        d = js.decide("Customer data is stored in the EU.", True, items, [out], 1, second_question=True)
+        self.assertEqual((d["finding"], d["uncovered"]), ("judged-partly-supported", ["EU"]))
+
     def test_more_facts_than_the_cap_is_no_facts_list(self):
         # trilix holdout 2: a not-shown fact past MAX_FACTS must not be cut silently
         words = STATEMENT.rstrip(".").split(" ")
