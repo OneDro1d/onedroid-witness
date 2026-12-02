@@ -541,6 +541,10 @@ def check_seal(r, seal, raw, keys, kl, skip_text):
             landed = [a for a in notary.get("anchors") or [] if isinstance(a, dict) and a.get("state") == "landed" and a.get("tx_hash")]
             if notary.get("status") != "landed" or not landed:
                 errs.append("the notary result is not landed on a chain")
+            if any(isinstance(a, dict) and a.get("chain") == CHAIN and not (a.get("state") == "landed" and a.get("tx_hash"))
+                   for a in notary.get("anchors") or []):
+                # decision 236: a seal naming the public chain is never read as own-chain-only
+                errs.append(f"a {CHAIN} anchor did not land with a transaction")
             times = sorted(t for t in (_utc(a.get("block_time")) for a in landed) if t)
             if landed and not times:
                 errs.append("no landed anchor carries a block_time")
