@@ -1,4 +1,5 @@
-"""record.valid 1.2.0 (SPEC §4, B5b; 1.2.0 = a landed public anchor without a block time fails the seal, record-invalid
+"""record.valid 1.3.0 (SPEC §4, B5b; 1.3.0 = a public anchor not landed with a transaction fails the seal too, decision 236;
+1.2.0 = a landed public anchor without a block time fails the seal, record-invalid
 naming seal, never judged at our own chain's time; 1.1.0 = P5 public time: detail anchor_time is the earliest PUBLIC-chain anchor, and a
 record sealed on OneDroid's own chain only gives detail {"seal": "anchored-own"} with no time): is a record validly signed under a given key list, and sealed? Findings: + record-valid,
 - record-invalid (a bad signature, a key not in the list or not valid at the anchor time, a list for another witness, a bad seal).

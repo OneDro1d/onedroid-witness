@@ -2329,3 +2329,29 @@ Brief-gaps W2 (R16a), trilix `ideas/brief-gaps-design-2026-12-02/WITNESS.md` W2:
      counts cells that hold text; a selected column named more than once in the header is unreadable `{column}`; a row
      number given twice is refused at the params check (422); sum and average over no cells are unreadable `{cells: 0}`
      (count over no cells is 0 and can match); only ASCII digits are numbers, in cells and in `stated`.
+
+### Builder decision, a seal naming a public chain (236; branch fix/public-anchor-any-state, stacked on feat/w2-compute-figure)
+
+trilix's probes H8 and H9 on PR #9 (optional, not blocking).
+
+236. **A seal that names a public chain is never read as sealed on OneDroid's own chain only; a public-chain anchor that did
+     not land with a transaction fails the seal (not-landed).** The notary reports status "landed" only when every anchor
+     landed with a tx_hash (notary.py), so only a hand-edited seal has a base-sepolia anchor "landed" with tx_hash null (H8)
+     or "pending" (H9) next to a timed lab-qbft anchor. Before this, `landed_anchors` dropped such an anchor, so the record
+     read as own-chain-only everywhere: record.valid record-valid `anchored-own`, the view `no_public_time`, witness-verify
+     PASS seal with the own-chain INFO, record.disclose "with no public time". (1) `recordcheck.names_public_chain(seal)`:
+     any anchor names a `PUBLIC_CHAINS` chain, whatever its state; `own_only` is false when it does. (2)
+     `recordcheck.public_not_landed(seal)`: a public anchor whose state is not landed or that has no tx_hash; `_seal_errors`
+     adds not-landed, so record.valid 1.3.0 gives record-invalid `failed: seal`. (3) witness-verify: FAIL seal "a
+     base-sepolia anchor did not land with a transaction". (4) record.disclose 1.3.0 refuses such an original with 422
+     record-not-anchored, and the view shows `sealed: null` without `no_public_time`. Methods library 1.15.0. Tests:
+     `tests_claim/test_public_anchor_any_state.py` (RED first, 9 tests; `FakeNotary.overrides`).
+237. **No reader takes a time from a seal that a public anchor breaks.** A second base-sepolia anchor that did not land with a
+     transaction (236), or landed without a readable block_time (234), next to a landed, timed one (trilix H12): record.valid
+     and witness-verify failed the seal, but `anchor_time` took the earliest landed public time and ignored the broken anchor,
+     so the view showed `sealed` with the good anchor's time and record.disclose answered 200 "sealed at" it. The one rule:
+     `recordcheck.public_time_broken(seal)` (a public anchor not landed with a transaction, or landed without a readable
+     time) makes `anchor_time` None. The view then shows `sealed: null` without `no_public_time` and `first_published` falls
+     back to kept_at ("server"); record.disclose answers 422 record-not-anchored. The 234 half was already on dev (#9); this
+     fixes it with 236 in one place. Library stays 1.15.0 and record.* 1.3.0 (neither merged nor deployed before this fix;
+     tarball re-archived). Tests: `tests_claim/test_public_anchor_second.py` (RED first, 6 of 12 fail; `FakeNotary.extra`).

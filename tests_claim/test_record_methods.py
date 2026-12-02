@@ -84,31 +84,31 @@ class Base(k.Base):
 class Registered(Base, unittest.TestCase):
     def test_both_methods_are_in_the_registry_with_the_spec_text(self):
         v, d = methods.get("record.valid"), methods.get("record.disclose")
-        self.assertEqual((v.id, v.major, v.version), ("record.valid", 1, "1.2.0"))
+        self.assertEqual((v.id, v.major, v.version), ("record.valid", 1, "1.3.0"))
         self.assertEqual(v.slots, {"record": ("record",), "key_list": ("object",)})
         self.assertEqual(v.templates, {True: VALID_T, False: VALID_F})
         self.assertEqual(v.findings, {"record-valid": "positive", "record-invalid": "negative"})
         self.assertEqual(v.limits, VALID_LIMITS)
         self.assertTrue(v.mechanical)
         self.assertTrue(v.pure)
-        self.assertEqual((d.id, d.major, d.version), ("record.disclose", 1, "1.2.0"))
+        self.assertEqual((d.id, d.major, d.version), ("record.disclose", 1, "1.3.0"))
         self.assertEqual(d.slots, {"record": ("record",), "disclosure": ("object",)})
         self.assertEqual(d.templates, {True: DISCLOSE_T, False: None})
         self.assertEqual(d.findings, {"disclosed": "positive"})
         self.assertEqual(d.limits, DISCLOSE_LIMITS)
         self.assertTrue(d.pure)
-        self.assertEqual(methods.LIBRARY_VERSION, "1.14.0")
+        self.assertEqual(methods.LIBRARY_VERSION, "1.15.0")
 
     def test_get_methods_lists_them_with_the_tarball_hash(self):
         code, reg, _ = self.s.call("GET", "/v1/methods", key=None)
         self.assertEqual(code, 200)
-        self.assertEqual(reg["library"]["version"], "1.14.0")
-        self.assertEqual(reg["library"]["tarball"], "witness-methods-1.14.0.tar.gz")
+        self.assertEqual(reg["library"]["version"], "1.15.0")
+        self.assertEqual(reg["library"]["tarball"], "witness-methods-1.15.0.tar.gz")
         by = {m["id"]: m for m in reg["methods"]}
         for mid in ("record.valid", "record.disclose"):
             self.assertEqual(by[mid]["code_sha256"], reg["library"]["code_sha256"])
             self.assertTrue(by[mid]["pure"])
-            self.assertEqual(by[mid]["version"], "1.2.0")
+            self.assertEqual(by[mid]["version"], "1.3.0")
         self.assertEqual(by["record.valid"]["templates"], {"true": VALID_T, "false": VALID_F})
         self.assertEqual(by["record.disclose"]["templates"], {"true": DISCLOSE_T, "false": None})
         self.assertEqual(by["record.valid"]["slots"], {"record": ["record"], "key_list": ["object"]})
@@ -121,9 +121,9 @@ class Registered(Base, unittest.TestCase):
         for n in ("witness_methods/record_valid.py", "witness_methods/record_disclose.py"):
             self.assertIn(n, names)
         lib = verify._load_methods(data)
-        self.assertEqual(lib.get("record.valid").version, "1.2.0")
+        self.assertEqual(lib.get("record.valid").version, "1.3.0")
         self.assertEqual(lib.get("record.disclose").templates[True], DISCLOSE_T)
-        self.assertEqual(lib.LIBRARY_VERSION, "1.14.0")
+        self.assertEqual(lib.LIBRARY_VERSION, "1.15.0")
 
 
 class RecordValid(Base, unittest.TestCase):

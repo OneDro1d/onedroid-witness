@@ -30,6 +30,8 @@ class FakeNotary:
         self.chains = list(chains) if chains else [chain]
         self.offsets = dict(offsets or {})  # P5: seconds added to one chain's block_time (lab-qbft landing earlier, as on r8)
         self.no_time = set()  # chains whose landed anchor has block_time None (notary.py stores None when it cannot read it)
+        self.overrides = {}  # chain -> fields laid over its anchor (a hand-edited seal: tx_hash None, state "pending", ...)
+        self.extra = []  # whole anchors appended after the chains' (a hand-edited seal with a second anchor on one chain)
         self.calls, self.fail = [], False
 
     def seal(self, over_hex):
@@ -45,6 +47,8 @@ class FakeNotary:
                             "block_time": None if c in self.no_time else
                             _iso(self.clock() + self.delay_s + self.offsets.get(c, 0)), "explorer_url": None,
                             "final": self.final})
+            anchors[-1].update(self.overrides.get(c, {}))
+        anchors.extend(dict(a) for a in self.extra)
         return {"status": "landed", "profile": self.profile, "over": "sha256:" + over_hex, "key": over_hex,
                 "anchors": anchors, "reason": None}
 

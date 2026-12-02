@@ -154,7 +154,11 @@ def _landed_times(seal, public):
 
 def anchor_time(seal):
     """The record's time: the earliest landed block_time on a PUBLIC chain (UTC string), else None (pending, absent, not
-    landed, or sealed on OneDroid's own chain only: "no public time")."""
+    landed, or sealed on OneDroid's own chain only: "no public time"). None too when any public anchor breaks the seal
+    (public_time_broken): one rule for every reader, so the view and record.disclose never show a time record.valid and
+    witness-verify reject (trilix H12)."""
+    if public_time_broken(seal):
+        return None
     times = _landed_times(seal, public=True)
     return times[0] if times else None
 
@@ -166,12 +170,38 @@ def own_chain_time(seal):
     return times[0] if times else None
 
 
+def names_public_chain(seal):
+    """True when any anchor of the seal's notary result names a public chain, whatever its state or tx_hash."""
+    notary = seal.get("notary") if isinstance(seal, dict) else None
+    notary = notary if isinstance(notary, dict) else {}
+    return any(isinstance(a, dict) and a.get("chain") in PUBLIC_CHAINS for a in notary.get("anchors") or [])
+
+
+def public_not_landed(seal):
+    """True when an anchor on a public chain did not land with a transaction (state not landed, or no tx_hash). The notary
+    never reports such a seal as landed, so only a hand-edited seal has one; its seal fails (not-landed)."""
+    notary = seal.get("notary") if isinstance(seal, dict) else None
+    notary = notary if isinstance(notary, dict) else {}
+    return any(isinstance(a, dict) and a.get("chain") in PUBLIC_CHAINS and not (a.get("state") == "landed" and a.get("tx_hash"))
+               for a in notary.get("anchors") or [])
+
+
+def public_time_broken(seal):
+    """True when a public-chain anchor breaks the seal: it did not land with a transaction (not-landed, 236) or it landed
+    without a readable block_time (block-time, 234). Either fails record.valid and witness-verify, whatever other public anchor
+    landed with a time, so no reader may take a time from that seal."""
+    if public_not_landed(seal):
+        return True
+    return any(a.get("chain") in PUBLIC_CHAINS and not utc(a.get("block_time")) for a in landed_anchors(seal))
+
+
 def own_only(seal):
-    """True for an anchored, landed seal on OneDroid's own chain only ("no public time"): it has an own-chain time and no landed
-    anchor on a public chain at all. A landed public anchor without a block_time is not own-only: its seal fails (block-time)."""
+    """True for an anchored, landed seal on OneDroid's own chain only ("no public time"): it has an own-chain time and no anchor
+    on a public chain at all, in any state (decision 236). A public anchor without a block_time (234) or not landed with a
+    transaction (236) is not own-only: its seal fails."""
     if not _landed_times(seal, public=False):
         return False
-    return not any(a.get("chain") in PUBLIC_CHAINS for a in landed_anchors(seal))
+    return not names_public_chain(seal)
 
 
 def _key_time(times_public, times_all):
@@ -254,7 +284,7 @@ def _seal_errors(seal, raw, keys, kl, ed25519_verify):
         if notary.get("over") != "sha256:" + sha256_hex(canonical(hdr)):
             errs.append("over")
         landed = landed_anchors(seal)
-        if notary.get("status") != "landed" or not landed:
+        if notary.get("status") != "landed" or not landed or public_not_landed(seal):
             errs.append("not-landed")
         times = sorted(t for t in (utc(a.get("block_time")) for a in landed) if t)
         # a landed anchor on a public chain without a readable time fails too: never fall back to our own chain's time (P5)
