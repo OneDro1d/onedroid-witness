@@ -156,6 +156,14 @@ and ships in the methods tarball. `claim_witness/judge.py` makes the model calls
   quotes}`, offsets into the statement after canon/1 normalisation) and `facts_rejected`; `judgment.prompt_sha256` is the
   hash of the prompt sent and `agreement.finding` is what the runs agreed on. The price is the same (one call per model).
   Without the option, the prompt bytes, the request, the record fields and the price are exactly as in 1.1.0.
+- **The checker is never the writer's maker (decision 230).** `options.writer: {"vendor", "model"?}` (judge.supports only;
+  vendor 1-64 characters, compared case-insensitively; model 1-200 characters; else 422 `invalid-options`) names who made
+  the model that wrote the claim. Every model of that vendor (by its `vendor` field or its id's prefix) leaves the panel:
+  with `{count: n}` the panel is the top n of the ranking after the drop, with `{ids}` the named models of that vendor are
+  dropped. The record adds `detail.writer_vendor_excluded: true`, `detail.writer_models_dropped` and
+  `options_used.writer`, and `options_used.models.ids` names the models that ran. If fewer models remain than `require`,
+  there is no finding (reason `model-unavailable`), no model is called and only the check line is charged. Without the
+  option nothing changes.
 
   `detail` holds counts only: `evidence_items`, `visible_chars`, `input_tokens_est`, `injection_hard`, `injection_soft`,
   `reliance_requests`, `models`, `require`, `models_run` and `agreeing`. A private record carries the judgment in the body only (§2.6).
@@ -2168,3 +2176,16 @@ Source: trilix's design `ideas/brief-gaps-design-2026-12-02/WITNESS.md` W1 (brie
      never toward `judged-supports`. (2) A facts list longer than `MAX_FACTS` (20) is no usable list (`no-facts`), never a
      silent cut that could drop a fact not shown. (3) A span listed more than once is shown only if every listing shows
      it, so the order of the listings never matters; when it is shown its quotes are the union, sorted.
+
+### Builder decision, the writer's vendor (230; branch feat/judge-writer-vendor on main 0358f1c)
+
+230. **`options.writer` keeps the writer's vendor off the panel** (trilix's design W1b, brief R8, same approval as W1).
+     A listed model matches by its `vendor` field or its id's prefix (an unlisted one has its id's prefix as vendor).
+     `{count: n}` refills from the ranking (the top n other-vendor models), so asking for a panel of two still gets two
+     when the ranking has them; `{ids}` drops only, since the caller chose those models. `require` is not lowered: a
+     panel left smaller than `require` gives no finding (`model-unavailable`, the existing reason, so no schema change),
+     calls nothing and charges only the check line. `detail.writer_vendor_excluded` is true whenever the option is
+     stated (even when it dropped nothing, `writer_models_dropped` 0), so a reader can tell "asked and nothing to drop"
+     from "not asked" (absent). The witness takes the caller's word for the writer: it cannot know who wrote a claim.
+     Only `claim_witness/service.py` changes: the methods tarball, its `code_sha256` and the vectors are unchanged.
+     Tests: `tests_claim/test_judge_writer_vendor.py` (RED first, 4 of 6 failing on 1a2f6b7).

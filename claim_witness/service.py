@@ -58,7 +58,8 @@ CLAIM_KEYS = {"method", "method_major", "params", "assertion", "statement"}
 OBJECT_KEYS = {"slot", "kind", "sha256", "media_type", "name", "content_b64"}
 AGENT_KEYS = {"agent_key_id", "agent_sig", "nonce", "agent_time"}
 OPTION_KEYS = {"keep", "visibility", "keep_evidence_days", "allow_provider", "accept_untrusted", "panel", "wait", "models",
-               "billing", "second_question"}
+               "billing", "second_question", "writer"}
+WRITER_KEYS = {"vendor", "model"}  # options.writer (brief-gaps W1b): who made the model that wrote the claim
 # Own model key (DESIGN M-20261126-CLAIMS-DOCS-BYOK, C1): the BFF adds options.billing "own-key" to the body it signs and sends
 # the account's OpenRouter key in this header. The header is read only together with billing own-key.
 BILLING = ("own-key",)
@@ -179,7 +180,7 @@ class Prepared:
     """A validated request: everything the job needs."""
     __slots__ = ("account", "claim", "method", "label", "evidence", "objects", "options", "agent", "agent_row", "request_sha256",
                  "auto_fp", "idem_key", "models", "given_files", "given_rows", "record_rows", "disclosure", "disclosed_texts",
-                 "model_key", "tier", "selection")
+                 "model_key", "tier", "selection", "writer_dropped", "too_few")
 
     def __repr__(self):  # never the model key
         return f"Prepared(account={getattr(self, 'account', None)!r}, tier={getattr(self, 'tier', None)!r})"
@@ -808,6 +809,8 @@ class Witness:
                             "models": used}
             if p.options["second_question"]:  # 1.2.0: only when asked, so a plain check's record is as before
                 options_used["second_question"] = True
+            if p.options["writer"] is not None:  # W1b: only when stated
+                options_used["writer"] = dict(p.options["writer"])
         objs = [e["sha256"] for e in p.evidence if e["kind"] == "object"] + [e["id"] for e in p.evidence if e["kind"] in ("observation", "record")]
         urls = [e["url"] for e in p.evidence if e["kind"] == "url"]
         tag = attempts.attempt_tag(self.cfg.attempt_key, p.claim, objs, urls, m.id, p.account)
@@ -905,6 +908,10 @@ class Witness:
         except Untrusted as u:
             j = self.cfg.judge.no_run(statement, u.reason, len(p.evidence), count, require, **sq)
         else:
+            j = None
+        if j is None and p.too_few:  # W1b: too few models left after the writer's vendor was dropped; nothing called or charged
+            j = self.cfg.judge.no_run(statement, "model-unavailable", len(p.evidence), count, require, **sq)
+        elif j is None:
             if p.model_key is not None:  # own model key (C1): the user's key for every model call, never the witness's
                 j = self.cfg.judge.run(statement, assertion, entries, count, require, api_key=p.model_key, selection=selection,
                                        max_credits=cap, pl=self.cfg.price, **sq)
@@ -920,6 +927,8 @@ class Witness:
                                                           f"least 10, + the run fee 2), above options.models.max_credits_per_run "
                                                           f"{oc['cap']}; no model "
                                                           "was called, nothing was signed or charged")
+        if p.options["writer"] is not None:  # W1b: the record says the writer's vendor was kept out, and how many it dropped
+            j["detail"] = dict(j["detail"], writer_vendor_excluded=True, writer_models_dropped=p.writer_dropped or 0)
         res = methods.Result(j["finding"], j["detail"], j["vars"], reason=j["reason"])
         return res, rec, j["judgment"], j["model_runs"], j["raw"]
 
@@ -1506,10 +1515,11 @@ class Witness:
         p.agent_row = None
         p.auto_fp = None
         p.models, p.selection = None, None
+        p.writer_dropped, p.too_few = None, False
         if not p.method.mechanical:
             p.models = self._judge_checks(p, body.get("options") or {})
-        elif p.options["second_question"]:
-            raise WitnessError(422, "invalid-options", "options.second_question: judge.supports only")
+        elif p.options["second_question"] or p.options["writer"] is not None:
+            raise WitnessError(422, "invalid-options", "options.second_question and options.writer: judge.supports only")
         # the object-only idempotency rule (item 5): not for a method whose reading a model makes (match.image-text, NS-11): a
         # check whose models all failed must be askable again, and each answer counts as an attempt (judge.supports likewise)
         if p.method.mechanical and p.method.determinism != "model" and all(e["kind"] == "object" for e in p.evidence):
@@ -1534,7 +1544,7 @@ class Witness:
                "keep_evidence_days": o.get("keep_evidence_days", 0), "allow_provider": o.get("allow_provider", False),
                "accept_untrusted": o.get("accept_untrusted", False), "panel": o.get("panel", 1),
                "wait": o.get("wait", self.cfg.default_wait), "models": o.get("models"), "billing": o.get("billing"),
-               "second_question": o.get("second_question", False)}
+               "second_question": o.get("second_question", False), "writer": self._writer(o["writer"]) if "writer" in o else None}
         if "billing" in o and o["billing"] not in BILLING:
             raise WitnessError(422, "invalid-options", "options.billing: \"own-key\" (set by OneDroid) or absent")
         for k in ("keep", "allow_provider", "accept_untrusted", "second_question"):
@@ -1556,6 +1566,22 @@ class Witness:
             raise WitnessError(422, "keep-not-served", "send keep: false and keep the record after the check with POST "
                                                        "/v1/records/{id}/keep (envelope, disclosure for a private record, "
                                                        "keep_evidence_days and the evidence bytes)")
+        return out
+
+    @staticmethod
+    def _writer(w):
+        """options.writer (W1b): {vendor: 1..64 characters, model?: 1..200 characters}, strings; the vendor is compared
+        case-insensitively and kept lowercased. Anything else is 422 invalid-options."""
+        if not isinstance(w, dict) or not w or not set(w) <= WRITER_KEYS or "vendor" not in w:
+            raise WitnessError(422, "invalid-options", "options.writer: {vendor, model?}")
+        v, m = w["vendor"], w.get("model")
+        if not isinstance(v, str) or not 1 <= len(v.strip()) <= 64 or len(v) > 64:
+            raise WitnessError(422, "invalid-options", "options.writer.vendor: a string of 1 to 64 characters")
+        if "model" in w and (not isinstance(m, str) or not 1 <= len(m) <= 200):
+            raise WitnessError(422, "invalid-options", "options.writer.model: a string of 1 to 200 characters")
+        out = {"vendor": v.strip().lower()}
+        if "model" in w:
+            out["model"] = m
         return out
 
     def _label(self, label):
@@ -1620,7 +1646,21 @@ class Witness:
         if p.options["visibility"] == "private" and not p.options["allow_provider"]:
             raise WitnessError(422, "provider-not-allowed", "a private judge.supports claim is read by a model provider: send "
                                                             "options.allow_provider: true to allow it, or make the claim public")
-        if p.options["second_question"]:  # judge.supports 1.2.0 (brief-gaps W1)
+        w = p.options["writer"]
+        if w is not None:  # W1b: the checker is never the writer's maker
+            def same_vendor(m):
+                return (m.vendor or "").lower() == w["vendor"] or m.id.split("/", 1)[0].lower() == w["vendor"]
+            if models["shape"] == "count":  # the top `count` of the ranking after the drop
+                kept = [m for m in judge.models if not same_vendor(m)][:models["count"]]
+                p.writer_dropped = sum(1 for m in judge.models[:models["count"]] if same_vendor(m))
+            else:
+                kept = [m for m in p.selection if not same_vendor(m)]
+                p.writer_dropped = len(p.selection) - len(kept)
+            p.selection = kept
+            if models["shape"] == "ids":
+                models["ids"] = [m.id for m in kept]
+            p.too_few = len(kept) < models["require"]  # no finding (model-unavailable), no model called or charged
+        if p.options["second_question"] and not p.too_few:  # judge.supports 1.2.0 (brief-gaps W1)
             if p.claim["assertion"] is not True:
                 raise WitnessError(422, "invalid-options", "options.second_question: an assertion true claim only (a fact "
                                                            "not shown does not show the statement false)")
