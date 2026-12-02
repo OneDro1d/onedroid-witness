@@ -2200,4 +2200,7 @@ Source: trilix's design `ideas/brief-gaps-design-2026-12-02/WITNESS.md` W1 (brie
      meta/llama/meta-llama, xai/grok/x-ai), on the vendor, the model's prefix and its family; a panel model matches by its
      vendor field or id prefix, both canonical. `options_used.writer` adds `maker` (canonical) and `excluded` (every name
      kept out, sorted), so the record shows what was kept out. Tests: class `WriterMaker` (RED first, 8 of 12 failing on
-     1b2cff0, two of them the old record shape).
+     1b2cff0, two of them the old record shape). Leading marks are stripped before a name is read (OpenRouter writes an
+     alias as `~anthropic/...`; trilix's holdout on 4146c6a). Indie, the expected caller, records only a bare model id
+     (`prices.NormModel` in onedroid-indie: `claude-opus-5-5`, `claude-opus-5-5:fast`; Bedrock and Vertex shapes already
+     reduced) and sends `vendor` beside it; those strings are tested (RED bef9ba5, 1 of 8 failing).

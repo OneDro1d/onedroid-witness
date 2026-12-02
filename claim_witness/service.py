@@ -67,10 +67,11 @@ WRITER_ALIASES = {"claude": "anthropic", "gpt": "openai", "chatgpt": "openai", "
                   "xai": "x-ai", "grok": "x-ai"}
 KNOWN_MAKERS = set(WRITER_ALIASES.values()) | {"amazon", "cohere", "ai21", "deepseek", "qwen", "nvidia", "microsoft"}
 BEDROCK_ID = re.compile(r"^(?:[a-z]{2,4}\.)?([a-z0-9-]+)\.[a-z0-9]")  # "us.anthropic.claude-...", "anthropic.claude-..."
+LEADING_MARKS = re.compile(r"^[^a-z0-9]+")  # trilix's holdout on 4146c6a: OpenRouter writes an alias as "~anthropic/..."
 
 
 def _canon_maker(name):
-    name = (name or "").strip().lower()
+    name = LEADING_MARKS.sub("", (name or "").strip().lower())  # "~anthropic" (OpenRouter's alias form) -> "anthropic"
     return WRITER_ALIASES.get(name, name)
 
 
@@ -79,7 +80,7 @@ def writer_makers(writer):
     writer.model when it names one (its prefix before "/", a known family as its first word, or a Bedrock-style id), else
     it is the vendor; the vendor (the host, when it differs) is kept out as well."""
     host, maker = _canon_maker(writer["vendor"]), None
-    model = (writer.get("model") or "").strip().lower()
+    model = LEADING_MARKS.sub("", (writer.get("model") or "").strip().lower())
     if "/" in model:
         maker = _canon_maker(model.split("/", 1)[0]) or None
     elif model:
