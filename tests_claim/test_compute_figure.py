@@ -141,6 +141,46 @@ class Compute(unittest.TestCase):
                          f"The sum of 3 selected cells of {h.sha(CSV)} is not 6.65 at the stated rounding.")
 
 
+class TrilixHoldout(unittest.TestCase):
+    """trilix's holdout on d313719 (F1 to F5): each case signed a wrong or misleading record."""
+
+    def test_f1_a_fully_blank_line_is_not_a_data_row(self):
+        t = b"item,amount\na,100\n\nb,200\n,\n"
+        r = run({"operation": "count", "stated": "2", "columns": ["amount"]}, obj(t))
+        self.assertEqual((r.finding, r.detail["cells"]), ("computed-matches", 2))
+        self.assertEqual(run({"operation": "sum", "stated": "300", "columns": ["amount"]}, obj(t)).finding, "computed-matches")
+        r = run({"operation": "sum", "stated": "200", "columns": ["amount"], "rows": [2]}, obj(t))
+        self.assertEqual(r.finding, "computed-matches")  # row 2 is b: blank lines are skipped before numbering
+
+    def test_f1_an_empty_or_missing_cell_is_unreadable_for_count_too(self):
+        short = b"item,amount\na,100\nb\n"
+        r = run({"operation": "count", "stated": "2", "columns": ["amount"]}, obj(short))
+        self.assertEqual((r.finding, r.reason, r.detail), (None, "unreadable", {"row": 2, "column": "amount"}))
+        r = run({"operation": "count", "stated": "2", "columns": ["amount"]}, obj(b"item,amount\na,100\nb, \n"))
+        self.assertEqual((r.finding, r.reason, r.detail), (None, "unreadable", {"row": 2, "column": "amount"}))
+
+    def test_f2_a_column_named_twice_in_the_header_is_unreadable(self):
+        r = run({"operation": "sum", "stated": "3", "columns": ["amount"]}, obj(b"amount,amount\n1,1000\n2,2000\n"))
+        self.assertEqual((r.finding, r.reason, r.detail), (None, "unreadable", {"column": "amount"}))
+
+    def test_f3_a_repeated_row_number_is_refused(self):
+        with self.assertRaises(ParamsError):
+            methods.get(MID).check_params({"operation": "sum", "stated": "200", "columns": ["amount"], "rows": [1, 1]})
+
+    def test_f4_sum_and_average_over_no_cells_give_no_finding(self):
+        for op in ("sum", "average"):
+            r = run({"operation": op, "stated": "0", "columns": ["amount"]}, obj(b"item,amount\n"))
+            self.assertEqual((r.finding, r.reason, r.detail), (None, "unreadable", {"cells": 0}), op)
+        r = run({"operation": "count", "stated": "0", "columns": ["amount"]}, obj(b"item,amount\n"))
+        self.assertEqual(r.finding, "computed-matches")
+
+    def test_f5_only_ascii_digits_are_numbers(self):
+        r = run({"operation": "sum", "stated": "3", "columns": ["v"]}, obj("k,v\na,٣\n".encode()))
+        self.assertEqual((r.finding, r.reason, r.detail), (None, "unreadable", {"row": 1, "column": "v"}))
+        with self.assertRaises(ParamsError):
+            methods.get(MID).check_params({"operation": "sum", "stated": "٣", "columns": ["v"]})
+
+
 class ThroughTheApi(k.Base, unittest.TestCase):
     def body(self, stated="6.65", assertion=True):
         return request(claim(MID, {"operation": "sum", "stated": stated, "columns": ["amount"]}, assertion),
