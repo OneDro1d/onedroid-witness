@@ -2411,3 +2411,23 @@ trilix's probes H8 and H9 on PR #9 (optional, not blocking).
      observation lines are priced as before. Existing price tests moved from per-run lines to the judgment + run-fee lines
      (test_witness_pricing, test_witness_models, test_judge_api, test_integration, test_own_key, test_witness_reasoning,
      test_judge_writer_vendor). Tests: `PricePerClaim`, `test_1_through_the_api_nothing_left_no_model_run_fee_only`.
+242. **A count-shaped selection falls through the ranking, and a run that never answered adds no judgment (D122 PR 1b,
+     trilix f7bee4dd).** Dev's rank-1 judge answered HTTP 429 to every call, and `{count}` took the top `count` and nothing
+     else, so every default judge.supports check ended model-unavailable and still cost 10 + 2. Now, for the default and
+     `options.models {count, require?}` only: a run that ends `model-unavailable` or `timeout` passes its turn to the next
+     ranked model (`Judge.run(fallback=...)`, the rest of the ranking from `_judge_checks`), until `count` runs have answered
+     or the ranking runs out. W1b holds: with `options.writer` the fall-through list is the ranking after the maker's models
+     are dropped. `require` holds: agreement counts answered runs only (`js.agree` already skips runs without a finding).
+     `options.models.ids` never falls through (the caller named its models). On an own key a status that refuses the key
+     itself (401/402/403) does not fall through, so model-key-rejected is decided as before. A run that answered, whatever
+     it said (silent, no verified quote, wrong shape), is not replaced. The record: `judgment.runs` and `judgment.models`
+     list every attempted run in calling order with its note, `agreement.count` stays the count asked, `options_used.models`
+     keeps its shape (the ids the count first resolved to), and, only when a fall-through ran, `judgment.fallthrough`
+     `{answered: [ids], failed: [{model, note}]}` (ids and notes, no prose). Price (`judge.claim_lines`): a run that ended
+     model-unavailable or timeout (`ModelSpec.answered` False, now set for listed runs too) with no usage.cost adds no
+     judgment, listed or not; a claim on which no model answered has a 0-credit judgment line and costs the run fee 2 only; a
+     claim judged by a fallen-through model is charged once, max(10, ceil(sum usage.cost x 1.055 x 2 / US$0.001)) + 2.
+     Unlisted caps and own key unchanged. LISTED_RULE (GET /v1/price, GET /v1/models) states the fall-through and the
+     no-answer price. Nothing under claim_witness/methods changed (judge.supports stays 1.3.0, library 1.16.0). Replaced
+     test: `test_witness_pricing.ListedAtCost.test_listed_failed_run_is_the_minimum` (now `..._is_the_run_fee_only`). Tests:
+     `tests_claim/test_d122_fallthrough.py`, `test_witness_pricing.Texts.test_listed_rule`.
