@@ -158,7 +158,9 @@ and ships in the methods tarball. `claim_witness/judge.py` makes the model calls
   Without the option, the prompt bytes, the request, the record fields and the price are exactly as in 1.1.0.
 - **The checker is never the writer's maker (decision 230).** `options.writer: {"vendor", "model"?}` (judge.supports only;
   vendor 1-64 characters, compared case-insensitively; model 1-200 characters; else 422 `invalid-options`) names who made
-  the model that wrote the claim. Every model of that vendor (by its `vendor` field or its id's prefix) leaves the panel:
+  the model that wrote the claim. Every model of that vendor, and of the maker named in `model` (decision 230: aliases
+  such as mistral -> mistralai apply; the record's `options_used.writer` names `maker` and `excluded`), by its `vendor`
+  field or its id's prefix, leaves the panel:
   with `{count: n}` the panel is the top n of the ranking after the drop, with `{ids}` the named models of that vendor are
   dropped. The record adds `detail.writer_vendor_excluded: true`, `detail.writer_models_dropped` and
   `options_used.writer`, and `options_used.models.ids` names the models that ran. If fewer models remain than `require`,
@@ -2189,3 +2191,13 @@ Source: trilix's design `ideas/brief-gaps-design-2026-12-02/WITNESS.md` W1 (brie
      from "not asked" (absent). The witness takes the caller's word for the writer: it cannot know who wrote a claim.
      Only `claim_witness/service.py` changes: the methods tarball, its `code_sha256` and the vectors are unchanged.
      Tests: `tests_claim/test_judge_writer_vendor.py` (RED first, 4 of 6 failing on 1a2f6b7).
+     **The maker, not only the host, and plain names** (trilix's holdout on 1b2cff0, 2 of 4 passed). (1) A writer running
+     Claude through Bedrock or Vertex names its host as vendor; the maker must be kept out. The maker comes from
+     `writer.model`: its prefix before "/", else a known family as its first word (`claude-opus-5-5` -> anthropic), else
+     a Bedrock-style id (`us.anthropic.claude-...`); otherwise the vendor is the maker. The vendor is kept out too, so a
+     host's own models are also dropped. (2) Plain names map to the OpenRouter id prefixes the panel carries
+     (`WRITER_ALIASES`: claude/anthropic, gpt/chatgpt/codex/openai, gemini/gemma/google, mistral/mixtral/mistralai,
+     meta/llama/meta-llama, xai/grok/x-ai), on the vendor, the model's prefix and its family; a panel model matches by its
+     vendor field or id prefix, both canonical. `options_used.writer` adds `maker` (canonical) and `excluded` (every name
+     kept out, sorted), so the record shows what was kept out. Tests: class `WriterMaker` (RED first, 8 of 12 failing on
+     1b2cff0, two of them the old record shape).

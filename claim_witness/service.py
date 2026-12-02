@@ -60,6 +60,38 @@ AGENT_KEYS = {"agent_key_id", "agent_sig", "nonce", "agent_time"}
 OPTION_KEYS = {"keep", "visibility", "keep_evidence_days", "allow_provider", "accept_untrusted", "panel", "wait", "models",
                "billing", "second_question", "writer"}
 WRITER_KEYS = {"vendor", "model"}  # options.writer (brief-gaps W1b): who made the model that wrote the claim
+# W1b (trilix's holdout d176d293): plain names callers send -> the OpenRouter id prefixes the panel's models carry. Applied to
+# the vendor, to the part of writer.model before "/", and to a bare model name's family (its first word).
+WRITER_ALIASES = {"claude": "anthropic", "gpt": "openai", "chatgpt": "openai", "codex": "openai", "gemini": "google",
+                  "gemma": "google", "mistral": "mistralai", "mixtral": "mistralai", "meta": "meta-llama", "llama": "meta-llama",
+                  "xai": "x-ai", "grok": "x-ai"}
+KNOWN_MAKERS = set(WRITER_ALIASES.values()) | {"amazon", "cohere", "ai21", "deepseek", "qwen", "nvidia", "microsoft"}
+BEDROCK_ID = re.compile(r"^(?:[a-z]{2,4}\.)?([a-z0-9-]+)\.[a-z0-9]")  # "us.anthropic.claude-...", "anthropic.claude-..."
+
+
+def _canon_maker(name):
+    name = (name or "").strip().lower()
+    return WRITER_ALIASES.get(name, name)
+
+
+def writer_makers(writer):
+    """(maker, excluded): the canonical maker of the writer's model and every name kept off the panel. The maker comes from
+    writer.model when it names one (its prefix before "/", a known family as its first word, or a Bedrock-style id), else
+    it is the vendor; the vendor (the host, when it differs) is kept out as well."""
+    host, maker = _canon_maker(writer["vendor"]), None
+    model = (writer.get("model") or "").strip().lower()
+    if "/" in model:
+        maker = _canon_maker(model.split("/", 1)[0]) or None
+    elif model:
+        family = re.split(r"[-.:@_ ]", model, maxsplit=1)[0]
+        if family in WRITER_ALIASES or family in KNOWN_MAKERS:
+            maker = _canon_maker(family)
+        else:
+            b = BEDROCK_ID.match(model)
+            if b and _canon_maker(b.group(1)) in KNOWN_MAKERS:
+                maker = _canon_maker(b.group(1))
+    maker = maker or host
+    return maker, sorted({host, maker})
 # Own model key (DESIGN M-20261126-CLAIMS-DOCS-BYOK, C1): the BFF adds options.billing "own-key" to the body it signs and sends
 # the account's OpenRouter key in this header. The header is read only together with billing own-key.
 BILLING = ("own-key",)
@@ -1582,6 +1614,7 @@ class Witness:
         out = {"vendor": v.strip().lower()}
         if "model" in w:
             out["model"] = m
+        out["maker"], out["excluded"] = writer_makers(out)  # recorded in options_used.writer: what was kept out
         return out
 
     def _label(self, label):
@@ -1648,8 +1681,8 @@ class Witness:
                                                             "options.allow_provider: true to allow it, or make the claim public")
         w = p.options["writer"]
         if w is not None:  # W1b: the checker is never the writer's maker
-            def same_vendor(m):
-                return (m.vendor or "").lower() == w["vendor"] or m.id.split("/", 1)[0].lower() == w["vendor"]
+            def same_vendor(m):  # the panel model's vendor field or id prefix, canonical, against every name kept out
+                return bool({_canon_maker(m.vendor), _canon_maker(m.id.split("/", 1)[0])} & set(w["excluded"]))
             if models["shape"] == "count":  # the top `count` of the ranking after the drop
                 kept = [m for m in judge.models if not same_vendor(m)][:models["count"]]
                 p.writer_dropped = sum(1 for m in judge.models[:models["count"]] if same_vendor(m))
