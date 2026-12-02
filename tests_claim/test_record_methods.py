@@ -108,7 +108,7 @@ class Registered(Base, unittest.TestCase):
         for mid in ("record.valid", "record.disclose"):
             self.assertEqual(by[mid]["code_sha256"], reg["library"]["code_sha256"])
             self.assertTrue(by[mid]["pure"])
-            self.assertEqual(by[mid]["version"], "1.1.0")
+            self.assertEqual(by[mid]["version"], "1.2.0")
         self.assertEqual(by["record.valid"]["templates"], {"true": VALID_T, "false": VALID_F})
         self.assertEqual(by["record.disclose"]["templates"], {"true": DISCLOSE_T, "false": None})
         self.assertEqual(by["record.valid"]["slots"], {"record": ["record"], "key_list": ["object"]})
