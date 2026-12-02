@@ -216,7 +216,7 @@ class Prepared:
     """A validated request: everything the job needs."""
     __slots__ = ("account", "claim", "method", "label", "evidence", "objects", "options", "agent", "agent_row", "request_sha256",
                  "auto_fp", "idem_key", "models", "given_files", "given_rows", "record_rows", "disclosure", "disclosed_texts",
-                 "model_key", "tier", "selection", "writer_dropped", "too_few", "cascade_skip")
+                 "model_key", "tier", "selection", "writer_dropped", "too_few", "cascade_skip", "fallback")
 
     def __repr__(self):  # never the model key
         return f"Prepared(account={getattr(self, 'account', None)!r}, tier={getattr(self, 'tier', None)!r})"
@@ -1000,12 +1000,12 @@ class Witness:
         elif j is None:
             if p.model_key is not None:  # own model key (C1): the user's key for every model call, never the witness's
                 j = self.cfg.judge.run(statement, assertion, entries, count, require, api_key=p.model_key, selection=selection,
-                                       max_credits=cap, pl=self.cfg.price, **sq)
+                                       max_credits=cap, pl=self.cfg.price, fallback=p.fallback, **sq)
                 if j.get("key_rejected") is not None:  # the router refused the key on every run: no record, nothing signed
                     raise WitnessError(422, "model-key-rejected", judge_mod.key_rejected_detail(j["key_rejected"]))
             else:
                 j = self.cfg.judge.run(statement, assertion, entries, count, require, selection=selection, max_credits=cap,
-                                       pl=self.cfg.price, **sq)
+                                       pl=self.cfg.price, fallback=p.fallback, **sq)
             if j.get("over_cap"):  # WM-4: refused before any model was called; nothing signed, nothing charged
                 oc = j["over_cap"]
                 raise WitnessError(422, "model-over-cap", f"{oc['model']}: the estimate of one run is {oc['estimate']} credits "
@@ -1640,7 +1640,7 @@ class Witness:
         p.agent = self._agent_block(body.get("agent"))
         p.agent_row = None
         p.auto_fp = None
-        p.models, p.selection = None, None
+        p.models, p.selection, p.fallback = None, None, ()
         p.writer_dropped, p.too_few, p.cascade_skip = None, False, []
         if not p.method.mechanical:
             p.models = self._judge_checks(p, body.get("options") or {})
@@ -1795,6 +1795,9 @@ class Witness:
             p.selection = judge.resolve(models)
         except judge_mod.SelectionError as e:
             raise WitnessError(e.status, e.error, e.detail) from None
+        # D122 PR 1b: a count-shaped selection may fall through to the rest of the ranking (a run that ends model-unavailable
+        # or timeout passes its turn to the next ranked model); options.models.ids never does: the caller named its models
+        p.fallback = tuple(judge.models[models["count"]:]) if models["shape"] == "count" else ()
         if p.options["visibility"] == "private" and not p.options["allow_provider"]:
             raise WitnessError(422, "provider-not-allowed", "a private judge.supports claim is read by a model provider: send "
                                                             "options.allow_provider: true to allow it, or make the claim public")
@@ -1803,7 +1806,8 @@ class Witness:
             def same_vendor(m):  # the panel model's vendor field or id prefix, canonical, against every name kept out
                 return bool({_canon_maker(m.vendor), _canon_maker(m.id.split("/", 1)[0])} & set(w["excluded"]))
             if models["shape"] == "count":  # the top `count` of the ranking after the drop
-                kept = [m for m in judge.models if not same_vendor(m)][:models["count"]]
+                ranked = [m for m in judge.models if not same_vendor(m)]
+                kept, p.fallback = ranked[:models["count"]], tuple(ranked[models["count"]:])  # D122 PR 1b: no maker falls in
                 p.writer_dropped = sum(1 for m in judge.models[:models["count"]] if same_vendor(m))
             else:
                 kept = [m for m in p.selection if not same_vendor(m)]
