@@ -253,7 +253,8 @@ class Ctx:
             self.relied_on.append({"id": oid, "kind": "observation", "signer": signer, "trusted": bool(trusted)})
 
 
-UNKNOWN_VAR = {"url": "an observation that could not be used", "fetched_at": "an unknown time", "anchor_time": "an unknown time"}
+UNKNOWN_VAR = {"url": "an observation that could not be used", "fetched_at": "an unknown time", "anchor_time": "an unknown time",
+               "sealed": "sealed at an unknown time"}
 _OPTIONAL_PART = re.compile(r"\{( [^{}]*\{\w+\}[^{}]*)\}")
 
 

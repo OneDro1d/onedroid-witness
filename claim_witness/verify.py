@@ -12,8 +12,9 @@ equal to the seal's over, sit in the anchor's block, in a block whose timestamp 
 sender must be a sealer of the key list (or of --sealer ADDRESS, repeatable) at the block time, and with neither the PASS line
 says the sender was not checked. An unreachable or erroring RPC is a FAIL, never a PASS. lab-qbft and any other chain are a
 SKIP naming it as the operator's own chain. Without --rpc, `SKIP seal-chain` (no network). Key validity is then judged
-at the anchor time (the earliest landed block_time; with --rpc the chain's own timestamp of the earliest base-sepolia anchor
-that passed): a key revoked at or before it fails; FLAG seal-delay when the anchor
+at the anchor time (P5: the earliest landed base-sepolia block_time, the public time; with --rpc the chain's own timestamp of
+the earliest base-sepolia anchor that passed; a seal with no base-sepolia anchor has no public time, prints `INFO time: no
+public time (...)` and is judged at OneDroid's own chain time, said so): a key revoked at or before it fails; FLAG seal-delay when the anchor
 came more than interval_s + 15 minutes after the payload's time. A pending seal is SKIP ("time not proven").
 Own model key: a batch header with `anchoring: own` prints `INFO anchoring: own chain only (...)`; its missing base-sepolia
 anchor is never a FAIL, but a base-sepolia anchor on it is `FAIL seal`, as is an `anchoring` other than public or own. A header
@@ -370,6 +371,10 @@ CHAIN = "base-sepolia"
 CHAIN_TIMEOUT_S = 20
 # own model key (C2): a batch header with anchoring "own" was sealed on OneDroid's own chain (lab-qbft) only
 OWN_INFO = ("INFO anchoring: own chain only (a check paid with the user's own model key is not anchored on a public chain)")
+# P5 (pin spec D107): the time is the earliest anchor on CHAIN, the public chain; a seal with none has no public time, and its
+# key validity is judged at OneDroid's own chain time, as before, saying so
+NO_PUBLIC_TIME_INFO = ("INFO time: no public time (sealed on OneDroid's own chain only); key validity is judged at that own "
+                       "chain time")
 ZERO_ADDRESS = "0x" + "0" * 40
 _ADDRESS = re.compile(r"^0x[0-9a-fA-F]{40}$")
 
@@ -493,9 +498,11 @@ def check_chain(r, rpc, landed, over, sealers):
 
 def check_seal(r, seal, raw, keys, kl, skip_text):
     """Step 4. Returns (failed, anchor): failed is True when the seal fails for a structural reason (path, header key or
-    signature, witness, over, notary result, block time); anchor is the earliest landed block_time (UTC string) when one can be
-    read from an anchored seal, else None. The header's key revoked at or before the anchor time, or the batch closing outside
+    signature, witness, over, notary result, block time); anchor is the earliest landed block_time on the public chain CHAIN
+    (P5), or on OneDroid's own chain when the seal has no public anchor (then r.own_time is True and it is said so), when one can
+    be read from an anchored seal, else None. The header's key revoked at or before the anchor time, or the batch closing outside
     its validity, is key validity, not the seal: it is its own `key-validity` FAIL here, and the record's key is judged in step 5."""
+    r.own_time = False  # P5: set below when the only time is OneDroid's own chain's; never left over from another seal
     if not isinstance(seal, dict) or "batch_header" not in seal:
         r.skip("seal", skip_text)
         return False, None
@@ -537,7 +544,9 @@ def check_seal(r, seal, raw, keys, kl, skip_text):
             times = sorted(t for t in (_utc(a.get("block_time")) for a in landed) if t)
             if landed and not times:
                 errs.append("no landed anchor carries a block_time")
-            anchor = times[0] if times else None
+            public = sorted(t for t in (_utc(a.get("block_time")) for a in landed if a.get("chain") == CHAIN) if t)
+            anchor = public[0] if public else (times[0] if times else None)  # P5: the public time when there is one
+            r.own_time = bool(anchor) and not public
             if anchor and entry is not None:
                 if entry.get("revoked_at") and entry["revoked_at"] <= anchor:
                     key_errs.append(f"the batch header's key {hdr.get('key_id')} was revoked at {entry['revoked_at']} "
@@ -559,7 +568,10 @@ def check_seal(r, seal, raw, keys, kl, skip_text):
         return False, None
     chains = ", ".join(sorted({a.get("chain") or "?" for a in landed}))
     r.ok("seal", f"leaf {seal['leaf_index']} of batch {hdr['batch_id'][:16]}... (size {hdr['size']}) gives its root; header "
-                 f"signed by {hdr['key_id']}; notary over matches; anchored on {chains} at {anchor}")
+                 f"signed by {hdr['key_id']}; notary over matches; anchored on {chains} at {anchor}"
+                 + (" (OneDroid's own chain time)" if getattr(r, "own_time", False) else ""))
+    if getattr(r, "own_time", False):
+        r.line(NO_PUBLIC_TIME_INFO)
     rpc = getattr(r, "rpc", None)
     if not rpc:
         r.skip("seal-chain", "the anchor transaction itself was not read: give --rpc URL (a Base Sepolia JSON-RPC endpoint, "
@@ -598,8 +610,9 @@ def key_validity(r, entry, kid, at, anchor, interval_s=None, what="payload"):
                                f"anchor time {anchor}")
         return
     ok = entry.get("valid_from", "") <= at and (entry.get("valid_to") is None or at <= entry["valid_to"])
+    own = " (OneDroid's own chain time, no public time)" if getattr(r, "own_time", False) else ""
     if r.check("key-validity", ok, f"{at} is outside the key's validity {entry.get('valid_from')}..{entry.get('valid_to')}",
-               f"{kid} valid at {at}, anchored at {anchor} before any revocation"):
+               f"{kid} valid at {at}, anchored at {anchor}{own} before any revocation"):
         try:
             if interval_s is not None and _secs(anchor) - _secs(at) > int(interval_s) + SEAL_GRACE_S:
                 r.line(f"FLAG seal-delay: anchored {_secs(anchor) - _secs(at)} s after {at}, more than interval_s "

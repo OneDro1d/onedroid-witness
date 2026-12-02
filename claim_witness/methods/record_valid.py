@@ -1,4 +1,5 @@
-"""record.valid 1.0.0 (SPEC §4, B5b): is a record validly signed under a given key list, and sealed? Findings: + record-valid,
+"""record.valid 1.1.0 (SPEC §4, B5b; 1.1.0 = P5 public time: detail anchor_time is the earliest PUBLIC-chain anchor, and a
+record sealed on OneDroid's own chain only gives detail {"seal": "anchored-own"} with no time): is a record validly signed under a given key list, and sealed? Findings: + record-valid,
 - record-invalid (a bad signature, a key not in the list or not valid at the anchor time, a list for another witness, a bad seal).
 Limits: signature, key validity and seal under the given key list only, not the record's content.
 
@@ -17,7 +18,10 @@ def run(params, evidence):
     verdict, failed, anchor = recordcheck.assess_valid(rec["envelope"], rec.get("seal"), kl["data"], rec["id"],
                                                        rec["ed25519_verify"])
     if verdict == "valid":
-        return Result("record-valid", {"seal": "anchored", "anchor_time": anchor}, vars_)
+        public = recordcheck.anchor_time(rec.get("seal"))
+        if public is None:  # P5: anchored, but on OneDroid's own chain only: no public time to state
+            return Result("record-valid", {"seal": "anchored-own"}, vars_)
+        return Result("record-valid", {"seal": "anchored", "anchor_time": public}, vars_)
     if verdict == "invalid":
         return Result("record-invalid", {"failed": ",".join(failed)}, vars_)
     if verdict == "pending":
