@@ -121,11 +121,62 @@ class FactsRules(unittest.TestCase):
             self.assertTrue(0 <= f["start"] < f["end"] <= len(STATEMENT))
 
     def test_a_fact_that_is_not_in_the_statement_is_rejected(self):
+        # trilix holdout 1: the invented fact counts for nothing, and the fact the run left out is still not shown
         out = chat("judged-supports", [q(ITEMS, "two-year warranty")], SHOWN + [fact("is made in Poland")])
         d = js.decide(STATEMENT, True, ITEMS, [out], 1, second_question=True)
-        self.assertEqual(d["finding"], "judged-supports")  # the invented fact counts for nothing
+        self.assertEqual(d["finding"], "judged-partly-supported")
+        self.assertEqual(d["uncovered"], [F_SHIPS])
         self.assertEqual(d["runs"][0]["facts_rejected"], 1)
         self.assertEqual(len(d["runs"][0]["facts"]), 2)
+
+    def test_a_fact_left_out_of_the_list_is_not_shown(self):
+        # trilix holdout 1 (R3b): coverage is checked in code, not left to the prompt
+        out = chat("judged-supports", [q(ITEMS, "two-year warranty")], SHOWN)
+        d = js.decide(STATEMENT, True, ITEMS, [out], 1, second_question=True)
+        self.assertEqual(d["finding"], "judged-partly-supported")
+        self.assertEqual(d["uncovered"], [F_SHIPS])
+        self.assertEqual(d["runs"][0]["unlisted"], [{"start": STATEMENT.index(F_SHIPS),
+                                                     "end": STATEMENT.index(F_SHIPS) + len(F_SHIPS)}])
+
+    def test_joining_words_and_punctuation_left_out_are_no_fact(self):
+        d = js.decide(STATEMENT, True, ALL_ITEMS, [ALL_THREE], 1, second_question=True)
+        self.assertEqual(d["finding"], "judged-supports")
+        self.assertNotIn("unlisted", d["runs"][0])
+
+    def test_a_number_left_out_is_a_fact(self):
+        st = "Prices start at 40 EUR in 2026."
+        out = chat("judged-supports", [q(ITEMS, "Prices start at 40 EUR")],
+                   [fact("Prices start at 40 EUR", q(ITEMS, "Prices start at 40 EUR"))])
+        d = js.decide(st, True, ITEMS, [out], 1, second_question=True)
+        self.assertEqual(d["finding"], "judged-partly-supported")
+        self.assertEqual(d["uncovered"], ["2026"])
+
+    def test_more_facts_than_the_cap_is_no_facts_list(self):
+        # trilix holdout 2: a not-shown fact past MAX_FACTS must not be cut silently
+        words = STATEMENT.rstrip(".").split(" ")
+        spans = []
+        for n in (1, 2, 3):
+            for i in range(len(words) - n + 1):
+                s = " ".join(words[i:i + n])
+                if len(s.replace(" ", "")) >= js.MIN_QUOTE_CHARS and s not in spans:
+                    spans.append(s)
+        shown = [fact(s, q(ITEMS, "40 EUR")) for s in spans[:js.MAX_FACTS]]
+        out = chat("judged-supports", [q(ITEMS, "two-year warranty")], shown + [fact(F_SHIPS)])
+        d = js.decide(STATEMENT, True, ITEMS, [out], 1, second_question=True)
+        self.assertEqual((d["finding"], d["reason"]), (None, "undecided"))
+        self.assertEqual(d["runs"][0]["note"], "no-facts")
+
+    def test_a_fact_listed_twice_is_shown_only_if_every_listing_shows_it(self):
+        # trilix holdout 3: the order of the listings must not matter
+        shown = [fact(F_WARRANTY, q(ALL_ITEMS, "two-year warranty")), fact(F_PRICE, q(ALL_ITEMS, "40 EUR"))]
+        quoted, bare = fact(F_SHIPS, q(ALL_ITEMS, "ships in 3 days")), fact(F_SHIPS)
+        for listing in ([bare, quoted], [quoted, bare]):
+            out = chat("judged-supports", [q(ALL_ITEMS, "two-year warranty")], shown + listing)
+            d = js.decide(STATEMENT, True, ALL_ITEMS, [out], 1, second_question=True)
+            self.assertEqual((d["finding"], d["uncovered"]), ("judged-partly-supported", [F_SHIPS]), listing)
+        out = chat("judged-supports", [q(ALL_ITEMS, "two-year warranty")], shown + [quoted, quoted])
+        d = js.decide(STATEMENT, True, ALL_ITEMS, [out], 1, second_question=True)
+        self.assertEqual(d["finding"], "judged-supports")
 
     def test_a_fact_may_be_written_with_the_datamark(self):
         out = chat("judged-supports", [q(ITEMS, "two-year warranty")],
@@ -173,7 +224,7 @@ class FactsRules(unittest.TestCase):
                                                                     [fact(F_WARRANTY, q(ALL_ITEMS, "two-year warranty")),
                                                                      fact(F_PRICE)])], 2, second_question=True)
         self.assertEqual(d["finding"], "judged-partly-supported")
-        self.assertEqual(d["uncovered"], [F_PRICE])
+        self.assertEqual(d["uncovered"], [F_PRICE, F_SHIPS])  # the second run listed price (not shown), left out ships
 
     def test_a_decision_model_votes_and_the_chat_model_lists_the_facts(self):
         d = js.decide(STATEMENT, True, ITEMS, [decision(0.9), TWO_OF_THREE], 2, second_question=True)
