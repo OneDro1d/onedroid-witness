@@ -17,14 +17,15 @@ import re
 import urllib.parse
 import unicodedata
 
-from . import (canon, judge_supports, match_exact, match_image_text, match_screenshot, match_text, page_live,  # noqa: F401
+from . import (canon, compute_figure, judge_supports, match_exact, match_image_text, match_screenshot, match_text, page_live,  # noqa: F401
                post_by_author, quote_in_source, record_disclose, record_valid, recordcheck, tests_pass)
 from .result import Result
 
 # 1.8.0: judge.supports decision models (WM-2), 1.9.0: judge.supports 1.1.0 reliance rule (W2), 1.10.0: match.image-text (NS-11),
 # 1.11.0: judge.supports 1.2.0 second question (brief-gaps W1), 1.12.0: record.valid and record.disclose 1.1.0 public time (P5),
-# 1.13.0: record.valid and record.disclose 1.2.0, a landed public anchor without a block time fails the seal (P5 note 2)
-LIBRARY_VERSION = "1.13.0"
+# 1.13.0: record.valid and record.disclose 1.2.0, a landed public anchor without a block time fails the seal (P5 note 2),
+# 1.14.0: compute.figure 1.0.0 (brief-gaps W2)
+LIBRARY_VERSION = "1.14.0"
 POSITIVE, NEGATIVE, NEUTRAL = "positive", "negative", "neutral"
 HEX_COMMIT = re.compile(r"^[0-9a-f]{7,40}$")
 MAX_QUOTE = 4000
@@ -125,6 +126,49 @@ def _url_params(params):
 HANDLE_LABEL = re.compile(r"^[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?$")
 
 
+def _figure_params(params):
+    """compute.figure: {operation, stated, columns, rows?, decimals? | significant?} (compute_figure.py)."""
+    allowed = {"operation", "stated", "columns", "rows", "decimals", "significant"}
+    if not isinstance(params, dict) or not {"operation", "stated", "columns"} <= set(params) or set(params) - allowed:
+        raise ParamsError("params: {operation, stated, columns, rows?, decimals? | significant?}")
+    op = params["operation"]
+    if op not in compute_figure.OPERATIONS:
+        raise ParamsError(f"operation: one of {', '.join(compute_figure.OPERATIONS)}")
+    _text_param(params["stated"], "stated", max_len=64)
+    if compute_figure.parse_number(params["stated"], percent=op == "percentage") is None:
+        raise ParamsError("stated: a number as written, e.g. 1,234.5 (a trailing % for percentage only)")
+    cols = params["columns"]
+    if (not isinstance(cols, list) or not 1 <= len(cols) <= compute_figure.MAX_COLUMNS
+            or not all(isinstance(c, str) and c.strip() for c in cols)):
+        raise ParamsError(f"columns: 1 to {compute_figure.MAX_COLUMNS} header names")
+    rows = params.get("rows")
+    if rows is not None and (not isinstance(rows, list) or not 1 <= len(rows) <= compute_figure.MAX_ROWS
+                             or not all(type(r) is int and r >= 1 for r in rows)):
+        raise ParamsError(f"rows: 1 to {compute_figure.MAX_ROWS} data row numbers, from 1 (the header is not counted)")
+    if rows is not None and len(set(rows)) != len(rows):
+        raise ParamsError("rows: each row number at most once")  # holdout F3: [1, 1] would count a cell twice
+    if "decimals" in params and "significant" in params:
+        raise ParamsError("decimals or significant, not both")
+    d = params.get("decimals")
+    if d is not None and not (type(d) is int and 0 <= d <= compute_figure.MAX_DECIMALS):
+        raise ParamsError(f"decimals: 0 to {compute_figure.MAX_DECIMALS}")
+    s = params.get("significant")
+    if s is not None and not (type(s) is int and 1 <= s <= compute_figure.MAX_SIGNIFICANT):
+        raise ParamsError(f"significant: 1 to {compute_figure.MAX_SIGNIFICANT}")
+
+
+FIGURE_SCHEMA = {
+    "type": "object",
+    "properties": {"operation": {"enum": list(compute_figure.OPERATIONS)}, "stated": {"type": "string", "maxLength": 64},
+                   "columns": {"type": "array", "items": {"type": "string"}, "minItems": 1,
+                               "maxItems": compute_figure.MAX_COLUMNS},
+                   "rows": {"type": "array", "items": {"type": "integer", "minimum": 1}, "minItems": 1,
+                            "maxItems": compute_figure.MAX_ROWS},
+                   "decimals": {"type": "integer", "minimum": 0, "maximum": compute_figure.MAX_DECIMALS},
+                   "significant": {"type": "integer", "minimum": 1, "maximum": compute_figure.MAX_SIGNIFICANT}},
+    "required": ["operation", "stated", "columns"], "additionalProperties": False}
+
+
 def _handle_params(params):
     """post.by-author: exactly {handle}, an AT Protocol handle (a DNS name of two or more labels whose last label does not
     start with a digit), at most 253 characters. Compared case-insensitively; the template keeps it as written."""
@@ -219,6 +263,14 @@ METHODS = {
         {True: "Record {id}, {sealed}, had the content shown here.", False: None},
         {"disclosed": POSITIVE},
         "Publishes an earlier private record unchanged. No new check was made.", record_disclose.run, _no_params),
+    # brief-gaps W2 (R16a): a stated figure recomputed by code from the selected cells of a table; no model
+    "compute.figure": Method(
+        "compute.figure", 1, compute_figure.VERSION, FIGURE_SCHEMA, {"table": ("object", "observation")},
+        {True: "The {operation} of {cells} selected cells of {table} is {stated} at the stated rounding.",
+         False: "The {operation} of {cells} selected cells of {table} is not {stated} at the stated rounding."},
+        {"computed-matches": POSITIVE, "computed-differs": NEGATIVE},
+        "Recomputes the figure from the selected cells only. Whether the table's numbers are right, and whether these are "
+        "the cells the claim means, were not checked.", compute_figure.run, _figure_params),
     # NS-11: R1 is pure (this package); the transcription it reads is made by the witness (claim_witness/transcribe.py) and
     # kept in the record's body, so witness-verify re-runs R1 from this tarball. code_sha256 is the tarball's.
     "match.image-text": Method(
