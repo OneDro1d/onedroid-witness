@@ -245,6 +245,40 @@ class Broken(Base, unittest.TestCase):
         self.assertEqual(out["orphans_found"], 30, out)
         self.assertEqual(self.blob.keys(), before)
 
+    def test_b10_a_delete_with_the_store_down_deletes_nothing_and_is_503(self):
+        # trilix holdout finding 1+2 on 74a8125: shares went 1 -> 0 while the answer said "not committed" (500)
+        self.ff.set(U1, page(PRIVATE_HTML))
+        oid = self.observe(visibility="private")["observation_id"]
+        rec = self.check(oid, visibility="private")
+        rid = rec["record_id"]
+        self.keep(rec)
+        code, sh, _ = self.s.call("POST", f"/v1/records/{rid}/shares", {}, key=A)
+        self.assertEqual(code, 200, sh)
+        st = self.s.storage
+        self.assertEqual(len(st.shares_of(rid)), 1)
+        keys = self.keys_of(oid)
+        self.assertTrue(keys)
+        receipts = len(st.action_receipts("record", rid))
+
+        def down(*_a, **_k):
+            raise blobs.BlobError("store down (test)")
+        self.blob.list, self.blob.delete = down, down
+        code, out, _ = self.s.call("DELETE", f"/v1/records/{rid}", key=A)
+        self.assertEqual(code, 503, out)
+        self.assertEqual(out.get("error"), "evidence-store-unavailable", out)
+        self.assertIn("not deleted", json.dumps(out))
+        self.assertEqual(len(st.shares_of(rid)), 1, "a share was deleted by a delete that answered 503")
+        self.assertIsNone(st.get_kept(rid)["deleted_at"])
+        self.assertIsNotNone(st.get_observation(oid))
+        self.assertEqual(self.keys_of(oid), keys)
+        self.assertEqual(len(st.action_receipts("record", rid)), receipts, "a 503 that did nothing leaves no receipt")
+        del self.blob.list, self.blob.delete  # the store is back: the same delete now goes through
+        code, out, _ = self.s.call("DELETE", f"/v1/records/{rid}", key=A)
+        self.assertEqual(code, 200, out)
+        self.assertEqual(st.shares_of(rid), [])
+        self.assertEqual(self.keys_of(oid), [])
+        self.assertIsNone(st.get_observation(oid))
+
 
 class NoBlobStore(Base, unittest.TestCase):
     with_blobs = False
@@ -419,6 +453,24 @@ class AzureClient(unittest.TestCase):
         src = pathlib.Path(blobs.__file__).read_text()
         self.assertNotIn("SharedKey", src)
         self.assertNotIn("AccountKey", src)
+
+
+class BlobUrlScheme(unittest.TestCase):
+    """trilix holdout finding 3 on 74a8125: an http:// WITNESS_BLOB_URL built an AzureBlobStore that sends the Entra
+    bearer token in clear. Only https:// and file:// start; anything else is refused at start naming the variable."""
+    ENV = {"AZURE_TENANT_ID": "t", "AZURE_CLIENT_ID": "c", "AZURE_FEDERATED_TOKEN_FILE": "/nonexistent/token"}
+
+    def test_b11_http_and_other_schemes_are_refused_at_start(self):
+        for url in ("http://acct.blob.core.windows.net/c", "HTTP://acct.blob.core.windows.net/c", "ftp://x/c",
+                    "acct.blob.core.windows.net/c"):
+            with self.assertRaises(SystemExit) as cm:
+                blobs.from_env(dict(self.ENV, WITNESS_BLOB_URL=url))
+            self.assertIn("WITNESS_BLOB_URL", str(cm.exception), url)
+
+    def test_b11_https_and_file_still_start(self):
+        self.assertIsInstance(blobs.from_env(dict(self.ENV, WITNESS_BLOB_URL="https://acct.blob.core.windows.net/c")),
+                              blobs.AzureBlobStore)
+        self.assertIsInstance(blobs.from_env({"WITNESS_BLOB_URL": "file:///tmp/witness-blobs-test"}), blobs.DirBlobStore)
 
 
 if __name__ == "__main__":
