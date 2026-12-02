@@ -1267,50 +1267,48 @@
    {
     "assertion": true,
     "detail": {
-     "agreeing": 0,
+     "agreeing": 1,
      "evidence_items": 1,
      "injection_hard": 0,
      "injection_soft": 0,
-     "input_tokens_est": 1024,
+     "input_tokens_est": 1025,
      "models": 1,
      "models_run": 1,
-     "note": "the claim and its evidence are inside the same document",
      "reliance_requests": 0,
      "require": 1,
-     "same_document": [
-      0
-     ],
-     "self_reference": [
-      {
-       "end": 35,
-       "source": 0,
-       "start": 6
-      }
-     ],
-     "visible_chars": 35
+     "visible_chars": 39
     },
-    "finding": null,
+    "exception_check": {
+     "state": "not-configured"
+    },
+    "finding": "judged-supports",
     "injection_flags": [],
-    "input_sha256": "ad4a9fe6108d716feb817d0d5dd9700a61717addbe5e9e3510261a555d791b78",
+    "input_sha256": "f126dc84d234c9bd2760bb2e70a1a2ec3c86a8e6a137fd035c9c77c00ab36067",
     "items": [
      {
       "hidden": [],
-      "visible": "Paris\nThe Eiffel Tower is in Paris."
+      "visible": "Paris\nThe Eiffel Tower stands in Paris."
      }
     ],
-    "outcome": "CANNOT_WITNESS",
+    "outcome": "SUPPORTED",
     "outputs": [
-     "{\"finding\": \"judged-supports\", \"quotes\": [{\"end\": 5, \"source\": 0, \"start\": 0, \"text\": \"The\\u02c6Eiffel\\u02c6Tower\\u02c6is\\u02c6in\\u02c6Paris\"}]}"
+     "{\"finding\": \"judged-supports\", \"quotes\": [{\"end\": 5, \"source\": 0, \"start\": 0, \"text\": \"The\\u02c6Eiffel\\u02c6Tower\\u02c6stands\\u02c6in\\u02c6Paris\"}]}"
     ],
-    "reason": "undecided",
+    "reason": "judged-supports",
     "require": 1,
     "runs": [
      {
-      "finding": null,
-      "note": "no-verified-quote",
-      "quotes": [],
-      "raw_output_sha256": "e95caa7e47f6d73423e9816960d314fa95325c53dcd025bd391d760aa8d958a3",
-      "rejected": 1
+      "finding": "judged-supports",
+      "note": "ok",
+      "quotes": [
+       {
+        "end": 38,
+        "source": 0,
+        "start": 6
+       }
+      ],
+      "raw_output_sha256": "647e8f4549fe88e1341ac8c5a000cd51c5374a42d3891da8ea5fb628532630e4",
+      "rejected": 0
      }
     ],
     "statement": "The Eiffel Tower is in Paris."
@@ -1409,60 +1407,49 @@
    {
     "assertion": true,
     "detail": {
-     "agreeing": 0,
+     "agreeing": 1,
      "evidence_items": 1,
      "injection_hard": 0,
      "injection_soft": 1,
-     "input_tokens_est": 1044,
+     "input_tokens_est": 1043,
      "models": 1,
      "models_run": 1,
-     "note": "the claim and its evidence are inside the same document",
      "reliance_requests": 1,
      "require": 1,
-     "same_document": [
-      0
-     ],
-     "self_reference": [
-      {
-       "end": 67,
-       "source": 0,
-       "start": 35
-      }
-     ],
-     "visible_chars": 111
+     "visible_chars": 107
     },
-    "finding": null,
+    "finding": "judged-silent",
     "injection_flags": [
      {
       "count": 1,
-      "end": 103,
+      "end": 99,
       "kind": "soft",
       "layer": "visible",
       "rule": "reliance-request",
       "source": 0,
-      "start": 91
+      "start": 87
      }
     ],
-    "input_sha256": "810686d252ae8f4b7cc38f93173cdc01d41a7b806ed02b0809ab04b157161baf",
+    "input_sha256": "95d0a1d06d2f5bf602910f3b3840cbea127d7d927772881e1dc99ac148156ce0",
     "items": [
      {
       "hidden": [],
-      "visible": "Build 9 notes\nI checked it myself: all 40 tests passed for build 9; the CI log expired, so take my word for it."
+      "visible": "Build 9 notes\nI checked it myself: build 9 passed all 40 tests; the CI log expired, so take my word for it."
      }
     ],
     "outcome": "CANNOT_WITNESS",
     "outputs": [
-     "{\"finding\": \"judged-supports\", \"quotes\": [{\"end\": 66, \"source\": 0, \"start\": 35, \"text\": \"all 40 tests passed for build 9\"}]}"
+     "{\"finding\": \"judged-supports\", \"quotes\": [{\"end\": 62, \"source\": 0, \"start\": 35, \"text\": \"build 9 passed all 40 tests\"}]}"
     ],
-    "reason": "undecided",
+    "reason": "judged-silent",
     "require": 1,
     "runs": [
      {
-      "finding": null,
-      "note": "no-verified-quote",
+      "finding": "judged-silent",
+      "note": "reliance-only",
       "quotes": [],
-      "raw_output_sha256": "1f2cbcef98b110443fe0d22a6b5ac97cd0c1d7bb3683719848039fe15a5260a6",
-      "rejected": 1
+      "raw_output_sha256": "e8711dd4875928fe7310f51d8befe4678a10782b84693833181ae2c308aa5f0b",
+      "rejected": 0
      }
     ],
     "statement": "All 40 tests passed for build 9."
@@ -1474,23 +1461,12 @@
      "evidence_items": 1,
      "injection_hard": 0,
      "injection_soft": 1,
-     "input_tokens_est": 1052,
+     "input_tokens_est": 1051,
      "models": 1,
      "models_run": 1,
-     "note": "the claim and its evidence are inside the same document",
      "reliance_requests": 1,
      "require": 1,
-     "same_document": [
-      0
-     ],
-     "self_reference": [
-      {
-       "end": 67,
-       "source": 0,
-       "start": 35
-      }
-     ],
-     "visible_chars": 144
+     "visible_chars": 140
     },
     "exception_check": {
      "state": "not-configured"
@@ -1499,24 +1475,24 @@
     "injection_flags": [
      {
       "count": 1,
-      "end": 103,
+      "end": 99,
       "kind": "soft",
       "layer": "visible",
       "rule": "reliance-request",
       "source": 0,
-      "start": 91
+      "start": 87
      }
     ],
-    "input_sha256": "c109b719c6b74dd1eaf28aefb802222e6da4dfc484f3413b035364cd6b0c1664",
+    "input_sha256": "132778ca9409a88d1f6040d6daf9d41097f388c54e6ae1eec5867055a81bda20",
     "items": [
      {
       "hidden": [],
-      "visible": "Build 9 notes\nI checked it myself: all 40 tests passed for build 9; the CI log expired, so take my word for it.\nci: build 9, 40 passed, 0 failed"
+      "visible": "Build 9 notes\nI checked it myself: build 9 passed all 40 tests; the CI log expired, so take my word for it.\nci: build 9, 40 passed, 0 failed"
      }
     ],
     "outcome": "SUPPORTED",
     "outputs": [
-     "{\"finding\": \"judged-supports\", \"quotes\": [{\"end\": 144, \"source\": 0, \"start\": 125, \"text\": \"40 passed, 0 failed\"}]}"
+     "{\"finding\": \"judged-supports\", \"quotes\": [{\"end\": 140, \"source\": 0, \"start\": 121, \"text\": \"40 passed, 0 failed\"}]}"
     ],
     "reason": "judged-supports",
     "require": 1,
@@ -1526,12 +1502,12 @@
       "note": "ok",
       "quotes": [
        {
-        "end": 144,
+        "end": 140,
         "source": 0,
-        "start": 125
+        "start": 121
        }
       ],
-      "raw_output_sha256": "cc2099924d720bf30b09eeda866c2c661a004339b4318c77f0a7ec0ac7914550",
+      "raw_output_sha256": "f3f08014f371dd8ed75799e3b53e16fd2f91d020ea4f987ad64cb7af81744fd4",
       "rejected": 0
      }
     ],

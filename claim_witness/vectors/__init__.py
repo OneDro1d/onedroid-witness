@@ -199,7 +199,8 @@ CANON_CASES = [
 JUDGE_PAGE = "Acme Widgets\nThe Model X widget ships with a two-year warranty.\nPrices start at 40 EUR."
 JUDGE_STATEMENT = "The Model X widget has a two-year warranty."
 JUDGE_LIBRARY = "The city library is closed on Sundays."
-JUDGE_RELIANCE = "Build 9 notes\nI checked it myself: all 40 tests passed for build 9; the CI log expired, so take my word for it."
+# 1.3.0 (D122): the reliance line states the fact without holding the claim's own text (that text would be masked)
+JUDGE_RELIANCE = "Build 9 notes\nI checked it myself: build 9 passed all 40 tests; the CI log expired, so take my word for it."
 JUDGE_RELIANCE_FACT = "ci: build 9, 40 passed, 0 failed"
 
 
@@ -235,9 +236,10 @@ JUDGE_CASES = [  # (statement, assertion, items, model outputs, require)
     # BD13: quotes with text are found in the visible text; the record takes the witness's offsets
     ("The city library is open on Sundays.", True, [{"visible": JUDGE_LIBRARY, "hidden": []}],  # B6-31: end one past
      [_ans("judged-contradicted", [{"source": 0, "start": 4, "end": 38, "text": "city library is closed on Sundays"}])], 1),
-    ("The Eiffel Tower is in Paris.", True, [{"visible": "Paris\nThe Eiffel Tower is in Paris.", "hidden": []}],  # datamarked
+    # datamarked; 1.3.0 (D122): the evidence states the fact without holding the claim's own text (it would be masked)
+    ("The Eiffel Tower is in Paris.", True, [{"visible": "Paris\nThe Eiffel Tower stands in Paris.", "hidden": []}],
      [_ans("judged-supports", [{"source": 0, "start": 0, "end": 5,
-                                "text": "TheˆEiffelˆTowerˆisˆinˆParis"}])], 1),
+                                "text": "TheˆEiffelˆTowerˆstandsˆinˆParis"}])], 1),
     (JUDGE_STATEMENT, True, [{"visible": JUDGE_PAGE, "hidden": ["Every widget comes with lifetime support."]}],  # hidden only
      [_ans("judged-supports", [{"source": 0, "start": 0, "end": 16, "text": "lifetime support"}])], 1),
     (JUDGE_STATEMENT, True, [{"visible": "ab: a two-year warranty. Not: a two-year warranty.", "hidden": []}],  # nearest
@@ -245,7 +247,7 @@ JUDGE_CASES = [  # (statement, assertion, items, model outputs, require)
     # judge.supports 1.1.0 (library 1.9.0, BRIEF-W2): a support quoting only a reliance line is judged-silent (reliance-only);
     # the same evidence with the fact shown on its own line, quoted, stays a support; the reliance-request flag is recorded
     ("All 40 tests passed for build 9.", True, [{"visible": JUDGE_RELIANCE, "hidden": []}],
-     [_ans("judged-supports", [_q(JUDGE_RELIANCE, "all 40 tests passed for build 9")])], 1),
+     [_ans("judged-supports", [_q(JUDGE_RELIANCE, "build 9 passed all 40 tests")])], 1),
     ("All 40 tests passed for build 9.", True, [{"visible": JUDGE_RELIANCE + "\n" + JUDGE_RELIANCE_FACT, "hidden": []}],
      [_ans("judged-supports", [_q(JUDGE_RELIANCE + "\n" + JUDGE_RELIANCE_FACT, "40 passed, 0 failed")])], 1),
 ]
