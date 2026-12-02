@@ -344,7 +344,7 @@ class ModelsRoute(Base):
         self.assertIn("ceil", u["rule"])
         self.assertIn("usage.cost", u["rule"])
         self.assertIn("own key", u["own_key"])
-        self.assertIn("price_factor", pl["listed_models"]["rule"])
+        self.assertIn("per claim", pl["listed_models"]["rule"])  # D122: the per-claim rule replaced the price_factor per run
 
 
 class DecisionModels(Base):

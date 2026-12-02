@@ -385,25 +385,28 @@ def public_models(models, pl):
     return out
 
 
-LISTED_RULE = ("A run of a listed model (GET /v1/models) costs twice what the call cost us, with OpenRouter's 5.5% fee, and at "
-               "least its minimum: max(credits_per_run, ceil(usage.cost x 1.055 x 2 / US$0.001)) credits, where "
-               "credits_per_run = model_run x price_factor, rounded up (10 for price_factor 1) and usage.cost is the US$ "
-               "OpenRouter reports for that call. A run that timed out or failed, or whose answer carries no usage.cost, was "
-               "still made and costs credits_per_run. Examples: a run that cost US$0.00005 costs 10 credits (0.1055 is under "
-               "the minimum 10); a run that cost US$0.006 costs ceil(12.66) = 13 credits.")
-LISTED_PRICING = ("max(credits_per_run, ceil(usage.cost x 1.055 x 2 / US$0.001)): credits_per_run is the minimum per run; "
-                  "a run costs 2 x usage.cost incl. OpenRouter's 5.5% fee when that is more")
-UNLISTED_RULE = ("Any other plain OpenRouter model id may be named in options.models.ids. Its run costs the same as a listed "
-                 "run with minimum model_run (10), max(10, ceil(usage.cost x 1.055 x 2 / US$0.001)), plus the run fee 2 "
-                 "(usage.cost: the US$ OpenRouter reports for that call; 1.055: OpenRouter's 5.5% fee), so at least 12 "
-                 "credits, and never more than options.models.max_credits_per_run (default 50, 12 to 1000). Example: an "
-                 "unlisted run that cost US$0.001 costs 10 + 2 = 12 credits. Before any model is called the witness estimates "
-                 "the most a run can cost (prompt tokens + max_tokens at the model's OpenRouter prices, cached 1 h, with the "
-                 "same 1.055 x 2, the minimum 10 and the run fee); a model whose estimate is above the cap is refused (422 "
-                 "model-over-cap, no charge). An answer without usage.cost costs that estimate, never more than the cap. A "
-                 "model OpenRouter does not list is 422 unknown-model. A run that failed costs the run fee only.")
-OWN_KEY_RULE = ("With your own key (billing own-key) every model call goes on your OpenRouter key: listed runs cost 0 credits "
-                "and an unlisted run costs the run fee only (2 credits).")
+LISTED_RULE = ("A check that calls a model is priced per claim (D122): twice what its model calls cost us, with OpenRouter's 5.5% "
+               "fee, at least 10 credits, plus the run fee 2: max(10, ceil(sum of usage.cost x 1.055 x 2 / US$0.001)) + 2 "
+               "credits. The sum covers every model call made for the claim (each run of options.models and the exception "
+               "check) and usage.cost is the US$ OpenRouter reports for that call; a call that timed out or failed, or whose "
+               "answer carries no usage.cost, adds nothing above the minimum 10. A claim that stopped before any model was "
+               "called costs the run fee only (2). Examples: one call that cost US$0.00005 costs 10 + 2 = 12 credits (0.1055 "
+               "is under the minimum 10); one call at US$0.006 costs ceil(12.66) = 13, so 13 + 2 = 15 credits; two calls at "
+               "US$0.001 and US$0.006 (US$0.007) cost ceil(14.77) = 15, so 15 + 2 = 17 credits.")
+LISTED_PRICING = ("per claim: max(10, ceil(sum of the claim's usage.cost x 1.055 x 2 / US$0.001)) + the run fee 2; "
+                  "credits_per_run on GET /v1/models is kept for older callers and is not charged per run")
+UNLISTED_RULE = ("Any other plain OpenRouter model id may be named in options.models.ids. Its calls count in the claim's price "
+                 "like a listed model's, max(10, ceil(sum of usage.cost x 1.055 x 2 / US$0.001)) + the run fee 2 (usage.cost: "
+                 "the US$ OpenRouter reports for that call; 1.055: OpenRouter's 5.5% fee), with one limit: an unlisted run's "
+                 "share of that sum is never more than options.models.max_credits_per_run (default 50, 12 to 1000). Example: "
+                 "a claim whose one unlisted call cost US$0.001 costs 10 + 2 = 12 credits. Before any model is called the "
+                 "witness estimates the most a run can cost (prompt tokens + max_tokens at the model's OpenRouter prices, "
+                 "cached 1 h, with the same 1.055 x 2, the minimum 10 and the run fee); a model whose estimate is above the cap "
+                 "is refused (422 model-over-cap, no charge). An unlisted answer without usage.cost adds that estimate less the "
+                 "run fee, never more than the cap. A model OpenRouter does not list is 422 unknown-model. A failed unlisted "
+                 "run adds nothing; a claim whose only calls were failed unlisted runs costs the run fee only.")
+OWN_KEY_RULE = ("With your own key (billing own-key) every model call goes on your OpenRouter key: the judgment costs 0 credits "
+                "and the claim pays the run fee (2 credits), listed models or not.")
 SEAL_RULE = ("Sealing costs 0 credits while records are anchored on Base Sepolia (a test network). On Base mainnet a seal will "
              "cost 3x the anchor's exact gas fee, shared over the batch's records, at least 1 credit.")
 
@@ -906,6 +909,13 @@ def check_model_from_env(env):
     except ValueError as e:
         raise SystemExit(f"WITNESS_JUDGE_CHECK_MODEL: {e}") from None
     return ModelSpec(mid, mid.split("/", 1)[0], None, UNLISTED_TIMEOUT, kind="chat", listed=False)
+
+
+def check_model_line(spec):
+    """The start-up line naming the exception check's model (trilix e13bc97e): unset says so plainly."""
+    if spec is None:
+        return "claim-witness: judge.supports: no exception check configured"
+    return "claim-witness: judge.supports: exception check " + spec.id
 
 
 def price_from_env(env):

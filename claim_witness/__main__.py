@@ -101,6 +101,8 @@ def run_api(env, signer_client, storage, attempt_key, master_key):
               flush=True)
     except Exception as e:
         print(f"claim-witness: browse backfill failed ({type(e).__name__}); the API still starts", flush=True)
+    if cfg.judge is not None:  # D122 (trilix e13bc97e): say whether judge.supports runs its exception check
+        print(judge.check_model_line(cfg.judge.check_model), flush=True)
     blobs.require_store(storage, cfg.blobs)  # trilix's change A: files already moved and no store = refuse to start
     if cfg.blobs is None:
         print("claim-witness: blob store not configured (kept observation files stay in the database)", flush=True)
