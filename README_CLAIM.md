@@ -2280,3 +2280,20 @@ Pin spec D107 P5 and test T5 (trilix `ideas/d107-pin-spec-2026-12-02/SPEC.md`); 
      regenerated (`python -m claim_witness.vectors --write`: new code_sha256, record ids and method versions; every vector
      reproduces). Not in this step: the count of records sealed in private about a publisher (Michal's privacy decision).
      Tests: `tests_claim/test_public_time.py` (RED first on 44eaac8), `test_record_methods.py` (versions and template).
+
+### Builder decision, a landed public anchor without a time (234; branch fix/public-anchor-block-time, on main 5b575e2)
+
+trilix's note 2 on PR #8: notary.py stores `block_time` None when it cannot read the block's time.
+
+234. **A landed anchor on a public chain without a readable block time fails the seal ("block-time"); our own chain's time
+     never stands in for it.** Before this, a seal with a landed Base Sepolia anchor without a time and a lab-qbft anchor
+     with one passed: `_seal_errors` failed block-time only when NO landed anchor had a time, so record.valid said
+     record-valid with key validity judged at our chain's time, witness-verify printed PASS seal "(OneDroid's own chain
+     time)", and the view and record.disclose called the record own-chain-only. (1) `recordcheck._seal_errors`: block-time
+     also when any landed anchor on a `PUBLIC_CHAINS` chain has no readable block time, so record.valid 1.2.0 gives
+     record-invalid with `failed: seal`. (2) witness-verify: FAIL seal "a landed base-sepolia anchor carries no block_time".
+     (3) `recordcheck.own_only(seal)`: an own-chain time and no landed public anchor at all; the view's `no_public_time` and
+     record.disclose use it, so such a seal shows `sealed: null` without `no_public_time`, and record.disclose 1.2.0 refuses
+     its original with 422 `record-not-anchored` (nothing is signed or published). Methods library 1.13.0; records signed
+     under 1.1.0 re-run from the 1.12.0 tarball their `code_sha256` names. Vectors regenerated. Tests:
+     `tests_claim/test_public_anchor_block_time.py` (RED first on 5b575e2; `FakeNotary.no_time`).

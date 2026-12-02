@@ -22,8 +22,9 @@ from . import (canon, judge_supports, match_exact, match_image_text, match_scree
 from .result import Result
 
 # 1.8.0: judge.supports decision models (WM-2), 1.9.0: judge.supports 1.1.0 reliance rule (W2), 1.10.0: match.image-text (NS-11),
-# 1.11.0: judge.supports 1.2.0 second question (brief-gaps W1), 1.12.0: record.valid and record.disclose 1.1.0 public time (P5)
-LIBRARY_VERSION = "1.12.0"
+# 1.11.0: judge.supports 1.2.0 second question (brief-gaps W1), 1.12.0: record.valid and record.disclose 1.1.0 public time (P5),
+# 1.13.0: record.valid and record.disclose 1.2.0, a landed public anchor without a block time fails the seal (P5 note 2)
+LIBRARY_VERSION = "1.13.0"
 POSITIVE, NEGATIVE, NEUTRAL = "positive", "negative", "neutral"
 HEX_COMMIT = re.compile(r"^[0-9a-f]{7,40}$")
 MAX_QUOTE = 4000
@@ -207,14 +208,14 @@ METHODS = {
         "Proves which account key or platform account published the post, not who controls the account. The post time is the "
         "author's own claim.", post_by_author.run, _handle_params, determinism="observed"),
     "record.valid": Method(
-        "record.valid", 1, "1.1.0", NO_PARAMS, {"record": ("record",), "key_list": ("object",)},
+        "record.valid", 1, "1.2.0", NO_PARAMS, {"record": ("record",), "key_list": ("object",)},
         {True: "Record {id} is validly signed under key list {key_list_sha} and sealed.",
          False: "Record {id} is not validly signed under key list {key_list_sha} and sealed."},
         {"record-valid": POSITIVE, "record-invalid": NEGATIVE},
         "Checks signature, key validity and seal under the given key list only, not the record's content.",
         record_valid.run, _no_params),
     "record.disclose": Method(
-        "record.disclose", 1, "1.1.0", NO_PARAMS, {"record": ("record",), "disclosure": ("object",)},
+        "record.disclose", 1, "1.2.0", NO_PARAMS, {"record": ("record",), "disclosure": ("object",)},
         {True: "Record {id}, {sealed}, had the content shown here.", False: None},
         {"disclosed": POSITIVE},
         "Publishes an earlier private record unchanged. No new check was made.", record_disclose.run, _no_params),

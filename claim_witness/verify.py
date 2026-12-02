@@ -544,6 +544,9 @@ def check_seal(r, seal, raw, keys, kl, skip_text):
             times = sorted(t for t in (_utc(a.get("block_time")) for a in landed) if t)
             if landed and not times:
                 errs.append("no landed anchor carries a block_time")
+            elif any(a.get("chain") == CHAIN and not _utc(a.get("block_time")) for a in landed):
+                # P5: the time comes from the public chain only, never OneDroid's own chain's in its place
+                errs.append(f"a landed {CHAIN} anchor carries no block_time")
             public = sorted(t for t in (_utc(a.get("block_time")) for a in landed if a.get("chain") == CHAIN) if t)
             anchor = public[0] if public else (times[0] if times else None)  # P5: the public time when there is one
             r.own_time = bool(anchor) and not public

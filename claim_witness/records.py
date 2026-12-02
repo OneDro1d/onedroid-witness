@@ -377,7 +377,7 @@ class Records:
         `first_published_by`; a record.valid naming it publishes no content and does not count."""
         sealed = recordcheck.anchor_time(seal)
         out = {"sealed": sealed}
-        if sealed is None and recordcheck.own_chain_time(seal) is not None:
+        if sealed is None and recordcheck.own_only(seal):
             out["no_public_time"] = True
 
         def when(r, r_seal):
