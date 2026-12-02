@@ -25,9 +25,9 @@
            P3: WITNESS_BLOB_URL (unset: kept files stay in the database; https://<account>.blob.core.windows.net/<container>
            with the workload identity; s3+https://host:port/bucket with WITNESS_BLOB_S3_ACCESS_KEY_ID_FILE,
            WITNESS_BLOB_S3_SECRET_ACCESS_KEY_FILE, WITNESS_BLOB_S3_CA_FILE, WITNESS_BLOB_S3_REGION (us-east-1); file:///path),
-           WITNESS_BLOB_RECOVERY_DAYS (7). README_CLAIM decisions 232 and 242.
+           WITNESS_BLOB_RECOVERY_DAYS (7). README_CLAIM decisions 232 and 245.
   blobs    `blobs move --to URL [--prefix P]`: copy the WITNESS_BLOB_URL store into another (every blob the target lacks),
-           verify count and sha256 of every blob on both sides, print counts only; safe to re-run (decision 242).
+           verify count and sha256 of every blob on both sides, print counts only; safe to re-run (decision 245).
   signer  the signer sidecar (`signer serve`) and the operator key-list commands (`signer keylist init|rotate|show`); see
            claim_witness/signer.py. WITNESS_SIGNER_WRAP_KEY_FILE (optional): the wrap key that lets the admin route rotate
            the witness key inside the signer (M-20261128-SIGNER-KEYS C2); unset or absent, rotation answers 503.

@@ -331,6 +331,52 @@ JUDGE_A_CASES = [
 ]
 
 
+def _dec(choice, conf=0.9):
+    """A Decisions API `answers` object choosing `choice` (supports | contradicts | silent)."""
+    probs = {k: (0.9 if k == choice else 0.05) for k in ("supports", "contradicts", "silent")}
+    return {"verdict": {"type": "choice", "choice": choice, "probabilities": probs, "confidence": conf}}
+
+
+def _stage_ans(verdict, quotes=(), exceptions=()):
+    return json.dumps({"verdict": verdict, "holds_for": "scope", "quotes": [{"source": 0, "text": t} for t in quotes],
+                       "exceptions": [{"source": 0, "text": t, "what_it_limits": "scope"} for t in exceptions],
+                       "missing": [], "note": "one sentence"}, sort_keys=True)
+
+
+_EXC_PASSAGE = "The warranty covers parts only, not labour."
+# judge.supports 1.4.0 (library 1.17.0, D122 PR 2): the cascade, replayed. (statement, items, cascade_outputs)
+JUDGE_CASCADE_CASES = [
+    # Stage 1: unanimous supports, the exception check finds nothing -> judged-supports at stage1
+    (JUDGE_STATEMENT, [{"visible": JUDGE_PAGE, "hidden": []}],
+     {"stage1": [_dec("supports")] * 3, "check": json.dumps({"exceptions": []})}),
+    # Stage 1: unanimous contradicts, the SHOWS check finds nothing -> judged-contradicted at stage1
+    ("Prices start at 10 EUR.", [{"visible": JUDGE_PAGE, "hidden": []}],
+     {"stage1": [_dec("contradicts")] * 3, "check": json.dumps({"shows": []})}),
+    # Stage 1 disagrees; Stage 2 agrees with the supported majority with a verified quote -> judged-supports at stage2
+    (JUDGE_STATEMENT, [{"visible": JUDGE_PAGE, "hidden": []}],
+     {"stage1": [_dec("supports"), _dec("supports"), _dec("silent")], "check": json.dumps({"exceptions": []}),
+      "stage2": _stage_ans("supports", ["two-year warranty"])}),
+    # a broken check never lets Stage 1 close: Stage 2 decides -> judged-supports at stage2
+    (JUDGE_STATEMENT, [{"visible": JUDGE_PAGE, "hidden": []}],
+     {"stage1": [_dec("supports")] * 3, "check": "no json here", "stage2": _stage_ans("supports", ["two-year warranty"])}),
+    # a verified exception sends unanimous supports up; Stage 2 partly disagrees with the supported majority; Stage 3 partly
+    # with verified quotes -> judged-partly-supported at stage3
+    (JUDGE_STATEMENT, [{"visible": JUDGE_EXC_PAGE, "hidden": []}],
+     {"stage1": [_dec("supports")] * 3, "check": _exc_ans((0, _EXC_PASSAGE)),
+      "stage2": _stage_ans("partly", ["two-year warranty"], [_EXC_PASSAGE]),
+      "stage3": _stage_ans("partly", ["two-year warranty"], [_EXC_PASSAGE])}),
+    # Stage 3 quotes a sentence the page does not have -> no finding, judges-disagree
+    (JUDGE_STATEMENT, [{"visible": JUDGE_PAGE, "hidden": []}],
+     {"stage1": [_dec("supports"), None, _dec("supports")], "check": json.dumps({"exceptions": []}),
+      "stage2": _stage_ans("contradicts", ["Prices start at 40 EUR."]),
+      "stage3": _stage_ans("supports", ["a five-year warranty applies"])}),
+    # Stage 3 gave no answer -> no finding, cascade-failed
+    (JUDGE_STATEMENT, [{"visible": JUDGE_PAGE, "hidden": []}],
+     {"stage1": [_dec("supports"), _dec("contradicts"), _dec("silent")], "check": json.dumps({"exceptions": []}),
+      "stage2": "no json here", "stage3": None}),
+]
+
+
 def _judge_vectors():
     from .. import methods, record
     from ..methods import judge_supports as js
@@ -355,8 +401,16 @@ def _judge_vectors():
         if "exception_check" in d:  # 1.3.0: only when the check applies (a supports on an assertion-true claim)
             c["exception_check"] = d["exception_check"]
         cases.append(c)
+    for st, items, co in JUDGE_CASCADE_CASES:  # 1.4.0: the cascade, replayed from fixed outputs
+        d = js.decide(st, True, items, [], 1, cascade_outputs=co)
+        cases.append({"statement": st, "assertion": True, "items": items, "outputs": [], "require": 1, "cascade_outputs": co,
+                      "finding": d["finding"], "reason": d["reason"], "detail": d["detail"], "runs": d["runs"],
+                      "injection_flags": d["injection_flags"], "input_sha256": d["input_sha256"], "cascade": d["cascade"],
+                      "outcome": record.outcome_for(methods.finding_class("judge.supports", d["finding"]), True)})
     return {"prompt_sha256": js.prompt_sha256(), "second_question_prompt_sha256": js.prompt_sha256(second_question=True),
-            "exception_prompt_sha256": js.exception_prompt_sha256(), "templates": temps, "decide": cases}
+            "exception_prompt_sha256": js.exception_prompt_sha256(), "stage_prompt_sha256": js.stage_prompt_sha256(),
+            "others_prompt_sha256": js.others_prompt_sha256(), "shows_prompt_sha256": js.shows_prompt_sha256(),
+            "templates": temps, "decide": cases}
 
 
 def _check_judge(doc, lib, expect, outcome_for_verify):
@@ -375,6 +429,10 @@ def _check_judge(doc, lib, expect, outcome_for_verify):
     if "exception_prompt_sha256" in j:  # library 1.16.0
         for side, mod in (("witness", js), ("tarball", lib.judge_supports)):
             expect(f"judge exception_prompt_sha256 {side}", mod.exception_prompt_sha256(), j["exception_prompt_sha256"])
+    if "stage_prompt_sha256" in j:  # library 1.17.0: the cascade's prompts
+        for side, mod in (("witness", js), ("tarball", lib.judge_supports)):
+            for name in ("stage", "others", "shows"):
+                expect(f"judge {name}_prompt_sha256 {side}", getattr(mod, f"{name}_prompt_sha256")(), j[f"{name}_prompt_sha256"])
     for i, t in enumerate(j["templates"]):
         for side, mod in (("witness", methods), ("tarball", lib)):
             expect(f"judge templates[{i}] {side}", mod.render_statement("judge.supports", t["assertion"],
@@ -384,6 +442,8 @@ def _check_judge(doc, lib, expect, outcome_for_verify):
             sq = {"second_question": True} if c.get("second_question") else {}
             if "check_output" in c:  # 1.3.0: the exception check's raw answer
                 sq["check_output"] = c["check_output"]
+            if "cascade_outputs" in c:  # 1.4.0: the cascade's fixed outputs
+                sq["cascade_outputs"] = c["cascade_outputs"]
             d = mod.decide(c["statement"], c["assertion"], c["items"], c["outputs"], c["require"], **sq)
             fclass = (methods if side == "witness" else lib).finding_class("judge.supports", d["finding"])
             got = {"finding": d["finding"], "reason": d["reason"], "detail": d["detail"], "runs": d["runs"],
@@ -393,6 +453,8 @@ def _check_judge(doc, lib, expect, outcome_for_verify):
                 got["uncovered"] = d["uncovered"]
             if "exception_check" in c or "exception_check" in d:
                 got["exception_check"] = d.get("exception_check")
+            if "cascade" in c or "cascade" in d:  # 1.4.0
+                got["cascade"] = d.get("cascade")
             for k in got:
                 expect(f"judge decide[{i}] {side} {k}", got[k], c.get(k))
             # 1.3.0: the input is built from the masked items (self-reference), as every model sees it

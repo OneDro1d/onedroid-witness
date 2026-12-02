@@ -594,7 +594,7 @@ class Wiring(unittest.TestCase):
         text = (h.ROOT / "README_CLAIM.md").read_text()
         m = self.re.search(r"(?m)^(\d+)\. \*\*.*S3 blob store", text)
         self.assertIsNotNone(m, "no numbered decision about the S3 blob store")
-        self.assertGreaterEqual(int(m.group(1)), 242)  # the next free number on main a4d0196
+        self.assertGreaterEqual(int(m.group(1)), 245)  # 242/243 are main's (D122), 244 the plain check skip's
         for word in ("s3+https://", "S3BlobStore", "WITNESS_BLOB_S3_ACCESS_KEY_ID_FILE", "blobs move --to"):
             self.assertIn(word, text)
 

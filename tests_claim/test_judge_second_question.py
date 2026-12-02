@@ -275,12 +275,12 @@ class PromptAndVocabulary(unittest.TestCase):
 
     def test_versions(self):
         from claim_witness import methods, tarball
-        self.assertEqual(js.VERSION, "1.3.0")
-        self.assertEqual(methods.LIBRARY_VERSION, "1.16.0")
-        self.assertEqual(tarball.tarball_name(), "witness-methods-1.16.0.tar.gz")
+        self.assertEqual(js.VERSION, "1.4.0")
+        self.assertEqual(methods.LIBRARY_VERSION, "1.17.0")
+        self.assertEqual(tarball.tarball_name(), "witness-methods-1.17.0.tar.gz")
         d = h.ROOT / "claim_witness" / "methods" / "prompts"
         self.assertEqual(sorted(p.name for p in d.iterdir()),
-                         ["judge.supports-1.3.0-exceptions.txt", "judge.supports-1.3.0-second-question.txt", "judge.supports-1.3.0.txt"])
+                         ["judge.supports-1.4.0-exceptions.txt", "judge.supports-1.4.0-others.txt", "judge.supports-1.4.0-second-question.txt", "judge.supports-1.4.0-shows.txt", "judge.supports-1.4.0-stage.txt", "judge.supports-1.4.0.txt"])
 
     def test_partly_supported_is_a_negative_finding(self):
         from claim_witness import methods
@@ -334,8 +334,8 @@ class ThroughTheApi(unittest.TestCase):
         j = p["judgment"]
         self.assertEqual(j["uncovered"], [F_SHIPS])
         self.assertEqual(j["prompt_sha256"], js.prompt_sha256(second_question=True))
-        self.assertEqual(j["rubric_version"], "1.3.0")
-        self.assertEqual(p["method"]["version"], "1.3.0")
+        self.assertEqual(j["rubric_version"], "1.4.0")
+        self.assertEqual(p["method"]["version"], "1.4.0")
         self.assertIs(p["options_used"]["second_question"], True)
         self.assertEqual(len(j["runs"][0]["facts"]), 3)
         req = self.fake.chat_requests()
@@ -402,7 +402,7 @@ class ThroughTheApi(unittest.TestCase):
         m = next(x for x in out["methods"] if x["id"] == "judge.supports")
         self.assertEqual(m["findings"]["judged-partly-supported"], "negative")
         self.assertEqual(m["second_question_prompt_sha256"], js.prompt_sha256(second_question=True))
-        self.assertEqual(m["version"], "1.3.0")
+        self.assertEqual(m["version"], "1.4.0")
 
 
 if __name__ == "__main__":

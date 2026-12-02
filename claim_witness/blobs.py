@@ -7,7 +7,7 @@ a public one, so custody (BD1) does not change. Key: obs/<observation id>/<file 
 Four implementations of one contract: MemoryBlobStore (tests), DirBlobStore (a laptop), AzureBlobStore (deployed: the Blob
 REST API over urllib with an Entra ID bearer token from the pod's workload identity; no SDK, no account key), S3BlobStore
 (an S3-compatible store, path-style, AWS SigV4 over urllib, no SDK; the homelab store until Azure roles exist, README_CLAIM
-decision 242). move() copies one store into another (`python -m claim_witness blobs move --to URL`)."""
+decision 245). move() copies one store into another (`python -m claim_witness blobs move --to URL`)."""
 import datetime
 import email.utils
 import hashlib
