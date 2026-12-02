@@ -26,7 +26,7 @@ VERSION = "1.0.0"
 OPERATIONS = ("sum", "difference", "ratio", "percentage", "average", "count")
 TWO_CELL = ("difference", "ratio", "percentage")
 MAX_COLUMNS, MAX_ROWS, MAX_DECIMALS, MAX_SIGNIFICANT = 20, 1000, 10, 15
-NUMBER = re.compile(r"^[+-]?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.(\d+))?$")
+NUMBER = re.compile(r"^[+-]?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.(\d+))?$", re.ASCII)  # ASCII digits only (holdout F5)
 
 
 def parse_number(text, percent=False):
@@ -66,10 +66,10 @@ def _select(data, params):
     if not rows:
         return None, {"table": "empty"}
     header = [c.strip() for c in rows[0]]
-    body = rows[1:]
+    body = [r for r in rows[1:] if any(c.strip() for c in r)]  # a fully blank line is not a data row (holdout F1)
     idx = []
     for name in params["columns"]:
-        if name not in header:
+        if header.count(name) != 1:  # absent, or named twice: which column the claim means is not known (holdout F2)
             return None, {"column": name}
         idx.append(header.index(name))
     wanted = params.get("rows") or list(range(1, len(body) + 1))
@@ -116,6 +116,11 @@ def run(params, evidence):
     if why is not None:
         return Result(None, why, _vars(params, table, 0), reason="unreadable")
     vars_ = _vars(params, table, len(cells))
+    for r, name, text in cells:  # an empty or missing cell is unreadable for every operation, count too (holdout F1)
+        if not text.strip():
+            return Result(None, {"row": r, "column": name}, vars_, reason="unreadable")
+    if not cells and op in ("sum", "average"):  # a figure over no cells says nothing about the table (holdout F4)
+        return Result(None, {"cells": 0}, vars_, reason="unreadable")
     with decimal.localcontext() as ctx:
         ctx.prec = 60
         if op == "count":

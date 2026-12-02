@@ -2323,4 +2323,9 @@ Brief-gaps W2 (R16a), trilix `ideas/brief-gaps-design-2026-12-02/WITNESS.md` W2:
      and column or the cause in detail (W2.2). (6) Exact decimals (Python `decimal`, 60 digits), never floats. Priced as a
      mechanical check over objects (the price list's check, 1 credit; an observation line when the witness fetches).
      Pure: it ships in the methods tarball, and witness-verify re-runs it offline from the record and the table (W2.3).
-     Methods library 1.14.0. Tests: `tests_claim/test_compute_figure.py` (RED first, 13 tests).
+     Methods library 1.14.0. Tests: `tests_claim/test_compute_figure.py` (RED first, 13 tests). (7) After trilix's holdout
+     on d313719 (F1 to F5, RED 08b31af): a fully blank line (no cell with text) is not a data row and is skipped before rows
+     are numbered; an empty or missing cell in the selection is unreadable for every operation, count included, so count
+     counts cells that hold text; a selected column named more than once in the header is unreadable `{column}`; a row
+     number given twice is refused at the params check (422); sum and average over no cells are unreadable `{cells: 0}`
+     (count over no cells is 0 and can match); only ASCII digits are numbers, in cells and in `stated`.

@@ -145,6 +145,8 @@ def _figure_params(params):
     if rows is not None and (not isinstance(rows, list) or not 1 <= len(rows) <= compute_figure.MAX_ROWS
                              or not all(type(r) is int and r >= 1 for r in rows)):
         raise ParamsError(f"rows: 1 to {compute_figure.MAX_ROWS} data row numbers, from 1 (the header is not counted)")
+    if rows is not None and len(set(rows)) != len(rows):
+        raise ParamsError("rows: each row number at most once")  # holdout F3: [1, 1] would count a cell twice
     if "decimals" in params and "significant" in params:
         raise ParamsError("decimals or significant, not both")
     d = params.get("decimals")
