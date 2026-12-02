@@ -239,6 +239,16 @@ class Stage1(unittest.TestCase):
         self.assertEqual(d["cascade"]["closed_at"], "stage1")
         self.assertEqual(d["cascade"]["check"]["direction"], "exceptions")
 
+    def test_a_broken_check_never_lets_stage1_close(self):
+        # orchestrator's decision (PR 1 Q3 in spirit: a broken guard never lets a green through): a failed (None) or unparseable
+        # Stage 1 check means Stage 1 cannot close; the claim goes up to Stage 2, which decides as usual
+        for broken in (None, "not json at all", '{"exceptions": "not a list"}'):
+            with self.subTest(check=broken):
+                d = decide(cascade([dec("supports")] * 3, broken, stage2=stage_ans("supports", [SHOWN])))
+                self.assertEqual(d["cascade"]["closed_at"], "stage2")
+                self.assertEqual(d["finding"], "judged-supports")
+                self.assertEqual(d["cascade"]["check"]["verified"], [])
+
     def test_19b_a_verified_exception_sends_unanimous_supports_up(self):
         d = decide(cascade([dec("supports")] * 3, exc_check(LIMIT), stage2=stage_ans("supports", [SHOWN])))
         self.assertEqual(d["cascade"]["closed_at"], "stage2")
