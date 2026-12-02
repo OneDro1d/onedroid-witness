@@ -2346,3 +2346,12 @@ trilix's probes H8 and H9 on PR #9 (optional, not blocking).
      base-sepolia anchor did not land with a transaction". (4) record.disclose 1.3.0 refuses such an original with 422
      record-not-anchored, and the view shows `sealed: null` without `no_public_time`. Methods library 1.15.0. Tests:
      `tests_claim/test_public_anchor_any_state.py` (RED first, 9 tests; `FakeNotary.overrides`).
+237. **No reader takes a time from a seal that a public anchor breaks.** A second base-sepolia anchor that did not land with a
+     transaction (236), or landed without a readable block_time (234), next to a landed, timed one (trilix H12): record.valid
+     and witness-verify failed the seal, but `anchor_time` took the earliest landed public time and ignored the broken anchor,
+     so the view showed `sealed` with the good anchor's time and record.disclose answered 200 "sealed at" it. The one rule:
+     `recordcheck.public_time_broken(seal)` (a public anchor not landed with a transaction, or landed without a readable
+     time) makes `anchor_time` None. The view then shows `sealed: null` without `no_public_time` and `first_published` falls
+     back to kept_at ("server"); record.disclose answers 422 record-not-anchored. The 234 half was already on dev (#9); this
+     fixes it with 236 in one place. Library stays 1.15.0 and record.* 1.3.0 (neither merged nor deployed before this fix;
+     tarball re-archived). Tests: `tests_claim/test_public_anchor_second.py` (RED first, 6 of 12 fail; `FakeNotary.extra`).
