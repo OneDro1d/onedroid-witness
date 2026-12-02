@@ -7,8 +7,8 @@ nothing else, so every default judge.supports call ended model-unavailable and s
    model-unavailable or timeout is replaced by the next ranked model, until `count` models have answered or the ranking runs
    out. The writer's-maker exclusion (W1b) and `require` still hold (agreement counts answered runs only). An explicit
    options.models.ids request never falls through: the caller named its models.
-2. judgment.runs lists every attempted run with its note; when a run was replaced, judgment.fallthrough says which models
-   answered and which were replaced, with their notes (ids and notes only).
+2. judgment.runs lists every attempted run with its note; when the ranking was fallen through, judgment.fallthrough
+   {answered: [ids], failed: [{model, note}]} says which models answered and which did not (ids and notes only).
 3. Price: a run that never answered (no answer, no usage.cost) adds no judgment. No model answered: the run fee 2 only. A claim
    judged by a fallen-through model: max(10, ceil(sum usage.cost x 1.055 x 2 / US$0.001)) + 2, once.
 
@@ -80,7 +80,7 @@ class FallThrough(_Stack, unittest.TestCase):
         self.assertEqual([m["id"] for m in j["models"]], [R1, R2])
         self.assertEqual(j["agreement"], {"count": 1, "require": 1, "agreeing": 1, "finding": "judged-supports"})
         # 2: which models answered, and which were replaced with their notes (ids and notes only)
-        self.assertEqual(j["fallthrough"], {"answered": [R2], "replaced": [{"model": R1, "note": "model-unavailable"}]})
+        self.assertEqual(j["fallthrough"], {"answered": [R2], "failed": [{"model": R1, "note": "model-unavailable"}]})
         # options_used keeps its shape: the shape asked and the ids it resolved to
         self.assertEqual(p["options_used"]["models"], {"shape": "count", "count": 1, "require": 1, "ids": [R1]})
         self.assertEqual(out["price"], {"credits": 12, "lines": [{"item": "judgment", "credits": 10, "cost_usd": 0.00005},
@@ -93,7 +93,7 @@ class FallThrough(_Stack, unittest.TestCase):
         self.assertEqual(self.asked()[:2], [R1, R2])
         self.assertEqual(p["finding"], "judged-supports")
         self.assertEqual([(r["model"], r["note"]) for r in p["judgment"]["runs"]], [(R1, "timeout"), (R2, "ok")])
-        self.assertEqual(p["judgment"]["fallthrough"]["replaced"], [{"model": R1, "note": "timeout"}])
+        self.assertEqual(p["judgment"]["fallthrough"]["failed"], [{"model": R1, "note": "timeout"}])
         self.assertEqual(out["price"]["credits"], 12)
 
     def test_an_answer_that_decides_nothing_does_not_fall_through(self):
@@ -158,7 +158,7 @@ class FallThrough(_Stack, unittest.TestCase):
         self.assertEqual(p["judgment"]["agreement"], {"count": 2, "require": 2, "agreeing": 2, "finding": "judged-supports"})
         self.assertEqual(sorted(r["model"] for r in p["judgment"]["runs"]), sorted([R1, R2, R3]))
         self.assertEqual(p["judgment"]["fallthrough"], {"answered": [R2, R3],
-                                                        "replaced": [{"model": R1, "note": "model-unavailable"}]})
+                                                        "failed": [{"model": R1, "note": "model-unavailable"}]})
         # (0.006 + 0.001) x 1.055 x 2 / 0.001 = 14.77 -> 15, + 2, charged once
         self.assertEqual(out["price"]["lines"], [{"item": "judgment", "credits": 15, "cost_usd": 0.007},
                                                  {"item": "run-fee", "credits": 2}])

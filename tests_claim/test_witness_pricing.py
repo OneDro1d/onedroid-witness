@@ -180,6 +180,12 @@ class Texts(unittest.TestCase):
             self.assertNotIn(old, r)  # the per-run rule D122 replaced
         self.assertIn("per claim", judge.LISTED_PRICING)
         self.assertNotIn("minimum per run", judge.LISTED_PRICING)
+        # D122 PR 1b: a failed call adds nothing (not "nothing above the minimum 10"), the ranking falls through, and a
+        # claim on which no model answered costs the run fee only
+        self.assertNotIn("a call that timed out or failed, or whose answer carries no usage.cost, adds nothing above", r)
+        for s in ("a call that timed out or failed adds nothing", "the next ranked model is asked instead",
+                  "options.models.ids are never replaced", "no model answered", "costs the run fee only (2)"):
+            self.assertIn(s, r)
 
     def test_unlisted_rule(self):
         r = judge.UNLISTED_RULE
@@ -228,10 +234,12 @@ class ListedAtCost(Base):
         # D122: one floor per claim (10), not one per run; no usage.cost reported, so no cost_usd shown
         self.assertEqual(out["price"]["lines"], [{"item": "judgment", "credits": 10}, {"item": "run-fee", "credits": 2}])
 
-    def test_listed_failed_run_is_the_minimum(self):
+    def test_listed_failed_run_is_the_run_fee_only(self):
+        # D122 PR 1b replaced "a failed listed run costs the minimum 10": a run that never answered adds no judgment
         self.fake.script("acme/judge-1", fm.status(502))
         _, out = self.pred(judge_request(models={"ids": ["acme/judge-1"]}))
-        self.assertEqual(out["price"]["lines"][0], {"item": "judgment", "credits": 10})
+        self.assertEqual(out["price"]["lines"][0], {"item": "judgment", "credits": 0})
+        self.assertEqual(out["price"]["credits"], 2)
 
     def test_listed_decision_model_at_cost_and_without(self):
         _, out = self.pred(judge_request(models={"ids": ["typesafe/jev-1.14"]}))
