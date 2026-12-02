@@ -1,0 +1,144 @@
+"""compute.figure 1.0.0 (brief-gaps W2, R16a): does a stated figure follow from the selected cells of a table? Findings:
++ computed-matches, - computed-differs. No model: the figure is recomputed by code with exact decimals.
+
+Params (checked in methods/__init__.py): operation sum|difference|ratio|percentage|average|count, stated (the number as
+written: digits, optional sign, optional comma thousands groups, optional decimals, and a trailing % for percentage only),
+columns (header names), rows? (1-based data rows, the header not counted; every row when omitted), decimals? | significant?.
+Evidence slot `table`: an object (CSV, UTF-8, the first row is the header) or an observation (its response.body).
+
+The cells are taken row by row, then by column in the order given. difference, ratio and percentage take exactly two cells
+a, b: a - b, a / b, a / b * 100; sum and average add the cells; count counts them (they need not be numbers). Rounding is
+`decimals`, else `significant` figures of `stated`, else the decimals of `stated` as written. The figure matches when the
+recomputed value is within half a unit of that last place (round-half-up and round-half-even writers both match). detail:
+operation, cells, decimals (negative for significant figures above the units place), computed_scaled and stated_scaled
+(the values times 10^decimals, rounded half-even). A cell that is not a number or is empty, an unknown column, a row out of
+range, a two-cell operation over another number of cells, a division by zero or a table that is not UTF-8 CSV: no finding,
+reason unreadable."""
+import csv
+import decimal
+import io
+import re
+
+from . import observed
+from .result import Result
+
+VERSION = "1.0.0"
+OPERATIONS = ("sum", "difference", "ratio", "percentage", "average", "count")
+TWO_CELL = ("difference", "ratio", "percentage")
+MAX_COLUMNS, MAX_ROWS, MAX_DECIMALS, MAX_SIGNIFICANT = 20, 1000, 10, 15
+NUMBER = re.compile(r"^[+-]?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.(\d+))?$")
+
+
+def parse_number(text, percent=False):
+    """(Decimal, decimals as written) for a number as written, or None. A trailing % is allowed only when percent."""
+    if not isinstance(text, str):
+        return None
+    t = text.strip()
+    if percent and t.endswith("%"):
+        t = t[:-1].rstrip()
+    m = NUMBER.match(t)
+    if not m:
+        return None
+    return decimal.Decimal(t.replace(",", "")), len(m.group(1) or "")
+
+
+def _table_bytes(table):
+    if table.get("kind") == "observation":
+        return table["files"].get("response.body")
+    return table["data"]
+
+
+def _vars(params, table, cells):
+    if table.get("kind") == "observation":
+        v = observed.vars_of(table)
+        where = f"{v['url']} observed at {v['fetched_at']}"
+    else:
+        where = table["sha256"]
+    return {"operation": params["operation"], "stated": params["stated"], "cells": cells, "table": where}
+
+
+def _select(data, params):
+    """(cells, None) or (None, detail of why the table cannot be read)."""
+    try:
+        rows = list(csv.reader(io.StringIO(data.decode("utf-8-sig"), newline="")))
+    except (UnicodeDecodeError, csv.Error):
+        return None, {"table": "not-utf-8-csv"}
+    if not rows:
+        return None, {"table": "empty"}
+    header = [c.strip() for c in rows[0]]
+    body = rows[1:]
+    idx = []
+    for name in params["columns"]:
+        if name not in header:
+            return None, {"column": name}
+        idx.append(header.index(name))
+    wanted = params.get("rows") or list(range(1, len(body) + 1))
+    cells = []
+    for r in wanted:
+        if r > len(body):
+            return None, {"row": r}
+        row = body[r - 1]
+        for name, i in zip(params["columns"], idx):
+            cells.append((r, name, row[i] if i < len(row) else ""))
+    return cells, None
+
+
+def _compute(op, nums):
+    if op in ("sum", "average"):
+        total = sum(nums, decimal.Decimal(0))
+        if op == "sum":
+            return total, None
+        if not nums:
+            return None, {"division": "by-zero"}
+        return total / len(nums), None
+    if len(nums) != 2:
+        return None, {"cells": len(nums), "needs": 2}
+    a, b = nums
+    if op == "difference":
+        return a - b, None
+    if b == 0:
+        return None, {"division": "by-zero"}
+    return (a / b) * (100 if op == "percentage" else 1), None
+
+
+def run(params, evidence):
+    table = evidence["table"]
+    op = params["operation"]
+    stated, written = parse_number(params["stated"], percent=op == "percentage")
+    if table.get("kind") == "observation":
+        problem = observed.page_problem(table)
+        if problem:
+            return Result(None, problem[1], _vars(params, table, 0), reason=problem[0])
+    data = _table_bytes(table)
+    if data is None:
+        return Result(None, {"table": "empty"}, _vars(params, table, 0), reason="unreadable")
+    cells, why = _select(data, params)
+    if why is not None:
+        return Result(None, why, _vars(params, table, 0), reason="unreadable")
+    vars_ = _vars(params, table, len(cells))
+    with decimal.localcontext() as ctx:
+        ctx.prec = 60
+        if op == "count":
+            value = decimal.Decimal(len(cells))
+        else:
+            nums = []
+            for r, name, text in cells:
+                got = parse_number(text)
+                if got is None:
+                    return Result(None, {"row": r, "column": name}, vars_, reason="unreadable")
+                nums.append(got[0])
+            value, why = _compute(op, nums)
+            if why is not None:
+                return Result(None, why, vars_, reason="unreadable")
+        if "decimals" in params:
+            places = params["decimals"]
+        elif "significant" in params:
+            places = params["significant"] - 1 - (stated.adjusted() if stated != 0 else 0)
+        else:
+            places = written
+        half = decimal.Decimal(5).scaleb(-places - 1)
+        matches = abs(value - stated) <= half
+        detail = {"operation": op, "cells": len(cells), "decimals": places,
+                  "computed_scaled": int(value.scaleb(places).to_integral_value(decimal.ROUND_HALF_EVEN)),
+                  "stated_scaled": int(stated.scaleb(places).to_integral_value(decimal.ROUND_HALF_EVEN))}
+    return Result("computed-matches" if matches else "computed-differs", detail, vars_)

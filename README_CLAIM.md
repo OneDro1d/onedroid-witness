@@ -2297,3 +2297,30 @@ trilix's note 2 on PR #8: notary.py stores `block_time` None when it cannot read
      its original with 422 `record-not-anchored` (nothing is signed or published). Methods library 1.13.0; records signed
      under 1.1.0 re-run from the 1.12.0 tarball their `code_sha256` names. Vectors regenerated. Tests:
      `tests_claim/test_public_anchor_block_time.py` (RED first on 5b575e2; `FakeNotary.no_time`).
+
+### Builder decisions, compute.figure (235; branch feat/w2-compute-figure, stacked on fix/public-anchor-block-time 7cda631)
+
+Brief-gaps W2 (R16a), trilix `ideas/brief-gaps-design-2026-12-02/WITNESS.md` W2: a code method for sums and tables.
+
+235. **compute.figure 1.0.0 recomputes a stated figure from the selected cells of a table, by code, with no model.** Slot
+     `table`: an object (CSV, UTF-8 with or without BOM, the first row is the header) or an observation (its
+     `response.body`, so a CSV the witness fetched; a page that is a challenge or not 2xx gives that reason, as match.text).
+     Params `{operation, stated, columns, rows?, decimals? | significant?}`: operation sum, difference, ratio, percentage,
+     average or count; `stated` the number as written (optional sign, digits with optional comma thousands groups,
+     optional decimals, a trailing % for percentage only; anything else is 422 at the params check, so "about 6" is never
+     run); columns 1 to 20 header names; rows 1 to 1000 data row numbers from 1, the header not counted, every row when
+     omitted. Decisions the design left open: (1) the cells are taken row by row, then by column in the order given;
+     difference, ratio and percentage take exactly two cells a, b (a - b, a / b, a / b * 100), any other count is no
+     finding with detail `{cells, needs: 2}`; count counts the selected cells, which need not be numbers. (2) Rounding is
+     `decimals`, else `significant` figures of `stated` (decimals = significant - 1 - the stated number's exponent, so it
+     can be negative: 13,000 at 2 significant figures has decimals -3), else the decimals of `stated` as written. (3) The
+     figure matches when the recomputed value is within half a unit of that last place, inclusive, so a writer who rounds
+     half up and one who rounds half even both match (6.65 written as 6.6 or as 6.7); 6.8 does not. (4) detail is integers
+     and enums only: operation, cells, decimals, computed_scaled and stated_scaled (the values times 10^decimals, rounded
+     half even), so a NOT_SUPPORTED record carries the recomputed value (W2.1). (5) A cell that is empty or not a number
+     as above (no currency signs, no %, no spaces inside), an unknown column, a row beyond the table, a division by zero
+     (ratio, percentage, average of no cells) or bytes that are not UTF-8 CSV: no finding, reason unreadable, with the row
+     and column or the cause in detail (W2.2). (6) Exact decimals (Python `decimal`, 60 digits), never floats. Priced as a
+     mechanical check over objects (the price list's check, 1 credit; an observation line when the witness fetches).
+     Pure: it ships in the methods tarball, and witness-verify re-runs it offline from the record and the table (W2.3).
+     Methods library 1.14.0. Tests: `tests_claim/test_compute_figure.py` (RED first, 13 tests).
