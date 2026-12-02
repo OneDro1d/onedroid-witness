@@ -213,7 +213,7 @@ and ships in the methods tarball. `claim_witness/judge.py` makes the model calls
   one decision model (`typesafe/jev-1.14`). It is not a measured ranking: the ranking and the `rank_note`s come from the
   measurement of DESIGN M-20261127-WITNESS-MODELS.
 
-  `options.cascade` (judge.supports 1.4.0, decision 242) reads its models from ConfigMap `claim-witness-judge-cascade` (key
+  `options.cascade` (judge.supports 1.4.0, decision 243) reads its models from ConfigMap `claim-witness-judge-cascade` (key
   `cascade.json`) at `/etc/claim-witness/judge-cascade/cascade.json` (`WITNESS_JUDGE_CASCADE_FILE`), an optional volume.
   `k8s/claim-witness-judge-cascade.json` is the measured D119/D120 cascade; the manifest holds names only, so:
 
