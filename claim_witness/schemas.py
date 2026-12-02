@@ -24,7 +24,8 @@ PRIVATE_KEYS = ("visibility", "body_commitment", "finding", "outcome", "reason",
                 "options_used", "witnessed_at", "witness")
 OUTCOMES = ("SUPPORTED", "NOT_SUPPORTED", "CANNOT_WITNESS")
 NULL_REASONS = ("unreachable", "blocked", "robots-disallowed", "unreadable", "too-large", "timeout", "undecided",
-                "judges-disagree", "possible-injection", "method-not-applicable", "evidence-untrusted", "model-unavailable")
+                "judges-disagree", "possible-injection", "method-not-applicable", "evidence-untrusted", "model-unavailable",
+                "self-reference", "exception-check-failed")  # the last two: judge.supports 1.3.0 (D122)
 OBS_PUBLIC_KEYS = ("requested_url", "final_url", "redirects", "fetched_at", "fetch_ms", "status", "resolved_ips", "tls", "robots",
                    "fetcher", "files", "canonicaliser", "platform", "visibility")
 BATCH_KEYS = ("witness", "batch_id", "root", "size", "opened_at", "closed_at", "interval_s", "key_id")
@@ -85,9 +86,22 @@ def _method(m):
     _str(m["runtime"], "method.runtime", 64)
 
 
+def _offset(v):
+    return isinstance(v, int) and not isinstance(v, bool) and v >= 0
+
+
 def _detail(d):
+    """Scalars only (numbers, enums, offsets, lengths), never evidence text. judge.supports 1.3.0 (D122) adds two lists of
+    offsets: self_reference [{source, start, end}] (the masked spans) and same_document [source indices]."""
     _need(isinstance(d, dict), "detail: an object")
     for k, v in d.items():
+        if k == "self_reference" and isinstance(v, list):
+            _need(all(isinstance(x, dict) and set(x) == {"source", "start", "end"} and all(_offset(x[f]) for f in x)
+                      and x["start"] < x["end"] for x in v), "detail.self_reference: [{source, start, end}] offsets only")
+            continue
+        if k == "same_document" and isinstance(v, list):
+            _need(all(_offset(x) for x in v), "detail.same_document: source indices only")
+            continue
         _need(isinstance(v, (int, str, bool)) or v is None, f"detail.{k}: numbers, enums, offsets and lengths only")
         _need(not isinstance(v, str) or len(v) <= 64, f"detail.{k}: enums only, never evidence text")
 

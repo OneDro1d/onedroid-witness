@@ -89,7 +89,7 @@ class WriterVendor(_Stack, unittest.TestCase):
             p = payload_of(out["envelope"])["predicate"]
             self.assertEqual((p["finding"], p["reason"], p["outcome"]), (None, "model-unavailable", "CANNOT_WITNESS"), models)
             self.assertIs(p["detail"]["writer_vendor_excluded"], True)
-            self.assertEqual([x["item"] for x in out["price"]["lines"]], ["check"], models)
+            self.assertEqual([x["item"] for x in out["price"]["lines"]], ["run-fee"], models)  # D122 Q2: no model called
         self.assertEqual(self.asked(), [])
 
     def test_a_vendor_not_in_the_panel_drops_nothing(self):

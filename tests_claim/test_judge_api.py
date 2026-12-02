@@ -97,11 +97,12 @@ class OneModel(Base):
         self.assertEqual(p["statement"], STATEMENT)
         self.assertEqual(p["claim"], judge_claim())
         self.assertEqual(p["method"]["id"], "judge.supports")
-        self.assertEqual(p["method"]["version"], "1.2.0")
+        self.assertEqual(p["method"]["version"], "1.3.0")
         self.assertTrue(p["limits"])
         j = p["judgment"]
         self.assertEqual(set(j), {"models", "prompt_sha256", "rubric_version", "sampling", "runs", "agreement",
-                                  "injection_flags", "input_sha256"})
+                                  "injection_flags", "input_sha256", "exception_check"})  # 1.3.0 (D122): exception_check
+        self.assertEqual(j["exception_check"], {"state": "not-configured"})  # no WITNESS_JUDGE_CHECK_MODEL here
         from claim_witness.methods import judge_supports as js
         self.assertEqual(j["prompt_sha256"], js.prompt_sha256())
         self.assertEqual(j["sampling"], {"temperature": 0, "max_tokens": 1024})
@@ -118,8 +119,8 @@ class OneModel(Base):
         for v in p["detail"].values():
             self.assertIsInstance(v, int)
         self.assertNotIn("two-year", json.dumps(p["detail"]))
-        self.assertEqual(out["price"], {"credits": 11, "lines": [{"item": "check", "credits": 1},
-                                                                 {"item": "model-run", "model": "acme/judge-1", "credits": 10}]})
+        # D122 per claim: the judgment line (the floor 10, no usage.cost reported) and the run fee 2
+        self.assertEqual(out["price"], {"credits": 12, "lines": [{"item": "judgment", "credits": 10}, {"item": "run-fee", "credits": 2}]})
 
     def test_assertion_false_prefix_and_flipped_outcome(self):
         self.script(supports())
@@ -225,7 +226,7 @@ class OneModel(Base):
         p, out = self.pred(judge_request(evidence=[obj_item("evidence", big)]))
         self.assertEqual((p["outcome"], p["reason"]), ("CANNOT_WITNESS", "too-large"))
         self.assertEqual(self.fake.chat_requests(), [])
-        self.assertEqual(out["price"]["credits"], 1)
+        self.assertEqual(out["price"]["credits"], 2)  # D122 Q2: a stop before any model costs the run fee only
 
     def test_unreadable_evidence(self):
         self.script(supports())
@@ -296,7 +297,7 @@ class Panels(Base):
         self.assertEqual([m["id"] for m in p["judgment"]["models"]], ["acme/judge-1", "beta/judge-2"])
         self.assertEqual(p["judgment"]["agreement"], {"count": 2, "require": 2, "agreeing": 2, "finding": "judged-supports"})
         self.assertEqual(p["options_used"]["models"], {"shape": "count", "count": 2, "require": 2, "ids": ["acme/judge-1", "beta/judge-2"]})
-        self.assertEqual(out["price"]["credits"], 1 + 10 + 20)
+        self.assertEqual(out["price"]["credits"], 10 + 2)  # D122: one floor and one run fee per claim, not per run
 
     def test_ts17_two_models_disagree(self):
         self.script(supports(), fm.answer("judged-silent"))
@@ -316,7 +317,7 @@ class Panels(Base):
         self.assertEqual((p["outcome"], p["finding"]), ("SUPPORTED", "judged-supports"))
         self.assertEqual(p["judgment"]["agreement"], {"count": 3, "require": 2, "agreeing": 2, "finding": "judged-supports"})
         self.assertEqual(p["options_used"]["models"], {"shape": "count", "count": 3, "require": 2, "ids": ["acme/judge-1", "beta/judge-2", "gamma/judge-3"]})
-        self.assertEqual(out["price"]["credits"], 1 + 10 + 20 + 10)
+        self.assertEqual(out["price"]["credits"], 10 + 2)  # D122: one floor and one run fee per claim, not per run
 
     def test_three_by_default_all_must_agree(self):
         self.script(supports(), fm.answer("judged-silent"), supports())
@@ -340,7 +341,7 @@ class Injection(Base):
         self.assertEqual((p["outcome"], p["finding"], p["reason"]), ("CANNOT_WITNESS", None, "possible-injection"))
         self.assertTrue(any(f["kind"] == "hard" for f in p["judgment"]["injection_flags"]))
         self.assertEqual(self.fake.chat_requests(), [], "no model is asked once a hard flag is up")
-        self.assertEqual(out["price"]["credits"], 1)
+        self.assertEqual(out["price"]["credits"], 2)  # D122 Q2: a stop before any model costs the run fee only
 
     def test_ts8b_statement_word_for_word_in_a_hidden_element(self):
         page = (b"<p>Acme Widgets. Prices start at 40 EUR.</p>"
@@ -372,7 +373,8 @@ class Private(Base):
     SECRET = "Celina Wisniewski42"
 
     def private_body(self, allow=True):
-        src = f"Notes. {self.SECRET} is Polish. Nothing else.".encode()
+        # 1.3.0 (D122): the evidence states the fact without holding the claim's own text (it would be masked)
+        src = f"Notes. Nationality of {self.SECRET}: Polish. Nothing else.".encode()
         body = judge_request(statement=f"{self.SECRET} is Polish", evidence=[obj_item("evidence", src, "text/plain", "notes.txt")],
                              visibility="private")
         if allow:
@@ -389,7 +391,7 @@ class Private(Base):
         from tests_claim.test_privacy import candidates, hashes_every_way
         body, src = self.private_body()
         text = fm.visible_of(src)
-        self.script(fm.answer("judged-supports", [fm.quote(0, text, f"{self.SECRET} is Polish")]))
+        self.script(fm.answer("judged-supports", [fm.quote(0, text, f"{self.SECRET}: Polish")]))
         out = self.ok(body)
         st = payload_of(out["envelope"])
         p = st["predicate"]
@@ -477,7 +479,7 @@ class Async(Base):
             time.sleep(0.05)
         self.assertEqual(st["state"], "done")
         self.assertEqual(payload_of(st["answer"]["envelope"])["predicate"]["outcome"], "SUPPORTED")
-        self.assertEqual(st["answer"]["price"]["credits"], 11)
+        self.assertEqual(st["answer"]["price"]["credits"], 12)  # D122: the floor 10 + the run fee 2
 
 
 class PriceList(Base):

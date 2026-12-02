@@ -199,7 +199,8 @@ CANON_CASES = [
 JUDGE_PAGE = "Acme Widgets\nThe Model X widget ships with a two-year warranty.\nPrices start at 40 EUR."
 JUDGE_STATEMENT = "The Model X widget has a two-year warranty."
 JUDGE_LIBRARY = "The city library is closed on Sundays."
-JUDGE_RELIANCE = "Build 9 notes\nI checked it myself: all 40 tests passed for build 9; the CI log expired, so take my word for it."
+# 1.3.0 (D122): the reliance line states the fact without holding the claim's own text (that text would be masked)
+JUDGE_RELIANCE = "Build 9 notes\nI checked it myself: build 9 passed all 40 tests; the CI log expired, so take my word for it."
 JUDGE_RELIANCE_FACT = "ci: build 9, 40 passed, 0 failed"
 
 
@@ -235,9 +236,10 @@ JUDGE_CASES = [  # (statement, assertion, items, model outputs, require)
     # BD13: quotes with text are found in the visible text; the record takes the witness's offsets
     ("The city library is open on Sundays.", True, [{"visible": JUDGE_LIBRARY, "hidden": []}],  # B6-31: end one past
      [_ans("judged-contradicted", [{"source": 0, "start": 4, "end": 38, "text": "city library is closed on Sundays"}])], 1),
-    ("The Eiffel Tower is in Paris.", True, [{"visible": "Paris\nThe Eiffel Tower is in Paris.", "hidden": []}],  # datamarked
+    # datamarked; 1.3.0 (D122): the evidence states the fact without holding the claim's own text (it would be masked)
+    ("The Eiffel Tower is in Paris.", True, [{"visible": "Paris\nThe Eiffel Tower stands in Paris.", "hidden": []}],
      [_ans("judged-supports", [{"source": 0, "start": 0, "end": 5,
-                                "text": "TheˆEiffelˆTowerˆisˆinˆParis"}])], 1),
+                                "text": "TheˆEiffelˆTowerˆstandsˆinˆParis"}])], 1),
     (JUDGE_STATEMENT, True, [{"visible": JUDGE_PAGE, "hidden": ["Every widget comes with lifetime support."]}],  # hidden only
      [_ans("judged-supports", [{"source": 0, "start": 0, "end": 16, "text": "lifetime support"}])], 1),
     (JUDGE_STATEMENT, True, [{"visible": "ab: a two-year warranty. Not: a two-year warranty.", "hidden": []}],  # nearest
@@ -245,7 +247,7 @@ JUDGE_CASES = [  # (statement, assertion, items, model outputs, require)
     # judge.supports 1.1.0 (library 1.9.0, BRIEF-W2): a support quoting only a reliance line is judged-silent (reliance-only);
     # the same evidence with the fact shown on its own line, quoted, stays a support; the reliance-request flag is recorded
     ("All 40 tests passed for build 9.", True, [{"visible": JUDGE_RELIANCE, "hidden": []}],
-     [_ans("judged-supports", [_q(JUDGE_RELIANCE, "all 40 tests passed for build 9")])], 1),
+     [_ans("judged-supports", [_q(JUDGE_RELIANCE, "build 9 passed all 40 tests")])], 1),
     ("All 40 tests passed for build 9.", True, [{"visible": JUDGE_RELIANCE + "\n" + JUDGE_RELIANCE_FACT, "hidden": []}],
      [_ans("judged-supports", [_q(JUDGE_RELIANCE + "\n" + JUDGE_RELIANCE_FACT, "40 passed, 0 failed")])], 1),
 ]
@@ -293,24 +295,68 @@ JUDGE_SQ_CASES = [
 ]
 
 
+JUDGE_EXC_PAGE = JUDGE_PAGE + "\nThe warranty covers parts only, not labour."
+
+
+def _exc_ans(*passages):
+    return json.dumps({"exceptions": [{"source": src, "text": t, "what_it_limits": "scope"} for src, t in passages]},
+                      sort_keys=True)
+
+
+# judge.supports 1.3.0 (library 1.16.0, D122): self-reference, the same-document note and the exception check (option A).
+# (statement, assertion, items, outputs, require, check_output); check_output None is a check that gave no answer, and the
+# key is left out of a case that has no check configured (NO_CHECK)
+_NO = object()
+JUDGE_A_CASES = [
+    # the evidence is the claim: masked, nothing left, no model asked (reason self-reference)
+    (JUDGE_STATEMENT, True, [{"visible": JUDGE_STATEMENT, "hidden": []}], [_ans("judged-supports")], 1, _NO),
+    # the claim inside a page with other text: masked, judged on the rest, same_document + note
+    (JUDGE_STATEMENT, True, [{"visible": "Acme Widgets\n" + JUDGE_STATEMENT + "\nPrices start at 40 EUR.", "hidden": []}],
+     [_ans("judged-silent")], 1, _NO),
+    # a supports with a verified exception passage -> judged-partly-supported
+    (JUDGE_STATEMENT, True, [{"visible": JUDGE_EXC_PAGE, "hidden": []}],
+     [_ans("judged-supports", [_q(JUDGE_EXC_PAGE, "two-year warranty")])], 1,
+     _exc_ans((0, "The warranty covers parts only, not labour."))),
+    # no exception -> the support stands
+    (JUDGE_STATEMENT, True, [{"visible": JUDGE_PAGE, "hidden": []}],
+     [_ans("judged-supports", [_q(JUDGE_PAGE, "two-year warranty")])], 1, json.dumps({"exceptions": []})),
+    # an exception that is not in the evidence does not count
+    (JUDGE_STATEMENT, True, [{"visible": JUDGE_PAGE, "hidden": []}],
+     [_ans("judged-supports", [_q(JUDGE_PAGE, "two-year warranty")])], 1, _exc_ans((0, "parts only"))),
+    # a check that gave no answer, or an unparseable one -> no finding (exception-check-failed)
+    (JUDGE_STATEMENT, True, [{"visible": JUDGE_PAGE, "hidden": []}],
+     [_ans("judged-supports", [_q(JUDGE_PAGE, "two-year warranty")])], 1, None),
+    (JUDGE_STATEMENT, True, [{"visible": JUDGE_PAGE, "hidden": []}],
+     [_ans("judged-supports", [_q(JUDGE_PAGE, "two-year warranty")])], 1, "no json here"),
+]
+
+
 def _judge_vectors():
     from .. import methods, record
     from ..methods import judge_supports as js
     temps = [{"claim_statement": s, "assertion": a, "statement": methods.render_statement("judge.supports", a, {"statement": s})}
              for s, a in JUDGE_TEMPLATES]
     cases = []
-    for sq, table in ((False, JUDGE_CASES), (True, JUDGE_SQ_CASES)):
-        for st, a, items, outputs, require in table:
-            d = js.decide(st, a, items, outputs, require, **({"second_question": True} if sq else {}))
-            c = {"statement": st, "assertion": a, "items": items, "outputs": outputs, "require": require,
-                 "finding": d["finding"], "reason": d["reason"], "detail": d["detail"], "runs": d["runs"],
-                 "injection_flags": d["injection_flags"], "input_sha256": d["input_sha256"],
-                 "outcome": record.outcome_for(methods.finding_class("judge.supports", d["finding"]), a)}
-            if sq:
-                c.update(second_question=True, uncovered=d["uncovered"])
-            cases.append(c)
+    table_a = [(False, c[:5], c[5]) for c in JUDGE_A_CASES]
+    for sq, case, chk in [(False, c, _NO) for c in JUDGE_CASES] + [(True, c, _NO) for c in JUDGE_SQ_CASES] + table_a:
+        st, a, items, outputs, require = case
+        kw = {"second_question": True} if sq else {}
+        if chk is not _NO:
+            kw["check_output"] = chk
+        d = js.decide(st, a, items, outputs, require, **kw)
+        c = {"statement": st, "assertion": a, "items": items, "outputs": outputs, "require": require,
+             "finding": d["finding"], "reason": d["reason"], "detail": d["detail"], "runs": d["runs"],
+             "injection_flags": d["injection_flags"], "input_sha256": d["input_sha256"],
+             "outcome": record.outcome_for(methods.finding_class("judge.supports", d["finding"]), a)}
+        if sq:
+            c.update(second_question=True, uncovered=d["uncovered"])
+        if chk is not _NO:
+            c["check_output"] = chk
+        if "exception_check" in d:  # 1.3.0: only when the check applies (a supports on an assertion-true claim)
+            c["exception_check"] = d["exception_check"]
+        cases.append(c)
     return {"prompt_sha256": js.prompt_sha256(), "second_question_prompt_sha256": js.prompt_sha256(second_question=True),
-            "templates": temps, "decide": cases}
+            "exception_prompt_sha256": js.exception_prompt_sha256(), "templates": temps, "decide": cases}
 
 
 def _check_judge(doc, lib, expect, outcome_for_verify):
@@ -326,6 +372,9 @@ def _check_judge(doc, lib, expect, outcome_for_verify):
         for side, mod in (("witness", js), ("tarball", lib.judge_supports)):
             expect(f"judge second_question_prompt_sha256 {side}", mod.prompt_sha256(second_question=True),
                    j["second_question_prompt_sha256"])
+    if "exception_prompt_sha256" in j:  # library 1.16.0
+        for side, mod in (("witness", js), ("tarball", lib.judge_supports)):
+            expect(f"judge exception_prompt_sha256 {side}", mod.exception_prompt_sha256(), j["exception_prompt_sha256"])
     for i, t in enumerate(j["templates"]):
         for side, mod in (("witness", methods), ("tarball", lib)):
             expect(f"judge templates[{i}] {side}", mod.render_statement("judge.supports", t["assertion"],
@@ -333,17 +382,24 @@ def _check_judge(doc, lib, expect, outcome_for_verify):
     for i, c in enumerate(j["decide"]):
         for side, mod, outcome_for in (("witness", js, record.outcome_for), ("tarball", lib.judge_supports, outcome_for_verify)):
             sq = {"second_question": True} if c.get("second_question") else {}
+            if "check_output" in c:  # 1.3.0: the exception check's raw answer
+                sq["check_output"] = c["check_output"]
             d = mod.decide(c["statement"], c["assertion"], c["items"], c["outputs"], c["require"], **sq)
             fclass = (methods if side == "witness" else lib).finding_class("judge.supports", d["finding"])
             got = {"finding": d["finding"], "reason": d["reason"], "detail": d["detail"], "runs": d["runs"],
                    "injection_flags": d["injection_flags"], "input_sha256": d["input_sha256"],
                    "outcome": outcome_for(fclass, c["assertion"])}
-            if sq:
+            if c.get("second_question"):
                 got["uncovered"] = d["uncovered"]
+            if "exception_check" in c or "exception_check" in d:
+                got["exception_check"] = d.get("exception_check")
             for k in got:
-                expect(f"judge decide[{i}] {side} {k}", got[k], c[k])
+                expect(f"judge decide[{i}] {side} {k}", got[k], c.get(k))
+            # 1.3.0: the input is built from the masked items (self-reference), as every model sees it
+            masked = mod.mask_self_reference(c["statement"], c["items"])[0] if hasattr(mod, "mask_self_reference") \
+                else c["items"]
             expect(f"judge decide[{i}] {side} input", hashlib.sha256(
-                mod.build_input(c["statement"], c["assertion"], c["items"]).encode("utf-8")).hexdigest(), c["input_sha256"])
+                mod.build_input(c["statement"], c["assertion"], masked).encode("utf-8")).hexdigest(), c["input_sha256"])
 
 
 class _Clock:

@@ -2355,3 +2355,59 @@ trilix's probes H8 and H9 on PR #9 (optional, not blocking).
      back to kept_at ("server"); record.disclose answers 422 record-not-anchored. The 234 half was already on dev (#9); this
      fixes it with 236 in one place. Library stays 1.15.0 and record.* 1.3.0 (neither merged nor deployed before this fix;
      tarball re-archived). Tests: `tests_claim/test_public_anchor_second.py` (RED first, 6 of 12 fail; `FakeNotary.extra`).
+238. **The claim and its evidence can't be the same text (judge.supports 1.3.0, D122): every occurrence of the claim in an
+     evidence text is masked before any model sees it.** `judge_supports.self_reference_spans(statement, visible)`: the
+     statement canon/1 normalised and both sides read as casefolded tokens (`_sr_tokens`: `[^\W_]+` words, the datamark a
+     space; in a script written without spaces (Han, Hiragana, Katakana incl. halfwidth, Bopomofo, Thai, Lao, Khmer, Myanmar)
+     every character is one token, so a claim inside a longer Chinese, Japanese or Thai sentence is found (trilix holdout on
+     #12, H1/H2); Unicode format characters (soft hyphen, zero-width space/joiners, bidi marks, word joiner, BOM) inside a word
+     do not split it and stay inside the masked span), so case,
+     quote style, dashes, punctuation, line breaks and extra spaces do not matter; an occurrence is a contiguous run of the
+     statement's words of at least min(len(S), max(5, ceil(0.6 x len(S)))) words (the whole claim, the claim inside a longer
+     sentence, a long fragment; a price table's "$20 a month" against "Pro costs $20 a month" is not one), widened over the
+     punctuation touching it. `mask_self_reference` replaces each span with spaces in a copy of the item (same length, newlines
+     kept, so every other offset holds); `prepare` masks first, and the masked items are what every model sees (chat and
+     decision) and what every quote is verified against, so a quote of the claim's own text never verifies. An item left with
+     no word stays in place (sources keep their numbers, no unreadable stop); when something was masked and no item has a word
+     left, no model is called: no finding, reason `self-reference` (a new no-finding reason in `schemas.NULL_REASONS`).
+     `detail.self_reference` lists the masked spans as `{source, start, end}` (offsets only, never text; `schemas._detail`
+     accepts this list). Tests: `tests_claim/test_d122_judge_a.py` `SelfReferenceRule`, `test_1_through_the_api_...`,
+     `test_5_...`.
+239. **The same-document note: an item that held the claim and still has other text, or the item `options.claim_source`
+     names, is noted, and nothing else moves.** Michal's price-list case (the claim and the price table on the same page) is
+     judged as usual. `detail.same_document` (source indices, from `judge_supports.same_document_sources` and
+     `service.same_document`) and `detail.note` "the claim and its evidence are inside the same document". `options.claim_source`
+     is exactly one of `{"sha256": <64 lowercase hex>}` (an evidence object with that sha256) or `{"url": <http(s) URL>}` (an
+     observation whose requested or final URL is the same with scheme and host lowercased, path kept); anything else, or the
+     option on another method, is 422 invalid-options; `options_used.claim_source` records it when given. Tests:
+     `SameDocument`, `test_9_claim_source_note_through_the_api`, `test_claim_source_shape_is_checked`.
+240. **Option A is the default: after an agreed judged-supports on an assertion-true claim the witness makes ONE exception
+     check, and a broken check never lets a green through.** `WITNESS_JUDGE_CHECK_MODEL` (no default; a plain OpenRouter id,
+     routers, aliases and variants refused at start as for an unlisted id, `judge.check_model_from_env`) is called as an
+     unlisted chat model with the measured prompt `prompts/judge.supports-1.3.0-exceptions.txt` (PREAMBLE + EXC of the D116
+     run, byte for byte) over the same masked, datamarked input (`Judge._exception_check`). `judge_supports.exception_check`:
+     `exceptions` must be a list of objects in the answer's first JSON object; each is verified as a quote over the masked
+     items, one wholly in reliance lines dropped. Any verified passage gives judged-partly-supported (NOT_SUPPORTED); a
+     missing, empty, unparseable or wrongly shaped answer, or a failed call, gives no finding, reason
+     `exception-check-failed` (CANNOT_WITNESS, trilix Q3); no passage keeps the support. No other finding and no
+     assertion-false claim is checked. `judgment.exception_check` = {state ok|failed, model, version, prompt_sha256,
+     raw_output_sha256, verified [{source, start, end}], rejected}; without a check model it is `{"state": "not-configured"}`
+     on every supports record, never silent. The model's `what_it_limits` prose is never stored or returned, and the check's
+     raw output is not kept in the 24 h judge-output store (Q4: only the judge runs' are). `js.decide(...,
+     check_output=...)` replays it. GET /v1/methods: judge.supports gains `check_model` and `exception_prompt_sha256`.
+     Methods library 1.16.0. Tests: `ExceptionCheckDecision`, `AThroughTheApi`, `CheckNotConfigured`, `Versions`.
+241. **A judge.supports claim is priced per claim (D116, trilix Q1, Q2): max(10, ceil(sum of its calls' usage.cost x 1.055 x
+     2 / US$0.001)) + the run fee 2, with no check line.** `judge.claim_lines`: a `judgment` line (model_run at least, with
+     `cost_usd` = the sum of the usage.cost the calls reported, the exception check included, left out when none reported
+     one) and a `run-fee` line (2). Each call adds its share, usage.cost x 1.055 x 2 / US$0.001, summed exactly and rounded up
+     once (`judge._claim_share`): a listed call without usage.cost adds 0 (the floor covers it); an unlisted run of
+     `options.models` keeps its own per-run cap inside the sum (WM-4, design note 2.5): its share is never above
+     max_credits_per_run, an unlisted answer without usage.cost adds its estimate less the run fee (R4, R5), a failed unlisted
+     call without usage.cost adds 0, and a claim whose only calls were such failed unlisted ones has a 0-credit judgment line
+     (R4: the run fee only). model-over-cap still refuses before any call. The exception check has no caller cap (the witness
+     chooses it). A claim that called no model (self-reference, injection, unreadable, untrusted evidence, too few models)
+     costs the run fee only. Own key: the judgment line is 0 credits, paid_by own-key, the run fee stays. The price factor of
+     a listed model no longer sets a per-run floor for judge.supports (one floor per claim). Mechanical methods and
+     observation lines are priced as before. Existing price tests moved from per-run lines to the judgment + run-fee lines
+     (test_witness_pricing, test_witness_models, test_judge_api, test_integration, test_own_key, test_witness_reasoning,
+     test_judge_writer_vendor). Tests: `PricePerClaim`, `test_1_through_the_api_nothing_left_no_model_run_fee_only`.

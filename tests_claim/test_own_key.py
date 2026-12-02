@@ -122,7 +122,7 @@ class Options(JudgeBase):
         auths = {r["authorization"] for r in self.fake.chat_requests()}
         self.assertEqual(auths, {f"Bearer {self.fake.api_key}"})
         self.assertNotIn("billing", out["price"])
-        self.assertEqual(out["price"]["credits"], 11)
+        self.assertEqual(out["price"]["credits"], 12)  # D122 per claim: the floor 10 + the run fee 2
         self.assertEqual(out["anchoring"], "public")
         row = [r for r in self.s.storage.signing_log() if r["payload_id"] == out["record_id"]][0]
         self.assertEqual(row["tier"], "public")
@@ -141,10 +141,9 @@ class OwnKeyJudged(JudgeBase):
     def test_the_own_key_price_shape(self):
         code, out, _ = self.s.witness_call(judge_request(models={"count": 2, "require": 2}), headers=HDR)
         self.assertEqual(code, 200, out)
-        self.assertEqual(out["price"], {"credits": 0, "billing": "own-key", "lines": [
-            {"item": "check", "credits": 0},
-            {"item": "model-run", "model": "acme/judge-1", "credits": 0, "paid_by": "own-key"},
-            {"item": "model-run", "model": "beta/judge-2", "credits": 0, "paid_by": "own-key"}]})
+        # D122 per claim: the judgment on the caller's key is 0 credits; the claim's run fee stays
+        self.assertEqual(out["price"], {"credits": 2, "billing": "own-key", "lines": [
+            {"item": "judgment", "credits": 0, "paid_by": "own-key"}, {"item": "run-fee", "credits": 2}]})
 
     def test_answer_job_and_record_view_say_anchoring_own(self):
         code, out, _ = self.s.witness_call(judge_request(wait=0), headers=HDR)

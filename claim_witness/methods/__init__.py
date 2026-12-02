@@ -25,8 +25,9 @@ from .result import Result
 # 1.11.0: judge.supports 1.2.0 second question (brief-gaps W1), 1.12.0: record.valid and record.disclose 1.1.0 public time (P5),
 # 1.13.0: record.valid and record.disclose 1.2.0, a landed public anchor without a block time fails the seal (P5 note 2),
 # 1.14.0: compute.figure 1.0.0 (brief-gaps W2), 1.15.0: record.valid and record.disclose 1.3.0, a seal naming a public chain is
-# never own-chain-only (trilix H8/H9)
-LIBRARY_VERSION = "1.15.0"
+# never own-chain-only (trilix H8/H9), 1.16.0: judge.supports 1.3.0, the claim's own text masked (self-reference), the
+# same-document note and the exception check after a supports (D122, option A)
+LIBRARY_VERSION = "1.16.0"
 POSITIVE, NEGATIVE, NEUTRAL = "positive", "negative", "neutral"
 HEX_COMMIT = re.compile(r"^[0-9a-f]{7,40}$")
 MAX_QUOTE = 4000

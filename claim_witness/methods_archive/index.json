@@ -137,6 +137,18 @@
    "library_version": "1.15.0",
    "commit": "c1f8d5e6b6807bacb17cd9b19fae3fac1b7524ab",
    "first_commit_date": "2026-12-02T18:12:48Z"
+  },
+  {
+   "sha256": "1cfa9cf8c553aaae13b7f226eb0b2f1c350718ab4f82d4aafcfc80f43e2b1db3",
+   "library_version": "1.16.0",
+   "commit": "5e236eadf14e802fa5518da6890c3d61962dc739",
+   "first_commit_date": "2026-12-02T20:04:09Z"
+  },
+  {
+   "sha256": "956f8d591975e6b0d7be48b1cdcc4376636d5efcfff97cd72d5082c8fa1cb8ab",
+   "library_version": "1.16.0",
+   "commit": "32b955f1190086e3cf0e5e7d8ffe6bfd2ad75a91",
+   "first_commit_date": "2026-12-02T20:59:09Z"
   }
  ]
 }

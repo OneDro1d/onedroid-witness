@@ -113,6 +113,7 @@ spec:
             - {name: WITNESS_JUDGE_BASE_URL, value: "https://openrouter.ai/api/v1"}
             - {name: WITNESS_JUDGE_API_KEY_FILE, value: /etc/claim-witness/judge-key/key}
             - {name: WITNESS_JUDGE_MODELS_FILE, value: /etc/claim-witness/judge-models/models.json}
+            - {name: WITNESS_JUDGE_CHECK_MODEL, value: "google/gemma-4-31b-it"}
             # B7 semantic search: the embedder (OpenRouter /api/v1/embeddings, same key file as the judge) and the embedding
             # length the pgvector HNSW index is built for (README_CLAIM.md decision 224).
             - {name: WITNESS_EMBEDDER_URL, value: "https://openrouter.ai/api/v1/embeddings"}

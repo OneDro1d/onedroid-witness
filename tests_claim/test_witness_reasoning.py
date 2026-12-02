@@ -244,9 +244,9 @@ class EmptyAnswerStaysANote(Base):
         self.fake.script(PLAIN, fm.content(""))
         p, out = self.pred(judge_request(models={"ids": [PLAIN]}))
         price = self._assert_no_content_run(p, out, PLAIN)
-        self.assertEqual(price["lines"], [{"item": "check", "credits": 1},
-                                          {"item": "model-run", "model": PLAIN, "credits": 10}])
-        self.assertEqual(price["credits"], 11)
+        # D122 per claim: the judgment line (the floor 10) and the run fee 2
+        self.assertEqual(price["lines"], [{"item": "judgment", "credits": 10}, {"item": "run-fee", "credits": 2}])
+        self.assertEqual(price["credits"], 12)
 
     def test_missing_content_is_the_same(self):
         self.fake.script(PLAIN, fm.completion({"id": "x", "object": "chat.completion", "model": PLAIN + "-2026-11-01",
@@ -255,20 +255,21 @@ class EmptyAnswerStaysANote(Base):
                                                "usage": {"prompt_tokens": 900, "completion_tokens": 1024}}))
         p, out = self.pred(judge_request(models={"ids": [PLAIN]}))
         price = self._assert_no_content_run(p, out, PLAIN)
-        self.assertEqual(price["credits"], 11)
+        self.assertEqual(price["credits"], 12)  # D122: the floor 10 + the run fee 2
 
     def test_whitespace_only_content_is_the_same(self):
         self.fake.script(PLAIN, fm.content("  \n "))
         p, out = self.pred(judge_request(models={"ids": [PLAIN]}))
-        self.assertEqual(self._assert_no_content_run(p, out, PLAIN)["credits"], 11)
+        self.assertEqual(self._assert_no_content_run(p, out, PLAIN)["credits"], 12)  # D122: 10 + 2
 
     def test_an_unlisted_empty_answer_is_charged_at_its_reported_cost(self):
         self.fake.costs[UNLISTED_CHAT] = 0.0042
         self.fake.script(UNLISTED_CHAT, fm.content(""))
         p, out = self.pred(judge_request(models={"ids": [UNLISTED_CHAT]}))
         price = self._assert_no_content_run(p, out, UNLISTED_CHAT)
-        line = price["lines"][1]
-        self.assertEqual((line["model"], line["credits"], line["unlisted"], line["cost_usd"]), (UNLISTED_CHAT, 12, True, 0.0042))
+        # D122 per claim: 0.0042 x 2110 = 8.86 -> the floor 10, with its usage.cost, + the run fee 2 = 12
+        self.assertEqual(price["lines"], [{"item": "judgment", "credits": 10, "cost_usd": 0.0042}, {"item": "run-fee", "credits": 2}])
+        self.assertEqual(price["credits"], 12)
 
 
 if __name__ == "__main__":

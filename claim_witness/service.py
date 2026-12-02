@@ -58,7 +58,7 @@ CLAIM_KEYS = {"method", "method_major", "params", "assertion", "statement"}
 OBJECT_KEYS = {"slot", "kind", "sha256", "media_type", "name", "content_b64"}
 AGENT_KEYS = {"agent_key_id", "agent_sig", "nonce", "agent_time"}
 OPTION_KEYS = {"keep", "visibility", "keep_evidence_days", "allow_provider", "accept_untrusted", "panel", "wait", "models",
-               "billing", "second_question", "writer"}
+               "billing", "second_question", "writer", "claim_source"}
 WRITER_KEYS = {"vendor", "model"}  # options.writer (brief-gaps W1b): who made the model that wrote the claim
 # W1b (trilix's holdout d176d293): plain names callers send -> the OpenRouter id prefixes the panel's models carry. Applied to
 # the vendor, to the part of writer.model before "/", and to a bare model name's family (its first word).
@@ -351,7 +351,10 @@ class Witness:
             if m.id == "judge.supports":
                 entry.update(prompt_sha256=judge_supports.prompt_sha256(), max_input_tokens=judge_supports.MAX_INPUT_TOKENS,
                              served=self.cfg.judge is not None,
-                             second_question_prompt_sha256=judge_supports.prompt_sha256(second_question=True))
+                             second_question_prompt_sha256=judge_supports.prompt_sha256(second_question=True),
+                             check_model=self.cfg.judge.check_model.id
+                             if self.cfg.judge is not None and self.cfg.judge.check_model is not None else None,
+                             exception_prompt_sha256=judge_supports.exception_prompt_sha256())
             if m.id == "match.image-text":
                 entry.update(prompt_sha256=match_image_text.PROMPT_SHA256, rule=match_image_text.RULE,
                              models=self._image_text_models(), served=self.cfg.image_text is not None,
@@ -872,6 +875,8 @@ class Witness:
                 options_used["second_question"] = True
             if p.options["writer"] is not None:  # W1b: only when stated
                 options_used["writer"] = dict(p.options["writer"])
+            if p.options["claim_source"] is not None:  # 1.3.0 (D122): only when stated
+                options_used["claim_source"] = dict(p.options["claim_source"])
         objs = [e["sha256"] for e in p.evidence if e["kind"] == "object"] + [e["id"] for e in p.evidence if e["kind"] in ("observation", "record")]
         urls = [e["url"] for e in p.evidence if e["kind"] == "url"]
         tag = attempts.attempt_tag(self.cfg.attempt_key, p.claim, objs, urls, m.id, p.account)
@@ -900,7 +905,7 @@ class Witness:
         observed = any(e["kind"] in ("url", "observation") for e in p.evidence)
         answer = {"record_id": rid, "envelope": env, "seal": {"state": "pending"},
                   "price": self._price(p.account, ctx, check=not m.mechanical or not observed, model_runs=model_runs,
-                                       observations=observed, own_key=p.tier == "own"),
+                                       observations=observed, own_key=p.tier == "own", claim=not m.mechanical),
                   "anchoring": p.tier}
         if disclosure is not None:
             answer["disclosure"] = disclosure
@@ -914,18 +919,24 @@ class Witness:
             return self.signer.sign(predicate_type, payload)
         return self.signer.sign(predicate_type, payload, tier=tier)
 
-    def _price(self, account, ctx, check=False, model_runs=(), observations=True, own_key=False):
+    def _price(self, account, ctx, check=False, model_runs=(), observations=True, own_key=False, claim=False):
         """The one `price` object of an answer (BD3, never signed): {credits, lines} with a `check` line (1) for a mechanical
-        check over objects and for every judge.supports claim, a `model-run` line per model run made (B6), and an
-        `observation` line per paid fresh observation (B2b: the first 50 fresh a day are free, reuse is free). When the
-        evidence includes a url or an observation it also carries fresh_observations, reused_observations and free_left_today.
-        credits is the sum of the lines."""
+        check over objects, and an `observation` line per paid fresh observation (B2b: the first 50 fresh a day are free, reuse
+        is free). A judge.supports claim (`claim`, D116/D122 Q1, Q2) is priced per claim instead (judge.claim_lines): a
+        `judgment` line, max(model_run, ceil(sum of its calls' usage.cost x 1.055 x 2 / US$0.001)), and the `run-fee` (2);
+        a claim that called no model costs the run fee only. When the evidence includes a url or an observation it also
+        carries fresh_observations, reused_observations and free_left_today. credits is the sum of the lines."""
         pl = self.cfg.price
-        lines = judge_mod.price_of(list(model_runs), pl)["lines"]
-        if not check:
-            lines = lines[1:]
-        lines += [{"item": "observation", "credits": self.cfg.observation_price} for _ in range(ctx.paid)]
-        out = {"credits": sum(x["credits"] for x in lines), "lines": lines}
+        if claim:
+            head = judge_mod.claim_lines(list(model_runs), pl, own_key=own_key)
+            lines = [{"item": "observation", "credits": self.cfg.observation_price} for _ in range(ctx.paid)]
+        else:
+            head = []
+            lines = judge_mod.price_of(list(model_runs), pl)["lines"]
+            if not check:
+                lines = lines[1:]
+            lines += [{"item": "observation", "credits": self.cfg.observation_price} for _ in range(ctx.paid)]
+        out = {"credits": sum(x["credits"] for x in head + lines), "lines": head + lines}
         if own_key:  # own model key (C1): the user's own OpenRouter account pays for the model runs; an unlisted run (WM-4)
             # still pays the run fee
             def own(x):
@@ -934,7 +945,7 @@ class Witness:
                             "paid_by": "own-key"}
                 x = {k: v for k, v in x.items() if k != "cost_usd"}  # R6: a listed run on your key costs 0
                 return dict(x, credits=0, **({"paid_by": "own-key"} if x["item"] == "model-run" else {}))
-            lines = [own(x) for x in lines]
+            lines = head + [own(x) for x in lines]  # a claim's lines are already own-key lines (claim_lines)
             out = {"credits": sum(x["credits"] for x in lines), "billing": "own-key", "lines": lines}
         if observations:
             used = self.storage.fresh_count(account, self.now() // DAY)
@@ -990,6 +1001,18 @@ class Witness:
                                                           "was called, nothing was signed or charged")
         if p.options["writer"] is not None:  # W1b: the record says the writer's vendor was kept out, and how many it dropped
             j["detail"] = dict(j["detail"], writer_vendor_excluded=True, writer_models_dropped=p.writer_dropped or 0)
+        if p.options["claim_source"] is not None:  # 1.3.0 (D122): the evidence item where the claim is published
+            rows = []
+            for i, e in enumerate(p.evidence):
+                if e["kind"] == "object":
+                    rows.append({"kind": "object", "sha256": e["sha256"]})
+                else:
+                    man = entries[i].get("manifest") if i < len(entries) and isinstance(entries[i], dict) else None
+                    man = man if isinstance(man, dict) else {}
+                    rows.append({"kind": "observation", "url": man.get("requested_url"), "final_url": man.get("final_url")})
+            same = sorted(set(j["detail"].get("same_document", [])) | set(same_document(rows, p.options["claim_source"])))
+            if same:
+                j["detail"] = dict(j["detail"], same_document=same, note=judge_supports.NOTE_SAME_DOCUMENT)
         res = methods.Result(j["finding"], j["detail"], j["vars"], reason=j["reason"])
         return res, rec, j["judgment"], j["model_runs"], j["raw"]
 
@@ -1579,8 +1602,9 @@ class Witness:
         p.writer_dropped, p.too_few = None, False
         if not p.method.mechanical:
             p.models = self._judge_checks(p, body.get("options") or {})
-        elif p.options["second_question"] or p.options["writer"] is not None:
-            raise WitnessError(422, "invalid-options", "options.second_question and options.writer: judge.supports only")
+        elif p.options["second_question"] or p.options["writer"] is not None or p.options["claim_source"] is not None:
+            raise WitnessError(422, "invalid-options", "options.second_question, options.writer and options.claim_source: "
+                                                       "judge.supports only")
         # the object-only idempotency rule (item 5): not for a method whose reading a model makes (match.image-text, NS-11): a
         # check whose models all failed must be askable again, and each answer counts as an attempt (judge.supports likewise)
         if p.method.mechanical and p.method.determinism != "model" and all(e["kind"] == "object" for e in p.evidence):
@@ -1605,7 +1629,8 @@ class Witness:
                "keep_evidence_days": o.get("keep_evidence_days", 0), "allow_provider": o.get("allow_provider", False),
                "accept_untrusted": o.get("accept_untrusted", False), "panel": o.get("panel", 1),
                "wait": o.get("wait", self.cfg.default_wait), "models": o.get("models"), "billing": o.get("billing"),
-               "second_question": o.get("second_question", False), "writer": self._writer(o["writer"]) if "writer" in o else None}
+               "second_question": o.get("second_question", False), "writer": self._writer(o["writer"]) if "writer" in o else None,
+               "claim_source": self._claim_source(o["claim_source"]) if "claim_source" in o else None}
         if "billing" in o and o["billing"] not in BILLING:
             raise WitnessError(422, "invalid-options", "options.billing: \"own-key\" (set by OneDroid) or absent")
         for k in ("keep", "allow_provider", "accept_untrusted", "second_question"):
@@ -1628,6 +1653,25 @@ class Witness:
                                                        "/v1/records/{id}/keep (envelope, disclosure for a private record, "
                                                        "keep_evidence_days and the evidence bytes)")
         return out
+
+    @staticmethod
+    def _claim_source(c):
+        """options.claim_source (judge.supports 1.3.0, D122): where the claim is published, exactly one of {"sha256": 64
+        lowercase hex} (an evidence object) or {"url": an http(s) URL} (an observation of that page). Anything else is 422
+        invalid-options."""
+        if not isinstance(c, dict) or len(c) != 1:
+            raise WitnessError(422, "invalid-options", "options.claim_source: exactly one of {sha256} or {url}")
+        if "sha256" in c:
+            if not isinstance(c["sha256"], str) or not HEX64.match(c["sha256"]):
+                raise WitnessError(422, "invalid-options", "options.claim_source.sha256: 64 lowercase hex")
+            return {"sha256": c["sha256"]}
+        if "url" in c:
+            try:
+                methods.check_url(c["url"], "options.claim_source.url")
+            except methods.ParamsError as e:
+                raise WitnessError(422, "invalid-options", str(e)) from None
+            return {"url": c["url"]}
+        raise WitnessError(422, "invalid-options", "options.claim_source: exactly one of {sha256} or {url}")
 
     @staticmethod
     def _writer(w):
@@ -1923,6 +1967,36 @@ class Witness:
             raise WitnessError(422, e.code, e.detail) from None
         except screen.ScreenUnavailable as e:
             raise WitnessError(503, "screening-unavailable", f"a public claim cannot be screened now ({e}); nothing was signed") from None
+
+
+def _url_key(u):
+    """A URL as same_document compares it: scheme and host lowercased, path and query kept as given; None when not a URL."""
+    if not isinstance(u, str):
+        return None
+    try:
+        s = urllib.parse.urlsplit(u)
+    except ValueError:
+        return None
+    if not s.scheme or not s.netloc:
+        return None
+    return (s.scheme.lower(), s.netloc.lower(), s.path, s.query)
+
+
+def same_document(rows, claim_source):
+    """judge.supports 1.3.0 (D122): the indices of the evidence rows options.claim_source names. An object row
+    ({"kind": "object", "sha256"}) matches {"sha256"}; an observation row ({"kind": "observation", "url", "final_url"?})
+    matches {"url"} when its requested or final URL is the same with scheme and host lowercased (path kept). None: []."""
+    if not isinstance(claim_source, dict):
+        return []
+    want_sha, want_url = claim_source.get("sha256"), _url_key(claim_source.get("url"))
+    out = []
+    for i, r in enumerate(rows):
+        if r.get("kind") == "object" and want_sha is not None and r.get("sha256") == want_sha:
+            out.append(i)
+        elif r.get("kind") == "observation" and want_url is not None and \
+                any(_url_key(r.get(k)) == want_url for k in ("url", "final_url")):
+            out.append(i)
+    return out
 
 
 def _index_of(p, e):

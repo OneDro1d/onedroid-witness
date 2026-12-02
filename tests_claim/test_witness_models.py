@@ -344,7 +344,7 @@ class ModelsRoute(Base):
         self.assertIn("ceil", u["rule"])
         self.assertIn("usage.cost", u["rule"])
         self.assertIn("own key", u["own_key"])
-        self.assertIn("price_factor", pl["listed_models"]["rule"])
+        self.assertIn("per claim", pl["listed_models"]["rule"])  # D122: the per-claim rule replaced the price_factor per run
 
 
 class DecisionModels(Base):
@@ -374,7 +374,7 @@ class DecisionModels(Base):
         self.assertEqual(run["questions_sha256"], js.decision_questions_sha256())
         self.assertEqual(j["questions_sha256"], js.decision_questions_sha256())
         self.assertEqual(run["quotes"], [])
-        self.assertEqual(out["price"]["credits"], 1 + 5)  # listed: 10 x price_factor 0.5
+        self.assertEqual(out["price"]["credits"], 10 + 2)  # D122 per claim: the floor 10 (no usage.cost) + the run fee 2
 
     def test_wm7_a_decision_answer_under_08_confidence_is_silent(self):
         self.fake.script("typesafe/jev-1.14", high(p=0.84, confidence=0.79))
@@ -401,7 +401,7 @@ class DecisionModels(Base):
             p, out = self.pred(judge_request(page=INJECTED, models=opt))
             self.assertEqual((p["finding"], p["reason"]), (None, "possible-injection"), opt)
             self.assertEqual(p["judgment"]["runs"], [])
-            self.assertEqual(out["price"]["lines"], [{"item": "check", "credits": 1}])
+            self.assertEqual(out["price"]["lines"], [{"item": "run-fee", "credits": 2}])  # D122 Q2: a stop before any model
         self.assertEqual(self.fake.model_requests(), [])
 
 
@@ -411,7 +411,7 @@ class Selection(Base):
         ids = ["acme/judge-1", "typesafe/jev-1.14", "acme/judge-2"]
         self.assertEqual([m["id"] for m in p["judgment"]["models"]], ids)
         self.assertEqual(p["options_used"]["models"], {"shape": "count", "count": 3, "require": 2, "ids": ids})
-        self.assertEqual(out["price"]["credits"], 1 + 10 + 5 + 20)
+        self.assertEqual(out["price"]["credits"], 10 + 2)  # D122: one floor and one run fee per claim, not per run
 
     def test_default_is_rank_one(self):
         p, _ = self.pred(judge_request())
@@ -427,7 +427,7 @@ class Selection(Base):
         p, out = self.pred(judge_request(models={"ids": order, "require": 2}))
         self.assertEqual([m["id"] for m in p["judgment"]["models"]], order)
         self.assertEqual([r["model"] for r in p["judgment"]["runs"]], order)
-        self.assertEqual([x["model"] for x in out["price"]["lines"][1:]], order)
+        self.assertEqual([x["item"] for x in out["price"]["lines"]], ["judgment", "run-fee"])  # D122: no per-run lines
         self.assertEqual(p["options_used"]["models"], {"shape": "ids", "ids": order, "require": 2, "max_credits_per_run": 50})
 
     def test_a_private_record_names_its_models_in_the_body_only(self):
@@ -483,10 +483,11 @@ class Unlisted(Base):
         self.assertEqual(p["outcome"], "SUPPORTED")
         self.assertEqual(p["judgment"]["models"][0]["id"], UNLISTED_CHAT)
         self.assertEqual(p["judgment"]["models"][0]["version"], UNLISTED_CHAT + "-2026-11-01")  # the model that answered
-        line = out["price"]["lines"][1]
-        self.assertEqual((line["item"], line["model"], line["credits"], line["unlisted"]), ("model-run", UNLISTED_CHAT, 28, True))
+        line = out["price"]["lines"][0]  # D122: the claim's judgment line (25.953 -> 26), then the run fee 2
+        self.assertEqual((line["item"], line["credits"]), ("judgment", 26))
         self.assertEqual(line["cost_usd"], 0.0123)
-        self.assertEqual(out["price"]["credits"], 1 + credits_of(0.0123))
+        self.assertEqual(out["price"]["lines"][1], {"item": "run-fee", "credits": 2})
+        self.assertEqual(out["price"]["credits"], credits_of(0.0123))
         self.assertEqual(len(self.fake.chat_requests()), 1)
 
     def test_an_unlisted_decision_model_by_its_output_modality(self):
@@ -496,18 +497,20 @@ class Unlisted(Base):
         self.assertEqual(self.fake.chat_requests(), [])
         self.assertEqual(p["judgment"]["models"][0], {"id": UNLISTED_DECISION, "provider": "Perplexity",
                                                       "version": "perplexity/pplx-decider-v1.2-20261101", "kind": "decision"})
-        self.assertEqual(out["price"]["lines"][1]["credits"], 12)
+        self.assertEqual(out["price"]["lines"], [{"item": "judgment", "credits": 10, "cost_usd": 0.00004}, {"item": "run-fee", "credits": 2}])
+        self.assertEqual(out["price"]["credits"], 12)
 
     def test_listed_and_unlisted_in_one_request(self):
         self.fake.costs[UNLISTED_CHAT] = 0.001
         p, out = self.pred(judge_request(models={"ids": [UNLISTED_CHAT, "acme/judge-2"], "require": 2}))
-        self.assertEqual([x["credits"] for x in out["price"]["lines"]], [1, 12, 20])
-        self.assertNotIn("unlisted", out["price"]["lines"][2])
+        self.assertEqual([x["credits"] for x in out["price"]["lines"]], [10, 2])  # D122: max(10, 2.11 -> 3) + 2
+        self.assertEqual([x["item"] for x in out["price"]["lines"]], ["judgment", "run-fee"])
+        self.assertFalse(any("unlisted" in x for x in out["price"]["lines"]))
 
     def test_charge_never_above_the_cap(self):
         self.fake.costs[UNLISTED_CHAT] = 0.5
         _, out = self.pred(judge_request(models={"ids": [UNLISTED_CHAT], "max_credits_per_run": 20}))
-        self.assertEqual(out["price"]["lines"][1]["credits"], 20)
+        self.assertEqual(out["price"]["lines"][0]["credits"], 20)
 
     def test_wm7_over_the_cap_is_refused_before_any_call_with_no_charge(self):
         out = self.refused(judge_request(models={"ids": ["acme/judge-1", EXPENSIVE]}), 422, "model-over-cap")
@@ -519,7 +522,8 @@ class Unlisted(Base):
     def test_a_raised_cap_lets_it_run(self):
         self.fake.costs[EXPENSIVE] = 0.4
         _, out = self.pred(judge_request(models={"ids": [EXPENSIVE], "max_credits_per_run": 1000}))
-        self.assertEqual(out["price"]["lines"][1]["credits"], 846)
+        self.assertEqual(out["price"]["lines"], [{"item": "judgment", "credits": 844, "cost_usd": 0.4}, {"item": "run-fee", "credits": 2}])
+        self.assertEqual(out["price"]["credits"], 846)
 
     def test_own_key_unlisted_runs_pay_the_run_fee_only(self):
         self.fake.costs[UNLISTED_CHAT] = 0.0123
@@ -527,10 +531,8 @@ class Unlisted(Base):
         body["options"]["billing"] = "own-key"
         p, out = self.pred(body, headers={"X-Witness-Model-Key": OWN_KEY})
         self.assertEqual(out["price"]["billing"], "own-key")
-        self.assertEqual(out["price"]["lines"], [
-            {"item": "check", "credits": 0},
-            {"item": "model-run", "model": UNLISTED_CHAT, "credits": 2, "unlisted": True, "paid_by": "own-key"},
-            {"item": "model-run", "model": "acme/judge-1", "credits": 0, "paid_by": "own-key"}])
+        self.assertEqual(out["price"]["lines"], [  # D122: the judgment on the caller's key, the claim's run fee
+            {"item": "judgment", "credits": 0, "paid_by": "own-key"}, {"item": "run-fee", "credits": 2}])
         self.assertEqual(out["price"]["credits"], 2)
         self.assertEqual({r["authorization"] for r in self.fake.chat_requests()}, {f"Bearer {OWN_KEY}"})
         self.assertNotIn(OWN_KEY, json.dumps(out))
@@ -542,7 +544,7 @@ class OldShapeStillServes(Base):
     def test_old_configmap_and_count_require_callers(self):
         p, out = self.pred(judge_request(models={"count": 3, "require": 2}))
         self.assertEqual([m["id"] for m in p["judgment"]["models"]], [e["id"] for e in OLD_SHAPE])
-        self.assertEqual(out["price"]["credits"], 31)
+        self.assertEqual(out["price"]["credits"], 12)  # D122: one floor (10) and one run fee (2) per claim
         code, doc, _ = self.s.call("GET", "/v1/models", key=None)
         self.assertEqual([(m["rank"], m["kind"], m["rank_note"]) for m in doc["models"]],
                          [(1, "chat", None), (2, "chat", None), (3, "chat", None)])
