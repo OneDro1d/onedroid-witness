@@ -2161,8 +2161,8 @@ Source: trilix's design `ideas/brief-gaps-design-2026-12-02/WITNESS.md` W1 (brie
      fake); the real dev check runs on Michal's spend decision.
 231. **Coverage is checked in code, not left to the prompt** (trilix's holdout on 1a2f6b7, 2 of 5 passed; supersedes the
      "a model can still leave a fact out" of decision 226). (1) After a supporting chat run lists its facts, every stretch
-     of the statement outside the union of its fact spans that holds a content word (any digit, or a word of 3 or more
-     letters that is not a joining word, `JOINING_WORDS`) is a fact not shown: it is recorded in that run's `unlisted`
+     of the statement outside the union of its fact spans that holds a content word (any word that is not a joining word,
+     `JOINING_WORDS`, short ones too: "no" or "EU" can be the claim; a word with a digit always) is a fact not shown: it is recorded in that run's `unlisted`
      (`{start, end}`, trimmed to its first and last content word) and goes into `uncovered`. Joining words and
      punctuation left out are no fact. This leans to `judged-partly-supported` when a model splits the statement loosely,
      never toward `judged-supports`. (2) A facts list longer than `MAX_FACTS` (20) is no usable list (`no-facts`), never a

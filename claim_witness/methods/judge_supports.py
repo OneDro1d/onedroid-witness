@@ -541,8 +541,9 @@ JOINING_WORDS = frozenset(
 
 
 def _content_word(w):
-    """A word that carries part of a fact: any digit, or 3 or more letters and not a joining word."""
-    return any(c.isdigit() for c in w) or (len(w) >= 3 and w.casefold() not in JOINING_WORDS)
+    """A word that carries part of a fact: any word that is not a joining word (short ones too: "no", "EU" can be the
+    claim, trilix's variants on f6b2f9c); a word with a digit always."""
+    return any(c.isdigit() for c in w) or w.casefold() not in JOINING_WORDS
 
 
 def unlisted_spans(statement, facts):
