@@ -213,6 +213,15 @@ and ships in the methods tarball. `claim_witness/judge.py` makes the model calls
   one decision model (`typesafe/jev-1.14`). It is not a measured ranking: the ranking and the `rank_note`s come from the
   measurement of DESIGN M-20261127-WITNESS-MODELS.
 
+  `options.cascade` (judge.supports 1.4.0, decision 242) reads its models from ConfigMap `claim-witness-judge-cascade` (key
+  `cascade.json`) at `/etc/claim-witness/judge-cascade/cascade.json` (`WITNESS_JUDGE_CASCADE_FILE`), an optional volume.
+  `k8s/claim-witness-judge-cascade.json` is the measured D119/D120 cascade; the manifest holds names only, so:
+
+  ```
+  kubectl -n witness-dev create configmap claim-witness-judge-cascade \
+    --from-file=cascade.json=k8s/claim-witness-judge-cascade.json
+  ```
+
 The tests never call a model. `tests_claim/fake_models.py` is a local OpenAI-compatible server on 127.0.0.1, which
 `test_judge_unit.py`, `test_judge_api.py` and the Postgres end-to-end test in `test_storage.py` use.
 
@@ -2411,3 +2420,42 @@ trilix's probes H8 and H9 on PR #9 (optional, not blocking).
      observation lines are priced as before. Existing price tests moved from per-run lines to the judgment + run-fee lines
      (test_witness_pricing, test_witness_models, test_judge_api, test_integration, test_own_key, test_witness_reasoning,
      test_judge_writer_vendor). Tests: `PricePerClaim`, `test_1_through_the_api_nothing_left_no_model_run_fee_only`.
+242. **The cascade is an option (judge.supports 1.4.0, library 1.17.0, D122 PR 2): `options.cascade: true` runs the measured
+     D119/D120 cascade instead of `options.models`.** Config: `WITNESS_JUDGE_CASCADE_FILE`, exactly `{"stage1": [3 distinct
+     decision model ids], "stage2": id, "stage3": id}`, plain OpenRouter ids (routers, aliases and variants refused); on dev
+     the ConfigMap `claim-witness-judge-cascade` made from `k8s/claim-witness-judge-cascade.json` (`k8s/claim-dev.yaml` holds
+     names only and no ConfigMap, as for the model list); unset or absent (the volume is optional) means `options.cascade` answers 503
+     `cascade-not-configured`, as it does without `WITNESS_JUDGE_CHECK_MODEL`; a file that is there but invalid stops the
+     process. The rule is pure, in the tarball (`judge_supports.run_cascade`; `Judge.run_cascade` only calls the models).
+     Stage 1: the three decision models (in parallel) and one check call by the check model, SHOWS
+     (`prompts/judge.supports-1.4.0-shows.txt`) when all three agree on judged-contradicted, else the exception prompt. Stage 1
+     closes only when all three ran with note ok, agree, and the check answered with no verified quote: judged-supports
+     (SUPPORTED), judged-contradicted (NOT_SUPPORTED), judged-silent (CANNOT_WITNESS). A failed or unparseable check, or the
+     direction's field not a list, never lets Stage 1 close (an answer without the field holds no quote). Stage 2
+     (`-stage.txt`, the D119 STAGE_TASK) closes when its verdict agrees with the Stage 1 majority (supports -> judged-supports,
+     partly and contradicts -> judged-contradicted, silent -> judged-silent; no majority: any verdict agrees), no quote is
+     rejected and it has a verified quote (or is silent). Else Stage 3: the stage prompt + `-others.txt` + what the earlier
+     readers said (each Stage 1 model's finding, Stage 2's verdict and its verified quotes as text, the D120 `said`): no
+     verdict -> no finding, `cascade-failed`; a non-silent verdict without a verified quote or with a rejected one -> no
+     finding, `judges-disagree`; else supports/partly/contradicts/silent -> judged-supports / judged-partly-supported /
+     judged-contradicted / judged-silent. Stage 2 and 3 ask with max_tokens 4096 (as measured). Refused, 422 invalid-options,
+     nothing run or charged: with `options.models` or `panel`, with `second_question`, on an assertion-false claim.
+     `options.writer` (Q5): every cascade model of the writer's maker is skipped and recorded `skipped: true`; a skipped
+     Stage 1 model means Stage 1 cannot close; Stage 2 and 3 both skipped (or Stage 3 skipped after Stage 2 did not close) is
+     no finding, `cascade-no-reader` (two new reasons in `schemas.NULL_REASONS`). The check model is not skipped (as in
+     option A). `judgment.cascade` = {closed_at (the last stage reached), stages [{stage, model, version, finding, note,
+     verified [{source, start, end}], rejected, raw_output_sha256, skipped?}], check {direction, state, model, version,
+     prompt_sha256, raw_output_sha256, verified, rejected}, prompt_sha256 {stage, others}, questions_sha256}; the rest of
+     `judgment` is models (in call order), rubric_version, sampling, injection_flags, input_sha256, questions_sha256. No
+     prose anywhere: the models' holds_for, what_it_limits, missing and note are parsed away, and no cascade or check raw
+     output goes to the 24 h judge-output store (Q4). `options_used` = {accept_untrusted, allow_provider, cascade: true,
+     writer?, claim_source?} (no `models`: the cascade fixes them); a plain call's has no cascade key. Price: decision 241 over
+     every call made (Stage 1 x3, the check, Stage 2, Stage 3); these models are the witness's choice, so a cascade call made
+     on its key keeps the claim's floor of 10 even when it failed, and has no caller cap; own key: judgment 0 + run fee 2. A
+     plain call is 1.3.0's in every byte but the version: the 1.3.0 prompt files are renamed to 1.4.0 byte for byte (same
+     hashes). GET /v1/methods: judge.supports lists `cascade` {stage1, stage2, stage3} (null when not configured) and
+     `stage_prompt_sha256`, `others_prompt_sha256`, `shows_prompt_sha256`. `js.decide(..., cascade_outputs={stage1, check,
+     stage2, stage3})` replays it; the vectors replay seven cascades (closing at each stage, judges-disagree,
+     cascade-failed, a broken check). The price texts already say "every model call made for the claim"; LISTED_RULE's
+     parenthesis names the cascade's calls too. Tests: `tests_claim/test_d122_cascade.py` (RED d7df877 + 144a4cc),
+     `tests_claim/test_d122_cascade_ops.py` (the manifest's env and optional mount, and the cascade file it names).
