@@ -165,6 +165,28 @@ class WriterMaker(_Stack, unittest.TestCase):
         self.assertEqual(self.asked(), ["acme/judge-1"])
         self.assertEqual(p["options_used"]["writer"]["maker"], "anthropic")
 
+    def test_an_openrouter_alias_with_a_leading_tilde_names_its_maker(self):
+        # trilix's holdout on 4146c6a: "~anthropic/..." is OpenRouter's alias form
+        p = self.predicate(["anthropic/claude-judge-1", "acme/judge-1"],
+                           {"vendor": "openrouter", "model": "~anthropic/claude-sonnet-latest"})
+        self.assertEqual(self.asked(), ["acme/judge-1"])
+        self.assertEqual(p["options_used"]["writer"]["maker"], "anthropic")
+        self.assertEqual(p["options_used"]["writer"]["excluded"], ["anthropic", "openrouter"])
+
+    def test_the_strings_indie_records(self):
+        # talos (w1b-writer-vendor-strings): Indie records prices.NormModel(message.model), a bare id with no "/", keeps a
+        # ":fast" price key, and sends vendor "anthropic" beside it
+        for model in ("claude-opus-5-5", "claude-opus-5-5:fast", "claude-opus-5-5[1m]"):
+            for vendor in ("anthropic", "openrouter"):
+                with self.subTest(model=model, vendor=vendor):
+                    before = len(self.asked())
+                    p = self.predicate(["anthropic/claude-judge-1", "acme/judge-1"], {"vendor": vendor, "model": model})
+                    self.assertEqual(p["options_used"]["writer"]["maker"], "anthropic")
+                    self.assertIn("anthropic", p["options_used"]["writer"]["excluded"])
+                    self.assertEqual([m["id"] for m in p["judgment"]["models"]], ["acme/judge-1"])
+                    self.assertEqual(p["detail"]["writer_models_dropped"], 1)
+                    self.assertEqual(len(self.asked()) - before, 1)
+
     def test_an_unknown_bare_model_keeps_the_vendor_as_maker(self):
         p = self.predicate(["anthropic/claude-judge-1", "acme/judge-1"], {"vendor": "acme", "model": "widget-9"})
         self.assertEqual(self.asked(), ["anthropic/claude-judge-1"])
