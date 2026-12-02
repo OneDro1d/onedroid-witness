@@ -2216,8 +2216,10 @@ Source: trilix's pin spec D107 draft 2, P3 "storage first" (`ideas/d107-pin-spec
      (1) `claim_witness/blobs.py`: one `BlobStore` contract (`put`, `get` -> None when absent, `delete`, `list`) with
      `MemoryBlobStore`, `DirBlobStore` and `AzureBlobStore` (Blob REST over urllib, an Entra ID bearer token from the pod's
      workload identity, `x-ms-version` 2023-11-03; no SDK, no account key). `WITNESS_BLOB_URL` unset = no store and today's
-     behaviour; an http(s) URL needs `AZURE_TENANT_ID`, `AZURE_CLIENT_ID` and `AZURE_FEDERATED_TOKEN_FILE` (the workload
-     identity webhook sets them) or the API refuses to start; `file:///path` = a directory. (2) Key
+     behaviour; an https:// URL needs `AZURE_TENANT_ID`, `AZURE_CLIENT_ID` and `AZURE_FEDERATED_TOKEN_FILE` (the workload
+     identity webhook sets them) or the API refuses to start; `file:///path` = a directory; any other scheme, http://
+     included, stops the start naming the variable, because every store request carries the bearer token (trilix's
+     holdout, fix 3). (2) Key
      `obs/<observation id>/<name>`; the bytes are exactly what the row held: sealed boxes for a private observation, so
      custody (BD1) does not change and the store never sees a private file in clear. (3) Migration 011: `sha256`, `size`,
      `in_blob` on `observation_files`, `data` nullable, CHECK `in_blob OR data IS NOT NULL`. (4) The move puts each file,
@@ -2231,7 +2233,11 @@ Source: trilix's pin spec D107 draft 2, P3 "storage first" (`ideas/d107-pin-spec
      recorded sha256; a missing or altered blob, or an unreachable store, answers 503 `evidence-store-unavailable` naming
      the file, for the file and for the bundle, never a reply with the file left out. A single-file GET reads only that
      file. (6) Deleting an observation deletes its blobs first; if that fails the request answers 503 and the row stays,
-     so no answer says "deleted" while bytes remain; with soft delete on the account the encrypted files stay recoverable
+     so no answer says "deleted" while bytes remain. An owner delete of a private record deletes its observations' blobs
+     BEFORE any database row (kept evidence, index, shares, jobs, observations); a store failure there answers 503
+     `evidence-store-unavailable`, the record is not deleted, every row stays and no receipt is stored, and the same
+     DELETE succeeds once the store is back (trilix's holdout, fixes 1 and 2: before, shares were deleted and the answer
+     was 500 `commit-failed`). With soft delete on the account the encrypted files stay recoverable
      for its window, and the delete answer says so under `kept` (`WITNESS_BLOB_RECOVERY_DAYS`, default 7, change C). The
      account has versioning on and prod keeps a second copy (the infrastructure, design section 3), because moved files
      leave the daily database dumps. Not in this step (they need the pin kind P1 and P4): pins kept by

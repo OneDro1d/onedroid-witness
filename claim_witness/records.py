@@ -36,6 +36,7 @@ from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from . import archived, crypto, dsse, ids, jcs, methods, ndim, tarball
 from .schemas import CLAIM_TYPE
 from .service import WitnessError, iso
+from .storage import EvidenceStoreUnavailable
 
 DAY = 86400
 HEX64 = re.compile(r"^[0-9a-f]{64}$")
@@ -490,19 +491,29 @@ class Records:
     def _delete_commit(self, account, rid, row):
         d = self._disclosure(row)
         had_evidence = row["evidence_key_box"] is not None
+        mine = []  # the owner's private observations this record relied on: (id, has a file in the blob store)
+        for r in ((d or {}).get("body") or {}).get("relied_on") or []:
+            o = self.st.get_observation(r.get("id")) if isinstance(r, dict) else None
+            if o is not None and o["visibility"] == "private" and o["account"] == account:
+                mine.append((o["id"], any(f["in_blob"] for f in self.st.observation_file_rows(o["id"]).values())))
+        # P3 (trilix holdout fix 1): the blobs go FIRST, before any database row. A store that fails here leaves every row
+        # as it was, and the 503 is raised as a WitnessError so receipted() stores no receipt: nothing was done.
+        for oid, _ in mine:
+            try:
+                self.st.delete_observation_blobs(oid)
+            except EvidenceStoreUnavailable:
+                raise WitnessError(503, "evidence-store-unavailable",
+                                   f"the evidence store did not answer while deleting observation {oid}'s files: the record "
+                                   "was not deleted and its shares, index and observation rows are unchanged (stored files "
+                                   "deleted before the failure stay deleted); try again later") from None
         n_ev = self.st.delete_kept_evidence(rid)
         n_idx = self.st.delete_index(rid)
         n_sh = self.st.delete_shares(rid)
         n_jobs = self.st.delete_jobs_for_record(rid)
-        n_obs, gone_obs, n_store = 0, [], 0
-        for r in ((d or {}).get("body") or {}).get("relied_on") or []:
-            o = self.st.get_observation(r.get("id")) if isinstance(r, dict) else None
-            if o is not None and o["visibility"] == "private" and o["account"] == account:
-                in_store = any(f["in_blob"] for f in self.st.observation_file_rows(o["id"]).values())
-                self.st.delete_observation(o["id"])
-                gone_obs.append(o["id"])
-                n_obs += 1
-                n_store += in_store
+        gone_obs = [oid for oid, _ in mine]
+        for oid in gone_obs:
+            self.st.delete_observation_row(oid)
+        n_obs, n_store = len(mine), sum(1 for _, in_store in mine if in_store)
         self.w.graph.record_deleted(rid, gone_obs)  # B7: its edges, and the private observations' nodes and edges
         now = self.now()
         self.st.update_kept(rid, wrapped_key=None, body_box=None, evidence_key_box=None, deleted_at=now,

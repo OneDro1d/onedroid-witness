@@ -137,14 +137,20 @@ class Storage:
     def delete_observation(self, obs_id):
         """Blobs first, then the row: a crash between leaves a row whose files read as unavailable, never a blob that no
         row names (the orphan sweep would still find one). A blob delete that fails raises; the row stays."""
-        from .blobs import BlobError
-        if self.blobs is not None:
-            try:
-                for key in self.blobs.list(f"obs/{obs_id}/"):
-                    self.blobs.delete(key)
-            except BlobError:
-                raise EvidenceStoreUnavailable(f"obs/{obs_id}", action="delete") from None
+        self.delete_observation_blobs(obs_id)
         self.delete_observation_row(obs_id)
+
+    def delete_observation_blobs(self, obs_id):
+        """An observation's blobs only (no store: nothing to do). A failure raises EvidenceStoreUnavailable; a retry after a
+        partial delete lists only what is left."""
+        from .blobs import BlobError
+        if self.blobs is None:
+            return
+        try:
+            for key in self.blobs.list(f"obs/{obs_id}/"):
+                self.blobs.delete(key)
+        except BlobError:
+            raise EvidenceStoreUnavailable(f"obs/{obs_id}", action="delete") from None
 
     def sweep_kept_to_blobs(self, limit=200):
         from .blobs import BlobError

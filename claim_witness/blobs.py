@@ -246,13 +246,17 @@ class AzureBlobStore(BlobStore):
 
 
 def from_env(env=os.environ):
-    """WITNESS_BLOB_URL unset: None (files stay in the database). An http(s) URL: AzureBlobStore with the workload identity.
-    file:///path: DirBlobStore."""
+    """WITNESS_BLOB_URL unset: None (files stay in the database). An https:// URL: AzureBlobStore with the workload
+    identity. file:///path: DirBlobStore. Any other scheme (http:// would send the bearer token in clear) stops the start."""
     url = (env.get("WITNESS_BLOB_URL") or "").strip()
     if not url:
         return None
-    if url.startswith("file://"):
+    scheme = urllib.parse.urlsplit(url).scheme.lower()
+    if scheme == "file":
         return DirBlobStore(urllib.parse.urlsplit(url).path)
+    if scheme != "https":
+        raise SystemExit(f"WITNESS_BLOB_URL must be an https:// or file:// URL, not {scheme or 'a URL without a scheme'}://...: "
+                         "the store is read with a bearer token, never over plain http")
     token = WorkloadIdentityToken.from_env(env)
     if token is None:
         raise SystemExit("WITNESS_BLOB_URL is set but the workload identity is not (AZURE_TENANT_ID, AZURE_CLIENT_ID, "

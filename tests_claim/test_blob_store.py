@@ -270,7 +270,7 @@ class Broken(Base, unittest.TestCase):
         self.assertEqual(len(st.shares_of(rid)), 1, "a share was deleted by a delete that answered 503")
         self.assertIsNone(st.get_kept(rid)["deleted_at"])
         self.assertIsNotNone(st.get_observation(oid))
-        self.assertEqual(self.keys_of(oid), keys)
+        self.assertEqual(sorted(k for k in self.blob.data if k.startswith(f"obs/{oid}/")), keys)  # list() is down here
         self.assertEqual(len(st.action_receipts("record", rid)), receipts, "a 503 that did nothing leaves no receipt")
         del self.blob.list, self.blob.delete  # the store is back: the same delete now goes through
         code, out, _ = self.s.call("DELETE", f"/v1/records/{rid}", key=A)
