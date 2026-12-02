@@ -29,6 +29,7 @@ class FakeNotary:
         self.profile = profile  # own key: the own-tier client is a notary with profile hash/1-own (lab-qbft only)
         self.chains = list(chains) if chains else [chain]
         self.offsets = dict(offsets or {})  # P5: seconds added to one chain's block_time (lab-qbft landing earlier, as on r8)
+        self.no_time = set()  # chains whose landed anchor has block_time None (notary.py stores None when it cannot read it)
         self.calls, self.fail = [], False
 
     def seal(self, over_hex):
@@ -41,7 +42,8 @@ class FakeNotary:
             tx = "0x" + hashlib.sha256(b"tx|" + c.encode() + b"|" + over_hex.encode()).hexdigest() if c != self.chains[0] else \
                 "0x" + hashlib.sha256(b"tx|" + over_hex.encode()).hexdigest()
             anchors.append({"chain": c, "state": "landed", "tx_hash": tx, "block": 1000 + len(self.calls),
-                            "block_time": _iso(self.clock() + self.delay_s + self.offsets.get(c, 0)), "explorer_url": None,
+                            "block_time": None if c in self.no_time else
+                            _iso(self.clock() + self.delay_s + self.offsets.get(c, 0)), "explorer_url": None,
                             "final": self.final})
         return {"status": "landed", "profile": self.profile, "over": "sha256:" + over_hex, "key": over_hex,
                 "anchors": anchors, "reason": None}
