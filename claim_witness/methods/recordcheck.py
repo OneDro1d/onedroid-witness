@@ -154,7 +154,11 @@ def _landed_times(seal, public):
 
 def anchor_time(seal):
     """The record's time: the earliest landed block_time on a PUBLIC chain (UTC string), else None (pending, absent, not
-    landed, or sealed on OneDroid's own chain only: "no public time")."""
+    landed, or sealed on OneDroid's own chain only: "no public time"). None too when any public anchor breaks the seal
+    (public_time_broken): one rule for every reader, so the view and record.disclose never show a time record.valid and
+    witness-verify reject (trilix H12)."""
+    if public_time_broken(seal):
+        return None
     times = _landed_times(seal, public=True)
     return times[0] if times else None
 
@@ -180,6 +184,15 @@ def public_not_landed(seal):
     notary = notary if isinstance(notary, dict) else {}
     return any(isinstance(a, dict) and a.get("chain") in PUBLIC_CHAINS and not (a.get("state") == "landed" and a.get("tx_hash"))
                for a in notary.get("anchors") or [])
+
+
+def public_time_broken(seal):
+    """True when a public-chain anchor breaks the seal: it did not land with a transaction (not-landed, 236) or it landed
+    without a readable block_time (block-time, 234). Either fails record.valid and witness-verify, whatever other public anchor
+    landed with a time, so no reader may take a time from that seal."""
+    if public_not_landed(seal):
+        return True
+    return any(a.get("chain") in PUBLIC_CHAINS and not utc(a.get("block_time")) for a in landed_anchors(seal))
 
 
 def own_only(seal):
