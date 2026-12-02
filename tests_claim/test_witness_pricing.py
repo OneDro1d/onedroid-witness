@@ -202,38 +202,38 @@ class ListedAtCost(Base):
         for cost in (0, 0.00005, 0.0047):
             self.fake.costs["acme/judge-1"] = cost
             _, out = self.pred(judge_request(models={"ids": ["acme/judge-1"]}))
-            self.assertEqual(out["price"]["lines"][1], {"item": "model-run", "model": "acme/judge-1", "credits": 10,
-                                                        "cost_usd": cost}, cost)
-            self.assertEqual(out["price"]["credits"], 11)
+            # D122 (per claim): the judgment line, max(10, ...), and the run fee 2
+            self.assertEqual(out["price"]["lines"], [{"item": "judgment", "credits": 10, "cost_usd": cost},
+                                                     {"item": "run-fee", "credits": 2}], cost)
+            self.assertEqual(out["price"]["credits"], 12)
 
     def test_listed_run_cost_0006_is_13(self):
         self.fake.costs["acme/judge-1"] = 0.006
         _, out = self.pred(judge_request(models={"ids": ["acme/judge-1"]}))
-        self.assertEqual(out["price"]["lines"][1], {"item": "model-run", "model": "acme/judge-1", "credits": 13,
-                                                    "cost_usd": 0.006})
-        self.assertEqual(out["price"]["credits"], 14)
+        self.assertEqual(out["price"]["lines"], [{"item": "judgment", "credits": 13, "cost_usd": 0.006}, {"item": "run-fee", "credits": 2}])
+        self.assertEqual(out["price"]["credits"], 15)
 
     def test_listed_without_cost_is_the_minimum(self):
         _, out = self.pred(judge_request(models={"ids": ["acme/judge-1", "acme/judge-2"]}))
-        self.assertEqual(out["price"]["lines"][1:], [{"item": "model-run", "model": "acme/judge-1", "credits": 10},
-                                                     {"item": "model-run", "model": "acme/judge-2", "credits": 20}])
+        # D122: one floor per claim (10), not one per run; no usage.cost reported, so no cost_usd shown
+        self.assertEqual(out["price"]["lines"], [{"item": "judgment", "credits": 10}, {"item": "run-fee", "credits": 2}])
 
     def test_listed_failed_run_is_the_minimum(self):
         self.fake.script("acme/judge-1", fm.status(502))
         _, out = self.pred(judge_request(models={"ids": ["acme/judge-1"]}))
-        self.assertEqual(out["price"]["lines"][1], {"item": "model-run", "model": "acme/judge-1", "credits": 10})
+        self.assertEqual(out["price"]["lines"][0], {"item": "judgment", "credits": 10})
 
     def test_listed_decision_model_at_cost_and_without(self):
         _, out = self.pred(judge_request(models={"ids": ["typesafe/jev-1.14"]}))
-        self.assertEqual(out["price"]["lines"][1]["credits"], 5)  # factor 0.5, no usage.cost
+        self.assertEqual(out["price"]["lines"][0]["credits"], 10)  # no usage.cost: the claim's floor (D122), not 10 x 0.5
         self.fake.costs["typesafe/jev-1.14"] = 0.006
         _, out = self.pred(judge_request(models={"ids": ["typesafe/jev-1.14"]}))
-        self.assertEqual(out["price"]["lines"][1]["credits"], 13)
+        self.assertEqual(out["price"]["lines"][0]["credits"], 13)
 
     def test_listed_has_no_cap(self):
         self.fake.costs["acme/judge-1"] = 0.4
         _, out = self.pred(judge_request(models={"ids": ["acme/judge-1"], "max_credits_per_run": 12}))
-        self.assertEqual(out["price"]["lines"][1]["credits"], 844)
+        self.assertEqual(out["price"]["lines"][0]["credits"], 844)
 
     def test_the_shared_listed_spec_carries_no_cost_after_a_run(self):
         self.fake.costs["acme/judge-1"] = 0.006
@@ -243,16 +243,16 @@ class ListedAtCost(Base):
             self.assertIsNone(m.charged, m.id)
         del self.fake.costs["acme/judge-1"]
         _, out = self.pred(judge_request(models={"ids": ["acme/judge-1"]}))
-        self.assertEqual(out["price"]["lines"][1], {"item": "model-run", "model": "acme/judge-1", "credits": 10})
+        self.assertEqual(out["price"]["lines"][0], {"item": "judgment", "credits": 10})
 
     def test_own_key_listed_runs_stay_0_with_no_cost_shown(self):
         self.fake.costs["acme/judge-1"] = 0.006
         body = judge_request(models={"ids": ["acme/judge-1"]})
         body["options"]["billing"] = "own-key"
         _, out = self.pred(body, headers={"X-Witness-Model-Key": OWN_KEY})
-        self.assertEqual(out["price"], {"credits": 0, "billing": "own-key", "lines": [
-            {"item": "check", "credits": 0},
-            {"item": "model-run", "model": "acme/judge-1", "credits": 0, "paid_by": "own-key"}]})
+        # D122: the judgment line stays 0 with no cost shown; the claim's run fee stays
+        self.assertEqual(out["price"], {"credits": 2, "billing": "own-key", "lines": [
+            {"item": "judgment", "credits": 0, "paid_by": "own-key"}, {"item": "run-fee", "credits": 2}]})
 
 
 class UnlistedAtCost(Base):
@@ -264,19 +264,20 @@ class UnlistedAtCost(Base):
     def test_unlisted_0001_is_12(self):
         self.fake.costs[UNLISTED_CHAT] = 0.001
         _, out = self.pred(judge_request(models={"ids": [UNLISTED_CHAT]}))
-        self.assertEqual(out["price"]["lines"][1], {"item": "model-run", "model": UNLISTED_CHAT, "credits": 12,
-                                                    "unlisted": True, "cost_usd": 0.001})
-        self.assertEqual(out["price"]["credits"], 13)
+        # D122: max(10, 2.11 -> 3) = 10, + the run fee 2 = 12
+        self.assertEqual(out["price"]["lines"], [{"item": "judgment", "credits": 10, "cost_usd": 0.001}, {"item": "run-fee", "credits": 2}])
+        self.assertEqual(out["price"]["credits"], 12)
 
     def test_unlisted_003_with_cap_50_is_50(self):
         self.fake.costs[UNLISTED_CHAT] = 0.03
         _, out = self.pred(judge_request(models={"ids": [UNLISTED_CHAT], "max_credits_per_run": 50}))
-        self.assertEqual(out["price"]["lines"][1]["credits"], 50)
+        self.assertEqual(out["price"]["lines"][0]["credits"], 50)
 
     def test_unlisted_decision_at_tiny_cost_is_12(self):
         self.fake.costs[UNLISTED_DECISION] = 0.00004
         _, out = self.pred(judge_request(models={"ids": [UNLISTED_DECISION]}))
-        self.assertEqual(out["price"]["lines"][1]["credits"], 12)
+        self.assertEqual(out["price"]["lines"], [{"item": "judgment", "credits": 10, "cost_usd": 0.00004}, {"item": "run-fee", "credits": 2}])
+        self.assertEqual(out["price"]["credits"], 12)
 
     def test_cap_11_is_refused_at_selection(self):
         out = self.refused(judge_request(models={"ids": [UNLISTED_CHAT], "max_credits_per_run": 11}), 422, "invalid-request")
@@ -286,7 +287,8 @@ class UnlistedAtCost(Base):
     def test_cap_12_runs(self):
         self.fake.costs[UNLISTED_CHAT] = 0.001
         _, out = self.pred(judge_request(models={"ids": [UNLISTED_CHAT], "max_credits_per_run": 12}))
-        self.assertEqual(out["price"]["lines"][1]["credits"], 12)
+        self.assertEqual(out["price"]["lines"], [{"item": "judgment", "credits": 10, "cost_usd": 0.001}, {"item": "run-fee", "credits": 2}])
+        self.assertEqual(out["price"]["credits"], 12)
 
     def test_failed_unlisted_run_is_the_run_fee(self):
         self.fake.script(UNLISTED_CHAT, fm.status(502))
@@ -295,12 +297,15 @@ class UnlistedAtCost(Base):
 
     def test_unlisted_answer_without_cost_is_the_new_estimate(self):
         # ~850 prompt tokens x 1e-7 + 1024 x 3e-7 = ~US$0.00039 x 2110 = 0.83 -> 1, floor 10, + 2
+        # D122: the estimate less its run fee (10) in the judgment line, + the claim's run fee 2 = 12
         _, out = self.pred(judge_request(models={"ids": [UNLISTED_CHAT]}))
-        self.assertEqual(out["price"]["lines"][1]["credits"], 12)
+        self.assertEqual(out["price"]["lines"], [{"item": "judgment", "credits": 10}, {"item": "run-fee", "credits": 2}])
+        self.assertEqual(out["price"]["credits"], 12)
 
     def test_unlisted_answer_without_cost_never_above_the_cap(self):
         _, out = self.pred(judge_request(models={"ids": [MID], "max_credits_per_run": 1000}))
-        self.assertEqual(out["price"]["lines"][1]["credits"], 67)
+        self.assertEqual(out["price"]["lines"], [{"item": "judgment", "credits": 65}, {"item": "run-fee", "credits": 2}])  # D122: 65 + 2
+        self.assertEqual(out["price"]["credits"], 67)
 
     def test_over_cap_uses_the_new_estimate(self):
         out = self.refused(judge_request(models={"ids": [MID]}), 422, "model-over-cap")
@@ -311,22 +316,24 @@ class UnlistedAtCost(Base):
     def test_a_raised_cap_lets_the_expensive_one_run(self):
         self.fake.costs[EXPENSIVE] = 0.4
         _, out = self.pred(judge_request(models={"ids": [EXPENSIVE], "max_credits_per_run": 1000}))
-        self.assertEqual(out["price"]["lines"][1]["credits"], 846)
+        self.assertEqual(out["price"]["lines"], [{"item": "judgment", "credits": 844, "cost_usd": 0.4}, {"item": "run-fee", "credits": 2}])
+        self.assertEqual(out["price"]["credits"], 846)
 
     def test_own_key_unlisted_is_the_run_fee_only(self):
         self.fake.costs[UNLISTED_CHAT] = 0.03
         body = judge_request(models={"ids": [UNLISTED_CHAT]})
         body["options"]["billing"] = "own-key"
         _, out = self.pred(body, headers={"X-Witness-Model-Key": OWN_KEY})
-        self.assertEqual(out["price"]["lines"][1], {"item": "model-run", "model": UNLISTED_CHAT, "credits": 2,
-                                                    "unlisted": True, "paid_by": "own-key"})
+        self.assertEqual(out["price"]["lines"], [{"item": "judgment", "credits": 0, "paid_by": "own-key"}, {"item": "run-fee", "credits": 2}])
+        self.assertEqual(out["price"]["credits"], 2)
 
     def test_listed_and_unlisted_in_one_request(self):
         self.fake.costs[UNLISTED_CHAT] = 0.001
         self.fake.costs["acme/judge-2"] = 0.006
         _, out = self.pred(judge_request(models={"ids": [UNLISTED_CHAT, "acme/judge-2"], "require": 2}))
-        self.assertEqual([x["credits"] for x in out["price"]["lines"]], [1, 12, 20])
-        self.assertEqual(out["price"]["credits"], 33)
+        # D122: (0.001 + 0.006) x 2110 = 14.77 -> 15, one floor and one run fee per claim
+        self.assertEqual([x["credits"] for x in out["price"]["lines"]], [15, 2])
+        self.assertEqual(out["price"]["credits"], 17)
 
 
 class PublicTexts(Base):

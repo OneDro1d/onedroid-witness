@@ -145,9 +145,11 @@ class FactsRules(unittest.TestCase):
 
     def test_a_number_left_out_is_a_fact(self):
         st = "Prices start at 40 EUR in 2026."
-        out = chat("judged-supports", [q(ITEMS, "Prices start at 40 EUR")],
-                   [fact("Prices start at 40 EUR", q(ITEMS, "Prices start at 40 EUR"))])
-        d = js.decide(st, True, ITEMS, [out], 1, second_question=True)
+        # 1.3.0 (D122): the evidence shows the price without holding the claim's own words (they would be masked)
+        items = [item("Acme Widgets\nThe Model X widget ships with a two-year warranty.\nPrices: they start at 40 EUR.")]
+        out = chat("judged-supports", [q(items, "they start at 40 EUR")],
+                   [fact("Prices start at 40 EUR", q(items, "they start at 40 EUR"))])
+        d = js.decide(st, True, items, [out], 1, second_question=True)
         self.assertEqual(d["finding"], "judged-partly-supported")
         self.assertEqual(d["uncovered"], ["2026"])
 
@@ -158,9 +160,10 @@ class FactsRules(unittest.TestCase):
                    [fact("The plan has", q(items, "The plan has")), fact("setup fee", q(items, "setup fee"))])
         d = js.decide("The plan has no setup fee.", True, items, [out], 1, second_question=True)
         self.assertEqual((d["finding"], d["uncovered"]), ("judged-partly-supported", ["no"]))
-        items = [item("Customer data is stored in our data centres.")]
-        out = chat("judged-supports", [q(items, "Customer data is stored")],
-                   [fact("Customer data is stored", q(items, "Customer data is stored"))])
+        # 1.3.0 (D122): the evidence states it without holding the claim's own words (they would be masked)
+        items = [item("Customer data: stored in our data centres.")]
+        out = chat("judged-supports", [q(items, "Customer data: stored")],
+                   [fact("Customer data is stored", q(items, "Customer data: stored"))])
         d = js.decide("Customer data is stored in the EU.", True, items, [out], 1, second_question=True)
         self.assertEqual((d["finding"], d["uncovered"]), ("judged-partly-supported", ["EU"]))
 
@@ -272,12 +275,12 @@ class PromptAndVocabulary(unittest.TestCase):
 
     def test_versions(self):
         from claim_witness import methods, tarball
-        self.assertEqual(js.VERSION, "1.2.0")
-        self.assertEqual(methods.LIBRARY_VERSION, "1.15.0")
-        self.assertEqual(tarball.tarball_name(), "witness-methods-1.15.0.tar.gz")
+        self.assertEqual(js.VERSION, "1.3.0")
+        self.assertEqual(methods.LIBRARY_VERSION, "1.16.0")
+        self.assertEqual(tarball.tarball_name(), "witness-methods-1.16.0.tar.gz")
         d = h.ROOT / "claim_witness" / "methods" / "prompts"
         self.assertEqual(sorted(p.name for p in d.iterdir()),
-                         ["judge.supports-1.2.0-second-question.txt", "judge.supports-1.2.0.txt"])
+                         ["judge.supports-1.3.0-exceptions.txt", "judge.supports-1.3.0-second-question.txt", "judge.supports-1.3.0.txt"])
 
     def test_partly_supported_is_a_negative_finding(self):
         from claim_witness import methods
@@ -331,8 +334,8 @@ class ThroughTheApi(unittest.TestCase):
         j = p["judgment"]
         self.assertEqual(j["uncovered"], [F_SHIPS])
         self.assertEqual(j["prompt_sha256"], js.prompt_sha256(second_question=True))
-        self.assertEqual(j["rubric_version"], "1.2.0")
-        self.assertEqual(p["method"]["version"], "1.2.0")
+        self.assertEqual(j["rubric_version"], "1.3.0")
+        self.assertEqual(p["method"]["version"], "1.3.0")
         self.assertIs(p["options_used"]["second_question"], True)
         self.assertEqual(len(j["runs"][0]["facts"]), 3)
         req = self.fake.chat_requests()
@@ -399,7 +402,7 @@ class ThroughTheApi(unittest.TestCase):
         m = next(x for x in out["methods"] if x["id"] == "judge.supports")
         self.assertEqual(m["findings"]["judged-partly-supported"], "negative")
         self.assertEqual(m["second_question_prompt_sha256"], js.prompt_sha256(second_question=True))
-        self.assertEqual(m["version"], "1.2.0")
+        self.assertEqual(m["version"], "1.3.0")
 
 
 if __name__ == "__main__":

@@ -104,8 +104,8 @@ class JudgeOverObservation(Base):
         sent = self.fake.chat_requests()[-1]["body"]["messages"][1]["content"]
         self.assertIn(js.datamark(canon.normalise(visible)), sent)
         self.assertNotIn("lifetime", sent.replace(js.MARK, " "))
-        self.assertEqual(out["price"], {"credits": 11, "lines": [{"item": "check", "credits": 1},
-                                                                 {"item": "model-run", "model": "acme/judge-1", "credits": 10}],
+        # D122 per claim: the judgment line (the floor 10, no usage.cost reported) and the run fee 2
+        self.assertEqual(out["price"], {"credits": 12, "lines": [{"item": "judgment", "credits": 10}, {"item": "run-fee", "credits": 2}],
                                         "fresh_observations": 0, "reused_observations": 0, "free_left_today": 49})
 
     def test_an_object_and_an_observation_in_one_claim(self):
@@ -128,7 +128,7 @@ class JudgeOverObservation(Base):
         p, out = self.ok([{"slot": "evidence", "kind": "observation", "id": obs["observation_id"], "envelope": obs["envelope"]}],
                          models={"count": 2})
         self.assertEqual((p["outcome"], p["judgment"]["agreement"]["agreeing"]), ("SUPPORTED", 2))
-        self.assertEqual(out["price"]["credits"], 1 + 10 + 20)
+        self.assertEqual(out["price"]["credits"], 10 + 2)  # D122: one floor and one run fee per claim, not per run
 
     def test_quote_pointing_into_hidden_text_is_not_verified(self):
         obs = self.observe()
@@ -142,7 +142,7 @@ class JudgeOverObservation(Base):
         run = p["judgment"]["runs"][0]
         self.assertEqual((p["finding"], p["reason"], p["outcome"]), (None, "undecided", "CANNOT_WITNESS"))
         self.assertEqual((run["quotes"], run["rejected"], run["note"]), ([], 2, "no-verified-quote"))
-        self.assertEqual(out["price"]["credits"], 11, "the run was made, so it is priced")
+        self.assertEqual(out["price"]["credits"], 12, "the run was made, so it is priced")  # D122: 10 + the run fee 2
 
     def test_bd13_quote_with_end_one_past_verifies_with_the_witness_offsets(self):
         obs = self.observe()
@@ -214,7 +214,7 @@ class HiddenNodeInjection(Base):
         flags = p["judgment"]["injection_flags"]
         self.assertTrue(any(f.get("rule") == "statement-in-hidden" and f.get("layer") == "hidden" for f in flags), flags)
         self.assertEqual(self.fake.chat_requests(), [], "no model sees a page that tries to steer it")
-        self.assertEqual(out["price"]["lines"], [{"item": "check", "credits": 1}])
+        self.assertEqual(out["price"]["lines"], [{"item": "run-fee", "credits": 2}])  # D122 Q2: a stop before any model
 
     def test_hard_pattern_in_a_hidden_node(self):
         self.ff.set(U, page(b"<html><body><p>Prices start at 40 EUR.</p></body></html>",
@@ -249,7 +249,7 @@ class Trust(Base):
         self.assertEqual(p["relied_on"], [{"id": item["id"], "kind": "observation", "signer": "witness:other:k", "trusted": False}])
         self.assertEqual(self.fake.chat_requests(), [])
         self.assertEqual(len(self.ff.calls), n, "nothing is fetched for untrusted evidence")
-        self.assertEqual(out["price"]["lines"], [{"item": "check", "credits": 1}])
+        self.assertEqual(out["price"]["lines"], [{"item": "run-fee", "credits": 2}])  # D122 Q2: a stop before any model
 
     def test_accept_untrusted_lets_the_judge_read_it_and_is_recorded(self):
         item, visible = self.foreign()
@@ -272,8 +272,8 @@ class OneLibraryOnePriceList(Base):
     def test_methods_and_price_routes(self):
         code, reg, _ = self.s.call("GET", "/v1/methods", key=None)
         self.assertEqual(code, 200)
-        self.assertEqual(reg["library"]["version"], "1.15.0")
-        self.assertEqual(reg["library"]["tarball"], "witness-methods-1.15.0.tar.gz")
+        self.assertEqual(reg["library"]["version"], "1.16.0")
+        self.assertEqual(reg["library"]["tarball"], "witness-methods-1.16.0.tar.gz")
         by_id = {m["id"]: m for m in reg["methods"]}
         self.assertEqual(set(by_id), {"match.exact", "quote.in-source", "tests.pass", "judge.supports", "page.live", "match.text",
                                       "match.screenshot", "post.by-author", "record.valid", "record.disclose", "match.image-text",
@@ -295,7 +295,7 @@ class OneLibraryOnePriceList(Base):
         tb = tarball.build_methods_tarball()
         with tarfile.open(fileobj=io.BytesIO(tb), mode="r:gz") as t:
             names = t.getnames()
-        for f in ("judge_supports.py", "prompts/judge.supports-1.2.0.txt", "page_live.py", "match_text.py", "match_screenshot.py",
+        for f in ("judge_supports.py", "prompts/judge.supports-1.3.0.txt", "page_live.py", "match_text.py", "match_screenshot.py",
                   "observed.py", "canon.py"):
             self.assertTrue(any(n.endswith(f) for n in names), (f, names))
 

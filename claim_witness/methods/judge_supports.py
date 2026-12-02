@@ -38,6 +38,20 @@ The witness's model backend (claim_witness/judge.py) calls the models; everythin
      agreement (second_question_finding): a supports stands only when every fact of every supporting chat run is shown;
      any fact not shown gives judged-partly-supported, with the facts not shown in `uncovered`; a supports no chat run
      backed with facts is undecided. Decision models vote on the first question only. Without the option, nothing changes.
+ 10. self-reference (method 1.3.0, library 1.16.0, D122): before any model is asked, every occurrence of the statement in an
+     item's visible text is masked with spaces (mask_self_reference: same length, newlines kept, so every other offset
+     holds). An occurrence is a contiguous run of the statement's casefolded words ([^\\W_]+, the statement canon/1
+     normalised) of at least min(len(S), max(5, ceil(0.6 x len(S)))) words. Models see the masked items and quotes are
+     verified against them. An item left with only spaces stays in place; when an occurrence was found and no item has
+     any text left, the stop is `self-reference` and no model is asked. detail.self_reference lists the masked spans
+     (offsets only, never text).
+ 11. same document (1.3.0): an item that held an occurrence and still has other text is in detail.same_document, with
+     detail.note NOTE_SAME_DOCUMENT; nothing else moves.
+ 12. the exception check (1.3.0, option A): after an agreed judged-supports on an assertion-true claim, one more chat call
+     with the exception prompt (EXCEPTION_PROMPT_FILE) over the same masked input. exception_check: its `exceptions`
+     quotes verified like any quote, those wholly in reliance lines dropped; any verified passage gives
+     judged-partly-supported; an answer that is missing, unparseable or of the wrong shape gives no finding (reason
+     exception-check-failed). The model's prose (what_it_limits) is never kept.
 """
 import hashlib
 import html.parser
@@ -48,9 +62,11 @@ import re
 
 from . import canon
 
-VERSION = "1.2.0"
+VERSION = "1.3.0"
 PROMPT_FILE = pathlib.Path(__file__).resolve().parent / "prompts" / f"judge.supports-{VERSION}.txt"
 SECOND_QUESTION_FILE = pathlib.Path(__file__).resolve().parent / "prompts" / f"judge.supports-{VERSION}-second-question.txt"
+EXCEPTION_PROMPT_FILE = pathlib.Path(__file__).resolve().parent / "prompts" / f"judge.supports-{VERSION}-exceptions.txt"
+NOTE_SAME_DOCUMENT = "the claim and its evidence are inside the same document"
 FINDINGS = ("judged-supports", "judged-contradicted", "judged-silent")  # what a model may answer
 PARTLY = "judged-partly-supported"  # the witness's finding under the second question (1.2.0); never a model's answer
 QUOTED = ("judged-supports", "judged-contradicted")
@@ -75,6 +91,15 @@ def prompt_text(second_question=False):
 
 def prompt_sha256(second_question=False):
     return hashlib.sha256(prompt_bytes(second_question)).hexdigest()
+
+
+def exception_prompt_text():
+    """The exception check's system prompt (1.3.0): the measured PREAMBLE + EXC text (D116/D119/D120), byte for byte."""
+    return EXCEPTION_PROMPT_FILE.read_bytes().decode("utf-8")
+
+
+def exception_prompt_sha256():
+    return hashlib.sha256(EXCEPTION_PROMPT_FILE.read_bytes()).hexdigest()
 
 
 def run(params, evidence):
@@ -165,6 +190,101 @@ def item_from_observation(text_canonical, hidden_nodes_json=None):
             if isinstance(t, str) and canon.normalise(t):
                 hidden.append(canon.normalise(t))
     return {"visible": canon.normalise(text), "hidden": hidden}
+
+
+# ------------------------------------------------------------------------------------------------------------- self-reference
+
+_SR_WORD = re.compile(r"[^\W_]+")
+
+
+def _sr_tokens(text):
+    """[(casefolded word, start, end)] of a text, the datamark read as a space (it is one character, so offsets hold)."""
+    return [(m.group().casefold(), m.start(), m.end()) for m in _SR_WORD.finditer(text.replace(MARK, " "))]
+
+
+def self_reference_threshold(n):
+    """The fewest contiguous statement words that make an occurrence: min(n, max(5, ceil(0.6 x n)))."""
+    return min(n, max(5, math.ceil(0.6 * n)))
+
+
+def self_reference_spans(statement, visible):
+    """1.3.0 (D122): [(start, end)] of every occurrence of the statement in an item's visible text, merged, in order. The
+    statement is normalised as quotes are (canon/1, the datamark read as a space); both sides are compared as casefolded word
+    tokens ([^\\W_]+), so case, quote style, dashes, punctuation, line breaks and extra spaces do not matter. An occurrence is
+    a contiguous run of the statement's words of at least self_reference_threshold(len(S)) words; a span runs from its first
+    word's start to its last word's end."""
+    sw = [w for w, _, _ in _sr_tokens(canon.normalise((statement or "").replace(MARK, " ")))]
+    if not sw:
+        return []
+    need = self_reference_threshold(len(sw))
+    where = {}
+    for j, w in enumerate(sw):
+        where.setdefault(w, []).append(j)
+    toks = _sr_tokens(visible)
+    runs = []  # (first token index, last token index) of each run of at least `need` words
+    prev = {}  # statement index j -> length of the run ending at the previous item token and statement word j
+    for i, (w, _, _) in enumerate(toks):
+        cur = {j: prev.get(j - 1, 0) + 1 for j in where.get(w, ())}
+        for j, n in prev.items():
+            if j + 1 not in cur and n >= need:
+                runs.append((i - n, i - 1))
+        prev = cur
+    for j, n in prev.items():
+        if n >= need:
+            runs.append((len(toks) - n, len(toks) - 1))
+    spans = []
+    for a, b in sorted(_widen(visible, toks[a][1], toks[b][2]) for a, b in runs):
+        if spans and a <= spans[-1][1]:
+            spans[-1] = (spans[-1][0], max(spans[-1][1], b))
+        else:
+            spans.append((a, b))
+    return spans
+
+
+def _punct(c):
+    return not c.isspace() and c != MARK and not _SR_WORD.match(c)
+
+
+def _widen(text, a, b):
+    """(a, b) widened over the punctuation touching it (a closing period, an opening quote): those characters belong to the
+    occurrence, so a claim alone in an item leaves nothing behind."""
+    while a > 0 and _punct(text[a - 1]):
+        a -= 1
+    while b < len(text) and _punct(text[b]):
+        b += 1
+    return a, b
+
+
+def has_text(visible):
+    """True when a (masked) visible text still holds a word; spaces and punctuation alone are no text."""
+    return _SR_WORD.search(visible.replace(MARK, " ")) is not None
+
+
+def _blank(text, spans):
+    chars = list(text)
+    for a, b in spans:
+        for k in range(a, b):
+            if chars[k] != "\n":
+                chars[k] = " "
+    return "".join(chars)
+
+
+def mask_self_reference(statement, items):
+    """(masked items, found): copies of the items with every self_reference_spans occurrence replaced by spaces (same length,
+    newlines kept, so every other offset holds; hidden nodes untouched), and found = [{source, start, end}] of each masked
+    span. Models see the masked items, and quotes are verified against them."""
+    masked, found = [], []
+    for i, it in enumerate(items):
+        spans = self_reference_spans(statement, it["visible"])
+        found += [{"source": i, "start": a, "end": b} for a, b in spans]
+        masked.append(dict(it, visible=_blank(it["visible"], spans)) if spans else it)
+    return masked, found
+
+
+def same_document_sources(found, masked):
+    """Indices of the items that held an occurrence of the claim and still have other text (D122: the claim is published in
+    that document)."""
+    return sorted({f["source"] for f in found if has_text(masked[f["source"]]["visible"])})
 
 
 # ------------------------------------------------------------------------------------------------------------- input
@@ -711,16 +831,62 @@ def agree(runs, require):
 
 
 def prepare(statement, assertion, items):
-    """Everything before a model is asked: {stop (a reason or None), detail, flags, input, input_sha256}."""
-    pc = prechecks(statement, assertion, items)
+    """Everything before a model is asked: {stop (a reason or None), detail, flags, input, input_sha256, items}. 1.3.0: the
+    items are masked first (mask_self_reference); `items` are the masked items, which every model sees and every quote is
+    verified against. When an occurrence was found and no item has any text left, the stop is `self-reference` (after
+    too-large, possible-injection and unreadable). detail gains self_reference ([{source, start, end}]) when anything was
+    masked, and same_document + note when an item held the claim and still has other text."""
+    masked, found = mask_self_reference(statement, items)
+    pc = prechecks(statement, assertion, masked)
     detail = dict(pc["detail"])
-    flags = [] if pc["reason"] == "too-large" else injection_flags(statement, items)
+    flags = [] if pc["reason"] == "too-large" else injection_flags(statement, masked)
     detail["injection_hard"] = sum(1 for f in flags if f["kind"] == "hard")
     detail["injection_soft"] = sum(1 for f in flags if f["kind"] == "soft")
     detail["reliance_requests"] = sum(f["count"] for f in flags if f["rule"] == "reliance-request")
     stop = pc["reason"] if pc["reason"] == "too-large" else ("possible-injection" if has_hard(flags) else pc["reason"])
+    if found:
+        detail["self_reference"] = found
+        same = same_document_sources(found, masked)
+        if same:
+            detail["same_document"], detail["note"] = same, NOTE_SAME_DOCUMENT
+        if stop is None and not any(has_text(it["visible"]) for it in masked):
+            stop = "self-reference"
     return {"stop": stop, "detail": detail, "flags": flags, "input": pc["input"],
-            "input_sha256": hashlib.sha256(pc["input"].encode("utf-8")).hexdigest()}
+            "input_sha256": hashlib.sha256(pc["input"].encode("utf-8")).hexdigest(), "items": masked}
+
+
+# ------------------------------------------------------------------------------------------------------------- exception check
+
+EXCEPTION_FAILED = "exception-check-failed"
+
+
+def exception_check_applies(finding, assertion):
+    """The exception check runs only after an agreed judged-supports on an assertion-true claim (1.3.0)."""
+    return finding == "judged-supports" and assertion is True
+
+
+def exception_check(text, items):
+    """The check's answer (1.3.0): {state: "ok" | "failed", verified: [{source, start, end}], rejected}. `exceptions` must be a
+    list of objects in the first JSON object of the answer; anything else (no answer, empty, unparseable, another shape) is
+    failed. Each exception is a quote ({source, text}) verified by verify_quotes over the masked items; one lying wholly in
+    reliance lines is dropped. Only offsets are kept, never the model's prose."""
+    obj = first_object(text) if isinstance(text, str) and text.strip() else None
+    exc = obj.get("exceptions") if isinstance(obj, dict) else None
+    if not isinstance(exc, list) or not all(isinstance(e, dict) for e in exc):
+        return {"state": "failed", "verified": [], "rejected": 0}
+    quotes = [{k: e[k] for k in ("source", "start", "end", "text") if k in e} for e in exc]
+    ok, rejected = verify_quotes(quotes, items)
+    return {"state": "ok", "verified": [q for q in ok if not _in_reliance_lines(q, items)], "rejected": rejected}
+
+
+def apply_exception_check(finding, reason, check):
+    """(finding, reason) after the check: failed -> (None, exception-check-failed); a verified passage -> PARTLY; else
+    unchanged."""
+    if check["state"] != "ok":
+        return None, EXCEPTION_FAILED
+    if check["verified"]:
+        return PARTLY, PARTLY
+    return finding, reason
 
 
 def conclude(prep, runs, count, require, second_question=False, statement=None):
@@ -746,10 +912,18 @@ def conclude(prep, runs, count, require, second_question=False, statement=None):
             "uncovered": uncovered}
 
 
-def decide(statement, assertion, items, outputs, require, second_question=False):
+NO_CHECK = object()  # decide(): no exception check configured
+
+
+def decide(statement, assertion, items, outputs, require, second_question=False, check_output=NO_CHECK):
     """The whole decision over fixed model outputs (raw texts of chat models, a decision model's `answers` object, or None for
-    a run that gave none), as the vectors replay it. With the second question (1.2.0) the answer also has `uncovered`."""
+    a run that gave none), as the vectors replay it. With the second question (1.2.0) the answer also has `uncovered`.
+    1.3.0: the items are masked (prepare) and the runs are judged against the masked items. `check_output` is the exception
+    check's raw answer (a str, or None for a check that gave none); left out, no check is configured. When the check applies
+    (exception_check_applies) the answer carries `exception_check`: {"state": "not-configured"} without a check, else {state,
+    prompt_sha256, raw_output_sha256, verified, rejected}, and the finding is apply_exception_check's."""
     prep = prepare(statement, assertion, items)
+    items = prep["items"]
     runs = []
     if prep["stop"] is None:
         for text in outputs:
@@ -763,8 +937,21 @@ def decide(statement, assertion, items, outputs, require, second_question=False)
             r["raw_output_sha256"] = hashlib.sha256(text.encode("utf-8")).hexdigest() if text is not None else None
             runs.append(r)
     c = conclude(prep, runs, len(outputs), require, second_question, statement)
-    out = {"finding": c["finding"], "reason": c["reason"], "detail": c["detail"], "vars": {"statement": statement},
+    finding, reason, ec = c["finding"], c["reason"], None
+    if exception_check_applies(finding, assertion):
+        if check_output is NO_CHECK:
+            ec = {"state": "not-configured"}
+        else:
+            chk = exception_check(check_output, items)
+            finding, reason = apply_exception_check(finding, reason, chk)
+            ec = {"state": chk["state"], "prompt_sha256": exception_prompt_sha256(),
+                  "raw_output_sha256": hashlib.sha256(check_output.encode("utf-8")).hexdigest()
+                  if isinstance(check_output, str) and check_output else None,
+                  "verified": chk["verified"], "rejected": chk["rejected"]}
+    out = {"finding": finding, "reason": reason, "detail": c["detail"], "vars": {"statement": statement},
            "runs": runs, "agreement": c["agreement"], "injection_flags": prep["flags"], "input_sha256": prep["input_sha256"]}
     if second_question:
         out["uncovered"] = c["uncovered"]
+    if ec is not None:
+        out["exception_check"] = ec
     return out

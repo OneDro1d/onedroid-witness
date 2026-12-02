@@ -9,6 +9,8 @@
     WITNESS_JUDGE_DECISIONS_URL optional; default <base without /v1>/alpha/decisions (OpenRouter's Decisions API)
     WITNESS_JUDGE_CATALOGUE_URL optional; default <base>/models (OpenRouter's public model list, for unlisted ids)
     WITNESS_PRICE_LIST_FILE     optional JSON overriding the BD3 price list (integers)
+    WITNESS_JUDGE_CHECK_MODEL   optional (judge.supports 1.3.0, D122): the exception check's model, a plain OpenRouter id
+                                (no default; unset = no check, every supports record says exception_check not-configured)
 
 A request carries the model id, the two messages (the fixed prompt, the datamarked input), temperature 0 and max_tokens:
 no tools, no functions, no user field, nothing about the account, the agent, the options or the label. A timeout, an HTTP
@@ -94,13 +96,16 @@ class ModelSpec:
     """One model: a listed one (from the ranked list; `rank` 1..5) or an unlisted one (any plain OpenRouter model id, made per
     request, with its catalogue `pricing`). `charged` and `cost_usd` are set on an unlisted spec by the run that used it."""
     __slots__ = ("id", "vendor", "price_factor", "timeout", "kind", "rank", "rank_note", "listed", "pricing", "charged",
-                 "cost_usd", "estimate", "reasoning")
+                 "cost_usd", "estimate", "reasoning", "cap", "answered")
 
     def __init__(self, id, vendor, price_factor, timeout, kind="chat", rank=None, rank_note=None, listed=True, pricing=None,
                  reasoning=None):
         self.id, self.vendor, self.price_factor, self.timeout = id, vendor, price_factor, timeout
         self.kind, self.rank, self.rank_note, self.listed, self.pricing = kind, rank, rank_note, listed, pricing
         self.charged, self.cost_usd, self.estimate = None, None, None
+        # judge.supports 1.3.0 (D122): an unlisted run's max_credits_per_run (its share of the claim's price is never above
+        # it; None = no cap) and whether the call answered (an unlisted answer without usage.cost is priced at its estimate)
+        self.cap, self.answered = None, False
         # BRIEF-W3: False = every chat call adds {"reasoning": {"enabled": false}}; None (the default, and every unlisted
         # spec) = the request as before, byte for byte
         self.reasoning = reasoning
@@ -115,6 +120,7 @@ class ModelSpec:
                       rank_note=self.rank_note, listed=self.listed,
                       pricing=dict(self.pricing) if isinstance(self.pricing, dict) else self.pricing, reasoning=self.reasoning)
         m.charged, m.cost_usd, m.estimate = self.charged, self.cost_usd, self.estimate
+        m.cap, m.answered = self.cap, self.answered
         return m
 
 
@@ -320,6 +326,49 @@ def price_of(model_runs, pl, base="check"):
             lines.append({"item": "model-run", "model": m.id, "credits": m.charged if m.charged is not None else RUN_FEE,
                           "unlisted": True, "cost_usd": m.cost_usd})
     return {"credits": sum(x["credits"] for x in lines), "lines": lines}
+
+
+def _claim_share(m):
+    """One call's share of a judge.supports claim's judgment line, in (exact, unrounded) credits: usage.cost x 1.055 x 2 /
+    US$0.001; a call without usage.cost adds 0 (the floor covers it), except an unlisted run that answered without one, which
+    adds its estimate less the run fee (R4, R5). An unlisted run of options.models keeps its own per-run cap (WM-4, R3, design
+    note 2.5): its share is never above `cap` (max_credits_per_run, set by the run; None for the exception check, which the
+    witness chooses)."""
+    cost = getattr(m, "cost_usd", None)
+    if cost is not None:
+        share = _usd(cost) * (1 + PROVIDER_FEE) * MARKUP / CREDIT_USD
+    elif not getattr(m, "listed", True) and getattr(m, "answered", False) and getattr(m, "estimate", None) is not None:
+        share = decimal.Decimal(m.estimate - RUN_FEE)
+    else:
+        share = decimal.Decimal(0)
+    cap = getattr(m, "cap", None)
+    return share if cap is None else min(share, decimal.Decimal(cap))
+
+
+def claim_lines(model_runs, pl, own_key=False):
+    """D116/D122 (Q1, Q2): the price lines of one judge.supports claim. When at least one model call was made: a `judgment`
+    line, max(model_run, ceil(the sum of every call's share (_claim_share: usage.cost x 1.055 x 2 / US$0.001, the exception
+    check's too; an unlisted run's share capped at its max_credits_per_run))) credits, with cost_usd = the sum of the calls'
+    usage.cost (left out when no call reported one, R4), and the run fee (2). No call made (a stop before any model): the run
+    fee only. Calls made but only failed unlisted ones without usage.cost (R4: a failed unlisted run costs the run fee only):
+    the judgment line is 0 credits. Own key (C1): the judgment line is 0 credits, paid_by own-key, no cost_usd; the run fee
+    stays. Decimal arithmetic."""
+    runs = list(model_runs)
+    lines = []
+    if runs:
+        if own_key:
+            lines.append({"item": "judgment", "credits": 0, "paid_by": "own-key"})
+        else:
+            costs = [_usd(m.cost_usd) for m in runs if getattr(m, "cost_usd", None) is not None]
+            billable = costs or any(getattr(m, "listed", True) or getattr(m, "answered", False) for m in runs)
+            shares = sum((_claim_share(m) for m in runs), decimal.Decimal(0))
+            credits = max(int(pl["model_run"]), int(shares.to_integral_value(decimal.ROUND_CEILING))) if billable else 0
+            line = {"item": "judgment", "credits": credits}
+            if costs:
+                line["cost_usd"] = float(sum(costs, decimal.Decimal(0)))
+            lines.append(line)
+    lines.append({"item": "run-fee", "credits": RUN_FEE})
+    return lines
 
 
 def public_models(models, pl):
@@ -587,8 +636,11 @@ def item_of(entry):
 
 
 class Judge:
-    def __init__(self, backend, models):
+    def __init__(self, backend, models, check_model=None):
         self.backend, self.models = backend, list(models)
+        # judge.supports 1.3.0 (D122, option A): the exception check's model, an unlisted chat ModelSpec, or None (no check:
+        # every supports record says exception_check {"state": "not-configured"})
+        self.check_model = check_model
 
     def __repr__(self):
         return f"Judge({self.backend!r}, models={[m.id for m in self.models]})"
@@ -689,6 +741,7 @@ class Judge:
         except ValueError:
             return self.no_run(statement, "unreadable", len(objects), count, require, second_question)
         prep = js.prepare(statement, assertion, items)
+        items = prep["items"]  # 1.3.0: the claim's own text masked; models see these and quotes are verified against them
         selected, results = [], []
         if prep["stop"] is None:
             for spec in selection:
@@ -750,6 +803,8 @@ class Judge:
                 spec.cost_usd = res.get("cost") if api_key is None else None  # own key: 0 credits (R6), no cost shown
             else:  # WM-4: what this run costs the caller
                 spec.cost_usd = res.get("cost")
+                spec.answered = res["note"] is None and api_key is None
+                spec.cap = max_credits if api_key is None else None  # 1.3.0: the claim's price keeps the per-run cap
                 if api_key is not None or res["note"] is not None and spec.cost_usd is None:
                     spec.charged = RUN_FEE  # own key: the run fee only; a failed call: the run fee only
                 elif spec.cost_usd is not None:
@@ -765,8 +820,34 @@ class Judge:
                                   c["uncovered"])
         if any_decision:
             judgment["questions_sha256"] = js.decision_questions_sha256()
-        return {"finding": c["finding"], "reason": c["reason"], "detail": c["detail"], "vars": vars_, "model_runs": selected,
+        finding, reason, model_runs = c["finding"], c["reason"], list(selected)
+        if js.exception_check_applies(finding, assertion):
+            if self.check_model is None:
+                judgment["exception_check"] = {"state": "not-configured"}
+            else:
+                finding, reason, ec, spec = self._exception_check(prep, finding, reason, api_key)
+                judgment["exception_check"] = ec
+                model_runs.append(spec)
+        return {"finding": finding, "reason": reason, "detail": c["detail"], "vars": vars_, "model_runs": model_runs,
                 "raw": raw, "judgment": judgment, "key_rejected": None, "over_cap": None}
+
+    def _exception_check(self, prep, finding, reason, api_key=None):
+        """Option A (judge.supports 1.3.0, D122): ONE chat call to the check model, system = the exception prompt, user = the
+        same masked, datamarked input. (finding, reason, judgment.exception_check, the run's spec with its usage.cost). The
+        answer's raw text is hashed and never kept (not in `raw`, so never in the 24 h judge-output store); only offsets are
+        recorded, never the model's prose."""
+        spec = self.check_model.for_run()
+        kw = {"api_key": api_key} if api_key is not None else {}
+        res = self.backend.chat(spec, js.exception_prompt_text(), prep["input"], **kw)
+        text = res.get("text") if res.get("note") is None else None
+        chk = js.exception_check(text, prep["items"])
+        finding, reason = js.apply_exception_check(finding, reason, chk)
+        spec.cost_usd = res.get("cost") if api_key is None else None
+        ec = {"state": chk["state"], "model": spec.id, "version": res.get("served_model"),
+              "prompt_sha256": js.exception_prompt_sha256(),
+              "raw_output_sha256": hashlib.sha256(text.encode("utf-8")).hexdigest() if text else None,
+              "verified": chk["verified"], "rejected": chk["rejected"]}
+        return finding, reason, ec, spec
 
     def _judgment(self, models_rec, runs, agreement, flags, input_sha256, second_question=False, uncovered=None):
         """The record's `judgment`. With the second question (1.2.0): the prompt hash is of the prompt sent (the fixed prompt
@@ -810,7 +891,21 @@ def from_env(env, log=None):
                           catalogue_url=(env.get("WITNESS_JUDGE_CATALOGUE_URL") or "").strip() or None)
     except ValueError as e:
         raise SystemExit(str(e)) from None
-    return Judge(backend, models)
+    return Judge(backend, models, check_model=check_model_from_env(env))
+
+
+def check_model_from_env(env):
+    """WITNESS_JUDGE_CHECK_MODEL (judge.supports 1.3.0, D122): the exception check's model, a plain OpenRouter model id (no
+    default; routers, aliases, variants and free tiers refused as for an unlisted id: the process stops), as an unlisted chat
+    ModelSpec; None when unset (no check)."""
+    mid = (env.get("WITNESS_JUDGE_CHECK_MODEL") or "").strip()
+    if not mid:
+        return None
+    try:
+        check_unlisted_id(mid)
+    except ValueError as e:
+        raise SystemExit(f"WITNESS_JUDGE_CHECK_MODEL: {e}") from None
+    return ModelSpec(mid, mid.split("/", 1)[0], None, UNLISTED_TIMEOUT, kind="chat", listed=False)
 
 
 def price_from_env(env):
