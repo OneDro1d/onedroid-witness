@@ -17,6 +17,7 @@ with answers Q1-Q7): judge.supports 1.3.0, library 1.16.0.
 The fake models cannot reason: the tests script their answers."""
 import json
 import pathlib
+import re
 import tempfile
 import unittest
 
@@ -290,7 +291,7 @@ class AThroughTheApi(ThroughTheApi):
 
     def test_14_check_failure_through_the_api(self):
         self.script_supports()
-        self.fake.script(CHECK, ("status", 500, b'{"error": "down"}'))
+        self.fake.script(CHECK, fm.status(500, b'{"error": "down"}'))
         code, out = self.call()
         self.assertEqual(code, 200, out)
         p = self.pred(out)
@@ -312,7 +313,10 @@ class AThroughTheApi(ThroughTheApi):
         code, out = self.call(page=SELF_PAGE, models={"ids": [DECIDER]})
         self.assertEqual(code, 200, out)
         state = self.fake.decision_requests()[0]["body"]["state"]
-        self.assertNotIn("recomputed", state.replace(js.MARK, " "))
+        # The STATEMENT block must carry the claim (the model judges it); the EVIDENCE block must not.
+        ev = re.search(r"EVIDENCE 0 chars=\d+ (\S+) BEGIN\n(.*)\nEVIDENCE 0 \1 END", state, re.S)
+        self.assertIsNotNone(ev, state)
+        self.assertNotIn("recomputed", ev.group(2).replace(js.MARK, " "))
         self.assertIn("Every" + js.MARK + "check" + js.MARK + "costs", state)
         self.assertEqual(self.pred(out)["detail"]["same_document"], [0])
 
