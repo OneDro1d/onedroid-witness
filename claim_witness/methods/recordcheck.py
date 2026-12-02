@@ -136,15 +136,39 @@ def landed_anchors(seal):
     return [a for a in notary.get("anchors") or [] if isinstance(a, dict) and a.get("state") == "landed" and a.get("tx_hash")]
 
 
-def anchor_time(seal):
-    """The earliest landed block_time of an anchored seal (UTC string), else None (pending, absent, or not landed)."""
+# P5 (pin spec D107): a record's time comes from a PUBLIC chain only, never a chain we run (lab-qbft). witness-verify reads the
+# same chain (verify.CHAIN); a test pins the two equal, so adding a chain means changing both on purpose.
+PUBLIC_CHAINS = frozenset({"base-sepolia"})
+
+
+def _landed_times(seal, public):
+    """Sorted landed block_times of an anchored seal, on public chains (public=True) or on the others, else []."""
     if not isinstance(seal, dict) or seal.get("state") != "anchored":
-        return None
+        return []
     notary = seal.get("notary") if isinstance(seal.get("notary"), dict) else {}
     if notary.get("status") != "landed":
-        return None
-    times = sorted(t for t in (utc(a.get("block_time")) for a in landed_anchors(seal)) if t)
+        return []
+    return sorted(t for t in (utc(a.get("block_time")) for a in landed_anchors(seal)
+                              if (a.get("chain") in PUBLIC_CHAINS) == public) if t)
+
+
+def anchor_time(seal):
+    """The record's time: the earliest landed block_time on a PUBLIC chain (UTC string), else None (pending, absent, not
+    landed, or sealed on OneDroid's own chain only: "no public time")."""
+    times = _landed_times(seal, public=True)
     return times[0] if times else None
+
+
+def own_chain_time(seal):
+    """The earliest landed block_time on a chain we run (lab-qbft), else None. Never shown as the record's time: it only dates
+    key validity of a record that has no public time."""
+    times = _landed_times(seal, public=False)
+    return times[0] if times else None
+
+
+def _key_time(times_public, times_all):
+    """The time key validity is judged at: the public time when there is one, else our own chain's (as before P5)."""
+    return times_public[0] if times_public else (times_all[0] if times_all else None)
 
 
 # ---------------------------------------------------------------------------------------------------------------- record.valid
@@ -227,7 +251,8 @@ def _seal_errors(seal, raw, keys, kl, ed25519_verify):
         times = sorted(t for t in (utc(a.get("block_time")) for a in landed) if t)
         if landed and not times:
             errs.append("block-time")
-        anchor = times[0] if times else None
+        public = sorted(t for t in (utc(a.get("block_time")) for a in landed if a.get("chain") in PUBLIC_CHAINS) if t)
+        anchor = _key_time(public, times)  # P5: the public time when there is one
         if anchor and entry is not None:
             if entry.get("revoked_at") and entry["revoked_at"] <= anchor:
                 key_invalid = True
@@ -328,6 +353,6 @@ def assess_disclose(env, seal, disclosure_raw, record_id):
     if not ok:
         return "mismatch", None, None
     at = anchor_time(seal)
-    if at is None:
+    if at is None and own_chain_time(seal) is None:
         return "not-anchored", d, None
-    return "disclosed", d, at
+    return "disclosed", d, at  # at None: anchored on OneDroid's own chain only, "with no public time" (P5)

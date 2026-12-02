@@ -2247,3 +2247,36 @@ Source: trilix's pin spec D107 draft 2, P3 "storage first" (`ideas/d107-pin-spec
      No signed format, method, vector or methods tarball changes. Tests: `tests_claim/test_blob_store.py` (RED first, 12
      of 12 failing on 0358f1c; the review's changes added B9 and the B5 limits, failing first too) and
      `tests_claim/test_blob_store_pg.py` (the same on Postgres 16, plus the 010 -> 011 upgrade with rows and the CHECK).
+
+### Builder decision, public time and two dates (233; branch feat/p5-public-time, on main 44eaac8)
+
+Pin spec D107 P5 and test T5 (trilix `ideas/d107-pin-spec-2026-12-02/SPEC.md`); design
+`designs/2026-12-02-p5-public-time.md` in onedroid-claims-verification-notepad (ad82d5b, accepted by trilix with its answers).
+
+233. **A record's time is its earliest landed anchor on a PUBLIC chain, never a chain we run.** Before this, the server took
+     the earliest anchor over every chain (`recordcheck.anchor_time`) while witness-verify --rpc read only Base Sepolia, so
+     every public batch, anchored on lab-qbft about 2 s before Base Sepolia (all 36 r8 seals: 00:06:04Z against 00:06:06Z),
+     showed our own chain's time on the server and the public one in the verifier. (1) `recordcheck.PUBLIC_CHAINS =
+     {"base-sepolia"}`, equal to `verify.CHAIN` (a test pins the two); `anchor_time(seal)` is the earliest public anchor, and
+     `own_chain_time(seal)` the earliest lab-qbft one, used only to date key validity of a record with no public time.
+     (2) Key validity is judged at the public time on the server (`_seal_errors`) and in witness-verify alike, so a key
+     revoked between the two anchors now fails on both (it already did in witness-verify --rpc); a seal on our own chain only
+     is judged at that own-chain time as before, and witness-verify says so (`INFO time: no public time (...)`, and the seal
+     and key-validity lines name "OneDroid's own chain time"). (3) Methods library 1.12.0: record.valid 1.1.0 states the
+     public time in detail `anchor_time`, and an own-only seal gives `record-valid` with detail `{"seal": "anchored-own"}`;
+     record.disclose 1.1.0's statement is "Record {id}, {sealed}, had the content shown here.", where `{sealed}` is "sealed
+     at <public time>" (word for word the 1.0.0 text on a public original) or, for an original anchored on our own chain
+     only, "with no public time (sealed on OneDroid's own chain only)" instead of our chain's time (trilix's answer 1: allow
+     it, do not refuse). A disclose that finds nothing keeps the 1.0.0 vars. Records signed under 1.0.0 are not changed: they
+     re-run from the 1.11.0 tarball their `code_sha256` names (the archive). (4) GET /v1/records/{id} carries
+     `times: {sealed, no_public_time?, first_published, first_published_source, first_published_by?}`, a server view, not
+     signed: `sealed` is the public time (null while pending, null with `no_public_time: true` for an own-only seal);
+     `first_published` follows the same rule (trilix's answer 2, B with A as a stand-in): the publishing record's own public
+     time once it has one (`public-chain`), until then its `kept_at` (`server`). The publishing record is the record itself
+     when public; for a private record, shown to its readers only, it is the earliest kept, public, not taken down, not
+     deleted record.disclose record derived from it (graph edge `wasDerivedFrom`), named in `first_published_by`; a
+     record.valid naming it publishes no content and does not count. (5) Front ends that compute a time from
+     `seal.notary.anchors` should read `times.sealed` instead: the BFF and the app are trilix's (answer 3). Vectors
+     regenerated (`python -m claim_witness.vectors --write`: new code_sha256, record ids and method versions; every vector
+     reproduces). Not in this step: the count of records sealed in private about a publisher (Michal's privacy decision).
+     Tests: `tests_claim/test_public_time.py` (RED first on 44eaac8), `test_record_methods.py` (versions and template).

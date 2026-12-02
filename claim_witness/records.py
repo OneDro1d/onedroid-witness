@@ -35,6 +35,7 @@ from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
 from . import archived, crypto, dsse, ids, jcs, methods, ndim, tarball
 from .schemas import CLAIM_TYPE
+from .methods import recordcheck
 from .service import WitnessError, iso
 from .storage import EvidenceStoreUnavailable
 
@@ -345,8 +346,9 @@ class Records:
     def view(self, account, rid, token=None):
         row = self._row(rid)
         owner, share = self._reader(account, row, token)
+        seal = self.w.sealer.seal_view(rid)
         out = {"record_id": rid, "visibility": row["visibility"], "envelope": row["envelope"],
-               "seal": self.w.sealer.seal_view(rid), "kept_at": iso(row["kept_at"]),
+               "seal": seal, "times": self._times(rid, row, seal, owner or share is not None), "kept_at": iso(row["kept_at"]),
                "deleted_at": iso(row["deleted_at"]) if row["deleted_at"] is not None else None,
                "taken_down_at": iso(row["taken_down_at"]) if row["taken_down_at"] is not None else None,
                "ndim": self.ndim_view(row), "link": self._link(rid),
@@ -363,6 +365,44 @@ class Records:
             d = self._disclosure(row)
             if d is not None:
                 out["disclosure"] = d
+        return out
+
+    def _times(self, rid, row, seal, reader):
+        """P5 (pin spec D107), two dates; a server view, not signed. `sealed`: the earliest PUBLIC-chain anchor
+        (recordcheck.anchor_time), null while pending, and null with `no_public_time` for a seal on OneDroid's own chain only.
+        `first_published`: when the content became public, by the one rule (time = earliest public anchor): the publishing
+        record's own public time once it has one ("public-chain"), until then its kept_at ("server", a stand-in). The publishing
+        record is the record itself when public; for a private record (shown to its readers only), the earliest kept, public,
+        not taken down, not deleted record.disclose record derived from it (graph edge wasDerivedFrom), named in
+        `first_published_by`; a record.valid naming it publishes no content and does not count."""
+        sealed = recordcheck.anchor_time(seal)
+        out = {"sealed": sealed}
+        if sealed is None and recordcheck.own_chain_time(seal) is not None:
+            out["no_public_time"] = True
+
+        def when(r, r_seal):
+            pub = recordcheck.anchor_time(r_seal)
+            return (pub, "public-chain") if pub else (iso(r["kept_at"]), "server")
+
+        if row["visibility"] == "public":
+            out["first_published"], out["first_published_source"] = when(row, seal)
+            return out
+        out["first_published"], out["first_published_source"] = None, None
+        if not reader:
+            return out
+        best = None
+        for e in self.st.edges_touching([rid]):
+            if e["dst"] != rid or e["rel"] != "wasDerivedFrom":
+                continue
+            src = self.st.get_kept(e["src"])
+            if (src is None or src["visibility"] != "public" or src["taken_down_at"] is not None or src["deleted_at"] is not None
+                    or src["method"] != "record.disclose"):
+                continue
+            at, how = when(src, self.w.sealer.seal_view(src["record_id"]))
+            if best is None or at < best[0]:
+                best = (at, how, src["record_id"])
+        if best is not None:
+            out["first_published"], out["first_published_source"], out["first_published_by"] = best
         return out
 
     def actions_view(self, account, rid, token=None):
