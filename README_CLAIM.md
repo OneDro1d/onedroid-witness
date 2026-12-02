@@ -2462,8 +2462,10 @@ trilix's probes H8 and H9 on PR #9 (optional, not blocking).
      nothing run or charged: with `options.models` or `panel`, with `second_question`, on an assertion-false claim.
      `options.writer` (Q5): every cascade model of the writer's maker is skipped and recorded `skipped: true`; a skipped
      Stage 1 model means Stage 1 cannot close; Stage 2 and 3 both skipped (or Stage 3 skipped after Stage 2 did not close) is
-     no finding, `cascade-no-reader` (two new reasons in `schemas.NULL_REASONS`). The check model is not skipped (as in
-     option A). `judgment.cascade` = {closed_at (the last stage reached), stages [{stage, model, version, finding, note,
+     no finding, `cascade-no-reader` (two new reasons in `schemas.NULL_REASONS`). A check model of the writer's maker is
+     skipped too (trilix on #14: a checker of the writer's maker never decides whether a green closes): no check call,
+     `check` {state "skipped", skipped: true, prompt_sha256 and raw_output_sha256 null}, and, as with a broken check, Stage 1
+     cannot close (`tests_claim/test_d122_cascade_check_skip.py`). The plain option A path is unchanged. `judgment.cascade` = {closed_at (the last stage reached), stages [{stage, model, version, finding, note,
      verified [{source, start, end}], rejected, raw_output_sha256, skipped?}], check {direction, state, model, version,
      prompt_sha256, raw_output_sha256, verified, rejected}, prompt_sha256 {stage, others}, questions_sha256}; the rest of
      `judgment` is models (in call order), rubric_version, sampling, injection_flags, input_sha256, questions_sha256. No

@@ -1074,8 +1074,9 @@ def run_cascade(prep, ask, names=None, skipped=()):
     output is a decision `answers` object (stage1), the raw text (check, stage2, stage3) or None when the call gave none, and
     note None or the backend's note (timeout, model-unavailable, ...). It is called in order, only for the stages reached:
     ("stage1", 0..2, None), ("check", 0, prompt), then ("stage2", 0, prompt) and ("stage3", 0, prompt). `names` are the
-    models' ids (Stage 3's prompt names them); `skipped` holds ("stage1", i), ("stage2", 0), ("stage3", 0) for models not
-    asked (writer exclusion). Returns {finding, reason, cascade: {closed_at, stages, check, prompt_sha256, questions_sha256}}:
+    models' ids (Stage 3's prompt names them); `skipped` holds ("stage1", i), ("check", 0), ("stage2", 0), ("stage3", 0) for
+    models not asked (writer exclusion; a skipped check is recorded state "skipped" and, like a broken one, never lets Stage 1
+    close). Returns {finding, reason, cascade: {closed_at, stages, check, prompt_sha256, questions_sha256}}:
     offsets and hashes only."""
     names = names or DEFAULT_NAMES
     items = prep["items"]
@@ -1092,13 +1093,18 @@ def run_cascade(prep, ask, names=None, skipped=()):
         s1.append(r)
         stages.append(r)
     direction = check_direction(s1)
-    system = shows_prompt_text() if direction == "shows" else exception_prompt_text()
-    text, note = ask("check", 0, system)
-    text = text if note is None else None
-    chk = cascade_check(text, items, direction)
-    check = {"direction": direction, "state": chk["state"], "verified": chk["verified"], "rejected": chk["rejected"],
-             "prompt_sha256": shows_prompt_sha256() if direction == "shows" else exception_prompt_sha256(),
-             "raw_output_sha256": _sha(text)}
+    if ("check", 0) in skipped:  # the check model is the writer's maker's (trilix on #14): never asked, Stage 1 cannot close
+        chk = {"state": "skipped", "verified": [], "rejected": 0}
+        check = {"direction": direction, "state": "skipped", "skipped": True, "verified": [], "rejected": 0,
+                 "prompt_sha256": None, "raw_output_sha256": None}
+    else:
+        system = shows_prompt_text() if direction == "shows" else exception_prompt_text()
+        text, note = ask("check", 0, system)
+        text = text if note is None else None
+        chk = cascade_check(text, items, direction)
+        check = {"direction": direction, "state": chk["state"], "verified": chk["verified"], "rejected": chk["rejected"],
+                 "prompt_sha256": shows_prompt_sha256() if direction == "shows" else exception_prompt_sha256(),
+                 "raw_output_sha256": _sha(text)}
     cascade = {"closed_at": "stage1", "stages": stages, "check": check,
                "prompt_sha256": {"stage": stage_prompt_sha256(), "others": others_prompt_sha256()},
                "questions_sha256": decision_questions_sha256()}

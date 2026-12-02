@@ -1856,7 +1856,8 @@ class Witness:
         w = p.options["writer"]
         if w is not None:  # Q5: a cascade model of the writer's maker is skipped, and the skip is in the record
             excluded = set(w["excluded"])
-            p.cascade_skip = sorted({m.id for _, _, m in judge.cascade_specs()
+            # the check model too (trilix on #14): a checker of the writer's maker never decides whether a green closes
+            p.cascade_skip = sorted({m.id for m in [s for _, _, s in judge.cascade_specs()] + [judge.check_model]
                                      if {_canon_maker(m.vendor), _canon_maker(m.id.split("/", 1)[0])} & excluded})
             p.writer_dropped = len(p.cascade_skip)
         return {"shape": "cascade"}

@@ -704,6 +704,8 @@ class Judge:
         prep = js.prepare(statement, assertion, items)
         names = self.cascade_ids()
         skipped = {(st, i) for st, i, m in self.cascade_specs() if m.id in skip}
+        if self.check_model.id in skip:  # trilix on #14: a check model of the writer's maker is skipped too
+            skipped.add(("check", 0))
         calls = []  # (stage, spec, result) in call order
         kw = {"api_key": api_key} if api_key is not None else {}
         stage1 = {}
