@@ -201,6 +201,43 @@ class TwoChains(rm.Base, unittest.TestCase):
         return h.payload_of(self.s.storage.get_key_list(seq))["predicate"]["keys"]
 
 
+class FirstPublisherIsTheEarliestKept(unittest.TestCase):
+    """trilix holdout H1 (2 Dec 2026): the publisher of a private record is the EARLIEST KEPT public record.disclose record
+    derived from it (design B), and first_published is that record's time: never the source with the smallest reported time,
+    which mixes public-chain times with kept_at stand-ins."""
+    T0 = 1796220000
+
+    def times(self, sources, seals):
+        from claim_witness import records
+        rows = {s["record_id"]: s for s in sources}
+        st = mock.Mock()
+        st.edges_touching.return_value = [{"src": s["record_id"], "dst": "p" * 64, "rel": "wasDerivedFrom"} for s in sources]
+        st.get_kept.side_effect = rows.get
+        w = mock.Mock(storage=st)
+        w.sealer.seal_view.side_effect = lambda rid: seals.get(rid, {"state": "pending"})
+        r = records.Records.__new__(records.Records)
+        r.w = w
+        return r._times("p" * 64, {"visibility": "private"}, {"state": "pending"}, True)
+
+    def dis(self, rid, kept):
+        return {"record_id": rid, "visibility": "public", "taken_down_at": None, "deleted_at": None,
+                "method": "record.disclose", "kept_at": self.T0 + kept}
+
+    def test_h1_the_first_kept_publishes_even_when_a_later_one_shows_an_earlier_stand_in(self):
+        from claim_witness.service import iso
+        x, y = self.dis("x" * 64, 100), self.dis("y" * 64, 130)
+        got = self.times([x, y], {x["record_id"]: seal([("base-sepolia", iso(self.T0 + 160))])})
+        self.assertEqual((got["first_published"], got["first_published_source"], got["first_published_by"]),
+                         (iso(self.T0 + 160), "public-chain", x["record_id"]))
+
+    def test_h1_edge_order_and_a_tie_on_kept_at_do_not_change_the_publisher(self):
+        from claim_witness.service import iso
+        a, b = self.dis("a" * 64, 100), self.dis("b" * 64, 100)
+        for order in ([a, b], [b, a]):
+            got = self.times(order, {})
+            self.assertEqual((got["first_published"], got["first_published_by"]), (iso(self.T0 + 100), a["record_id"]))
+
+
 class OwnOnly(unittest.TestCase):
     """A check paid with the user's own model key is sealed on lab-qbft only: no public time anywhere."""
 
