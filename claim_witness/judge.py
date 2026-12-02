@@ -744,9 +744,9 @@ class Judge:
         model_runs, models_rec, served = [], [], {}
         for stage, spec, res in calls:
             spec.cost_usd = res.get("cost") if api_key is None else None  # own key: 0 credits, no cost shown
-            # the witness chose these models, as it chose its listed ones: a cascade call made on its key keeps the claim's
-            # floor (LISTED_RULE "at least 10 credits"), failed or not; it has no caller cap and no estimate
-            spec.answered = api_key is None
+            # D122 PR 1b (decision 242) applies to the cascade too: a call that ended model-unavailable or timeout never
+            # answered and adds no judgment; any answer, whatever it said, keeps the claim's floor. No caller cap, no estimate.
+            spec.answered = res.get("note") not in ("model-unavailable", "timeout")
             model_runs.append(spec)
             rec = {"id": spec.id, "provider": res.get("provider") or spec.vendor, "version": res.get("served_model")}
             if spec.kind == "decision":
