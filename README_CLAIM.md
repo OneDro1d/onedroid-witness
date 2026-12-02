@@ -2204,3 +2204,40 @@ Source: trilix's design `ideas/brief-gaps-design-2026-12-02/WITNESS.md` W1 (brie
      alias as `~anthropic/...`; trilix's holdout on 4146c6a). Indie, the expected caller, records only a bare model id
      (`prices.NormModel` in onedroid-indie: `claude-opus-5-5`, `claude-opus-5-5:fast`; Bedrock and Vertex shapes already
      reduced) and sends `vendor` beside it; those strings are tested (RED bef9ba5, 1 of 8 failing).
+
+### Builder decision, kept observation files in a blob store (232; branch feat/p3-blob-storage, rebased on main 4665e74)
+
+Source: trilix's pin spec D107 draft 2, P3 "storage first" (`ideas/d107-pin-spec-2026-12-02/SPEC.md` @bddbf8db); design
+`designs/2026-12-02-p3-blob-storage.md` in onedroid-claims-verification-notepad (d024b3d).
+
+232. **A file moves to the blob store when its observation is kept, and only then.** Unkept files stay in
+     `observation_files` and go after 24 h as before, so their volume is bounded by a day's traffic; kept files are the
+     only part that grows without limit (on dev, 2 Dec: about 615 KB per kept observation, half of it the screenshot).
+     (1) `claim_witness/blobs.py`: one `BlobStore` contract (`put`, `get` -> None when absent, `delete`, `list`) with
+     `MemoryBlobStore`, `DirBlobStore` and `AzureBlobStore` (Blob REST over urllib, an Entra ID bearer token from the pod's
+     workload identity, `x-ms-version` 2023-11-03; no SDK, no account key). `WITNESS_BLOB_URL` unset = no store and today's
+     behaviour; an http(s) URL needs `AZURE_TENANT_ID`, `AZURE_CLIENT_ID` and `AZURE_FEDERATED_TOKEN_FILE` (the workload
+     identity webhook sets them) or the API refuses to start; `file:///path` = a directory. (2) Key
+     `obs/<observation id>/<name>`; the bytes are exactly what the row held: sealed boxes for a private observation, so
+     custody (BD1) does not change and the store never sees a private file in clear. (3) Migration 011: `sha256`, `size`,
+     `in_blob` on `observation_files`, `data` nullable, CHECK `in_blob OR data IS NOT NULL`. (4) The move puts each file,
+     reads it back, compares sha256, then sets `in_blob` and drops `data` in one transaction. A failed move never fails the
+     keep: the files stay in the database and the sweep retries. The sweep runs at start and at most hourly from request
+     traffic; it also deletes blobs whose observation row is gone, but only blobs older than 24 h (a younger one may belong
+     to a move whose database write has not committed), logging every key, and if more would go than 5% of `obs/` (at
+     least 10 keys) it deletes none and reports `orphan_sweep: stopped` (trilix's review, change B). Once any file has
+     moved, starting without `WITNESS_BLOB_URL` is refused, naming the count (`blobs.require_store`, change A): otherwise
+     every kept bundle would silently answer 503. (5) Every read of a moved file checks it against the
+     recorded sha256; a missing or altered blob, or an unreachable store, answers 503 `evidence-store-unavailable` naming
+     the file, for the file and for the bundle, never a reply with the file left out. A single-file GET reads only that
+     file. (6) Deleting an observation deletes its blobs first; if that fails the request answers 503 and the row stays,
+     so no answer says "deleted" while bytes remain; with soft delete on the account the encrypted files stay recoverable
+     for its window, and the delete answer says so under `kept` (`WITNESS_BLOB_RECOVERY_DAYS`, default 7, change C). The
+     account has versioning on and prod keeps a second copy (the infrastructure, design section 3), because moved files
+     leave the daily database dumps. Not in this step (they need the pin kind P1 and P4): pins kept by
+     default, retention while a claim cites a pin, and a takedown deleting a pin's files. OPEN FOR P4 (change D): a
+     takedown touches no observation, so a public observation's files stay kept after the record that kept them is taken
+     down; P4 decides it and T3b tests it.
+     No signed format, method, vector or methods tarball changes. Tests: `tests_claim/test_blob_store.py` (RED first, 12
+     of 12 failing on 0358f1c; the review's changes added B9 and the B5 limits, failing first too) and
+     `tests_claim/test_blob_store_pg.py` (the same on Postgres 16, plus the 010 -> 011 upgrade with rows and the CHECK).

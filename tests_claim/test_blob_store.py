@@ -51,9 +51,10 @@ class Base:
 
     def setUp(self):
         self.assertIsNotNone(blobs, "claim_witness.blobs does not exist")
-        self.blob = blobs.MemoryBlobStore() if self.with_blobs else None
+        clock = h.Clock()
+        self.blob = blobs.MemoryBlobStore(clock=clock) if self.with_blobs else None
         extra = {"blobs": self.blob} if self.with_blobs else {}
-        self.s, self.ff, _ = stack(clock=h.Clock(), storage=self.make_storage(), **extra)
+        self.s, self.ff, _ = stack(clock=clock, storage=self.make_storage(), **extra)
         self.ff.set(U1, page(HTML))
         self.n = 0
 
@@ -187,8 +188,7 @@ class Broken(Base, unittest.TestCase):
         code, data = self.file(oid, "text.canonical.txt")
         self.assertEqual(code, 503)
         err = json.loads(data)
-        self.assertEqual(err["error"]["code"] if isinstance(err.get("error"), dict) else err.get("code"),
-                         "evidence-store-unavailable", err)
+        self.assertEqual(err.get("error"), "evidence-store-unavailable", err)  # the witness's {error, detail} shape
         self.assertIn("text.canonical.txt", json.dumps(err))
         code, out, _ = self.bundle(rec["record_id"])
         self.assertEqual(code, 503)
@@ -215,13 +215,35 @@ class Broken(Base, unittest.TestCase):
         self.assertEqual(code, 200, out)
         self.assertEqual(self.keys_of(oid), [])
         self.assertIsNone(self.s.storage.get_observation(oid))
+        # trilix's change C: soft delete keeps the ciphertext recoverable for 7 days, and the answer says so
+        self.assertTrue(any("7-day recovery window" in line and "1 private observation" in line for line in out["kept"]),
+                        out["kept"])
+        for word in ("gone", "erased", "permanently removed"):
+            self.assertNotIn(word, json.dumps(out))
         orphan = "obs/" + "ab" * 32 + "/text.canonical.txt"
         self.blob.put(orphan, b"left behind")
         kept_keys = self.keys_of(pub["observation_id"])
+        # trilix's change B: a blob younger than 24 h is never an orphan (a move may not have committed yet)
+        out = self.s.witness.blob_sweep()
+        self.assertEqual(out["orphans_deleted"], 0, out)
+        self.assertIsNotNone(self.blob.get(orphan))
+        self.s.clock.advance(service.DAY + 1)
         out = self.s.witness.blob_sweep()
         self.assertEqual(out["orphans_deleted"], 1, out)
         self.assertIsNone(self.blob.get(orphan))
         self.assertEqual(self.keys_of(pub["observation_id"]), kept_keys)
+
+    def test_b5_the_orphan_sweep_stops_when_it_would_delete_too_much(self):
+        self.keep(self.check(self.observe()["observation_id"]))
+        for i in range(30):
+            self.blob.put(f"obs/{i:064x}/text.canonical.txt", b"stray")
+        before = self.blob.keys()
+        self.s.clock.advance(service.DAY + 1)
+        out = self.s.witness.blob_sweep()
+        self.assertEqual(out["orphans_deleted"], 0, out)
+        self.assertEqual(out["orphan_sweep"], "stopped", out)
+        self.assertEqual(out["orphans_found"], 30, out)
+        self.assertEqual(self.blob.keys(), before)
 
 
 class NoBlobStore(Base, unittest.TestCase):
@@ -236,6 +258,23 @@ class NoBlobStore(Base, unittest.TestCase):
         self.assertTrue(all(not r["in_blob"] and r["data"] is not None for r in rows.values()))
         self.assertEqual(self.file(oid, "text.canonical.txt")[0], 200)
         self.assertEqual(self.s.witness.blob_sweep(), {"state": "not-configured", "moved": 0, "orphans_deleted": 0})
+        blobs.require_store(self.s.storage, None)  # nothing has moved: starting without a store is fine
+
+    def test_b9_once_a_file_moved_starting_without_a_store_is_refused(self):
+        # trilix's change A: with in_blob rows and no WITNESS_BLOB_URL every kept bundle would turn into 503
+        obs = self.observe()
+        oid = obs["observation_id"]
+        self.keep(self.check(oid))
+        store = blobs.MemoryBlobStore()
+        self.s.storage.blobs = store
+        self.assertTrue(self.s.storage.move_observation_files_to_blobs(oid))
+        n = len(self.s.storage.observation_file_rows(oid))
+        self.assertEqual(self.s.storage.count_blob_files(), n)
+        with self.assertRaises(SystemExit) as cm:
+            blobs.require_store(self.s.storage, None)
+        self.assertIn(f"{n} kept observation file(s)", str(cm.exception))
+        self.assertIn("WITNESS_BLOB_URL", str(cm.exception))
+        blobs.require_store(self.s.storage, store)  # with a store it starts
 
 
 class Unkept(Base, unittest.TestCase):

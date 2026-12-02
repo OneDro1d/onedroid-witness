@@ -273,6 +273,11 @@ class Records:
             for r in view.get("relied_on") or []:
                 if isinstance(r, dict) and isinstance(r.get("id"), str) and self.st.get_observation(r["id"]) is not None:
                     self.st.set_observation_kept(r["id"], True)  # kept as long as the record (SPEC §8 retention)
+                    try:  # P3: kept files go to the blob store; a failure keeps them here, and the blob sweep retries
+                        self.st.move_observation_files_to_blobs(r["id"])
+                    except Exception as e:
+                        print(f"blobs: files of observation {r['id'][:12]} not moved ({type(e).__name__}); the sweep retries",
+                              flush=True)
             out = self._keep_answer(self.st.get_kept(rid), already=False)
             if ek is not None:
                 out["evidence_key"] = ids.b64url(ek)
@@ -489,19 +494,21 @@ class Records:
         n_idx = self.st.delete_index(rid)
         n_sh = self.st.delete_shares(rid)
         n_jobs = self.st.delete_jobs_for_record(rid)
-        n_obs, gone_obs = 0, []
+        n_obs, gone_obs, n_store = 0, [], 0
         for r in ((d or {}).get("body") or {}).get("relied_on") or []:
             o = self.st.get_observation(r.get("id")) if isinstance(r, dict) else None
             if o is not None and o["visibility"] == "private" and o["account"] == account:
+                in_store = any(f["in_blob"] for f in self.st.observation_file_rows(o["id"]).values())
                 self.st.delete_observation(o["id"])
                 gone_obs.append(o["id"])
                 n_obs += 1
+                n_store += in_store
         self.w.graph.record_deleted(rid, gone_obs)  # B7: its edges, and the private observations' nodes and edges
         now = self.now()
         self.st.update_kept(rid, wrapped_key=None, body_box=None, evidence_key_box=None, deleted_at=now,
                             evidence_deleted_at=now if had_evidence and row["evidence_deleted_at"] is None else row["evidence_deleted_at"])
         self.ndim_sync(rid)
-        counts = {"evidence": n_ev, "index": n_idx, "shares": n_sh, "jobs": n_jobs, "observations": n_obs}
+        counts = {"evidence": n_ev, "index": n_idx, "shares": n_sh, "jobs": n_jobs, "observations": n_obs, "in_store": n_store}
         return self._delete_answer(self.st.get_kept(rid), counts, already=False)
 
     def _delete_answer(self, row, counts, already):
@@ -524,6 +531,10 @@ class Records:
             "the signing-log row and the batch leaf",
             "the attempt tag (an HMAC of the claim, kept 30 days after the check)",
             "any copy a reader already took through the API or a share link, and the disclosure the owner holds"]
+        if counts is not None and counts.get("in_store"):
+            days = self.w.cfg.blob_recovery_days
+            out["kept"].append(f"the encrypted files of {counts['in_store']} private observation(s) stay in the blob store's "
+                               f"{days}-day recovery window (soft delete), then the store removes them")
         out["ndim"] = self.ndim_view(row)
         return out
 

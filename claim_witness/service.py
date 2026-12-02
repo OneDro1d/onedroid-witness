@@ -138,7 +138,7 @@ class Config:
                  observation_price=None, image_digest=None, tesseract_bin=None, host_fetches_per_minute=6, observation_ttl=DAY,
                  notary=None, armarium=None, ndim_case=None, ndim_store_evidence=False, batch_interval_s=3600,
                  batch_max_leaves=100000, sealer_poll_s=30, link_base="https://evidence.onedroid.ai", operator_accounts=None,
-                 embedder=None, notary_own=None, keyword_denylist=None, image_text=None):
+                 embedder=None, notary_own=None, keyword_denylist=None, image_text=None, blobs=None, blob_recovery_days=7):
         if not attempt_key or len(attempt_key) < 32:
             raise ValueError("attempt_key: at least 32 bytes")
         if not master_key or len(master_key) < 32:
@@ -161,6 +161,9 @@ class Config:
         self.free_observations_per_day, self.observation_price = int(free_observations_per_day), self.price["observation"]
         self.image_digest, self.tesseract_bin = ocr.parse_digest(image_digest), tesseract_bin
         self.host_fetches_per_minute, self.observation_ttl = int(host_fetches_per_minute), int(observation_ttl)
+        self.blobs = blobs  # P3: a blobs.BlobStore for kept observation files, or None (they stay in the database)
+        # the store's soft-delete window (the infrastructure sets it; the delete answer states it, trilix's change C)
+        self.blob_recovery_days = int(blob_recovery_days)
         # B3: the sealer (SPEC §7.2), the notary (a notary.NotaryClient, or None: batches close but never anchor), n-dim (an
         # ndim.ArmariumClient and the case its owners' claimant chains hang under, or None: nothing is written), and the kept-record settings
         if int(batch_interval_s) < 1 or int(batch_max_leaves) < 1:
@@ -295,6 +298,8 @@ class RateLimit:
 class Witness:
     def __init__(self, storage, signer, config):
         self.storage, self.signer, self.cfg = storage, signer, config
+        storage.blobs = config.blobs  # P3: the storage reads and moves kept files through it
+        self.last_blob_sweep, self.blob_sweep_lock = None, threading.Lock()
         self.screener = screen.Screener(config.redact_bin)
         self.rate = RateLimit(config.rate_per_minute)
         self.attempt_lock = threading.Lock()
@@ -666,6 +671,28 @@ class Witness:
     def _maybe_purge(self):
         if self.last_purge is None or self.now() - self.last_purge >= 60:
             self.purge()
+        if self.cfg.blobs is not None and (self.last_blob_sweep is None or self.now() - self.last_blob_sweep >= 3600):
+            self.last_blob_sweep = self.now()
+            threading.Thread(target=self._blob_sweep_quietly, daemon=True, name="blob-sweep").start()
+
+    def _blob_sweep_quietly(self):
+        try:
+            out = self.blob_sweep()
+            if out["moved"] or out["orphans_deleted"]:
+                print(f"blob sweep: moved {out['moved']} kept observation(s), deleted {out['orphans_deleted']} orphan blob(s)",
+                      flush=True)
+        except Exception as e:
+            print(f"blob sweep failed ({type(e).__name__}); the next one retries", flush=True)
+
+    def blob_sweep(self):
+        """P3: move kept observations' files still in the database to the blob store, then delete blobs no row names.
+        Runs at start, then at most hourly from request traffic; one at a time."""
+        if self.cfg.blobs is None:
+            return {"state": "not-configured", "moved": 0, "orphans_deleted": 0}
+        with self.blob_sweep_lock:
+            moved = self.storage.sweep_kept_to_blobs()
+            orphans = self.storage.sweep_blob_orphans(self.now())
+        return dict(state="ok", moved=moved, **orphans)
 
     def _answer_of(self, job):
         out = json.loads(crypto.open_box(self.cfg.master_key, job["id"], job["answer"]))
@@ -1493,7 +1520,7 @@ class Witness:
         row = self.storage.get_observation(obs_id) if isinstance(obs_id, str) and HEX64.match(obs_id) else None
         if row is None or (row["visibility"] == "private" and row["account"] != account):
             raise WitnessError(404, "not-found", "no such observation")
-        files = self.storage.get_observation_files(obs_id)
+        files = self.storage.get_observation_files(obs_id, names={name})
         if name not in files:
             raise WitnessError(404, "not-found", "no such file")
         if row["visibility"] == "private":

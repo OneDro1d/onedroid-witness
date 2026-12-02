@@ -379,9 +379,28 @@ class PostgresStorage(Storage):
     def get_observation(self, obs_id):
         return self._obs(self._q(self._OBS_SELECT + " WHERE id = %s", (obs_id,), fetch="one"))
 
-    def get_observation_files(self, obs_id):
-        return {r[0]: bytes(r[1]) for r in self._q("SELECT name, data FROM observation_files WHERE observation_id = %s",
-                                                   (obs_id,), fetch="all")}
+    def observation_file_rows(self, obs_id):
+        rows = self._q("SELECT name, data, sha256, size, in_blob FROM observation_files WHERE observation_id = %s",
+                       (obs_id,), fetch="all")
+        return {r[0]: {"data": bytes(r[1]) if r[1] is not None else None, "sha256": r[2],
+                       "size": int(r[3]) if r[3] is not None else (len(r[1]) if r[1] is not None else None),
+                       "in_blob": bool(r[4])} for r in rows}
+
+    def mark_observation_files_in_blob(self, obs_id, marks):
+        with self.lock:
+            c = self._c()
+            with c.transaction():
+                for name, (sha, size) in marks.items():
+                    c.execute("UPDATE observation_files SET in_blob = true, data = NULL, sha256 = %s, size = %s "
+                              "WHERE observation_id = %s AND name = %s", (sha, int(size), obs_id, name))
+
+    def count_blob_files(self):
+        return int(self._q("SELECT count(*) FROM observation_files WHERE in_blob", fetch="one")[0])
+
+    def kept_observations_with_data(self, limit):
+        return [r[0] for r in self._q("SELECT DISTINCT o.id FROM observations o JOIN observation_files f "
+                                      "ON f.observation_id = o.id WHERE o.kept AND NOT f.in_blob ORDER BY o.id LIMIT %s",
+                                      (int(limit),), fetch="all")]
 
     def find_observation(self, tags, since):
         tags = list(tags)
@@ -402,7 +421,7 @@ class PostgresStorage(Storage):
     def set_observation_kept(self, obs_id, kept):
         self._q("UPDATE observations SET kept = %s WHERE id = %s", (bool(kept), obs_id))
 
-    def delete_observation(self, obs_id):
+    def delete_observation_row(self, obs_id):
         self._q("DELETE FROM observations WHERE id = %s", (obs_id,))
 
     # ------------------------------------------------------------------------------------------------- B3: the sealer
