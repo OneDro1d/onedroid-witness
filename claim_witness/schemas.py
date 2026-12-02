@@ -26,6 +26,7 @@ OUTCOMES = ("SUPPORTED", "NOT_SUPPORTED", "CANNOT_WITNESS")
 NULL_REASONS = ("unreachable", "blocked", "robots-disallowed", "unreadable", "too-large", "timeout", "undecided",
                 "judges-disagree", "possible-injection", "method-not-applicable", "evidence-untrusted", "model-unavailable",
                 "self-reference", "exception-check-failed",  # these two: judge.supports 1.3.0 (D122)
+                "exception-check-skipped",  # judge.supports 1.5.0: the check model's maker is the writer's (D122 option 2)
                 "cascade-failed", "cascade-no-reader")  # judge.supports 1.4.0, the cascade (D122 PR 2)
 OBS_PUBLIC_KEYS = ("requested_url", "final_url", "redirects", "fetched_at", "fetch_ms", "status", "resolved_ips", "tls", "robots",
                    "fetcher", "files", "canonicaliser", "platform", "visibility")
