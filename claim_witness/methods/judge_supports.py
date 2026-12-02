@@ -62,6 +62,10 @@ The witness's model backend (claim_witness/judge.py) calls the models; everythin
      rejected one -> no finding (judges-disagree); else the verdict (VERDICTS). A skipped model (the writer's maker) never lets
      Stage 1 close; Stage 2 and 3 both skipped end the cascade after Stage 1 (cascade-no-reader). Only offsets and hashes are
      kept, never the models' prose. A plain call (no cascade) is 1.3.0's in every byte but the version.
+ 14. the skipped check (method 1.5.0, library 1.18.0, D122 option 2): on a plain call where the check would apply and the
+     check model's maker is the writer's, the check is not asked: no finding (reason exception-check-skipped), exception_check
+     {"state": "skipped"} (the witness adds the check model's id). decide(..., check_output=CHECK_SKIPPED) replays it. The
+     prompts are 1.4.0's byte for byte, renamed.
 """
 import hashlib
 import html.parser
@@ -72,7 +76,7 @@ import re
 
 from . import canon
 
-VERSION = "1.4.0"
+VERSION = "1.5.0"
 PROMPT_FILE = pathlib.Path(__file__).resolve().parent / "prompts" / f"judge.supports-{VERSION}.txt"
 SECOND_QUESTION_FILE = pathlib.Path(__file__).resolve().parent / "prompts" / f"judge.supports-{VERSION}-second-question.txt"
 EXCEPTION_PROMPT_FILE = pathlib.Path(__file__).resolve().parent / "prompts" / f"judge.supports-{VERSION}-exceptions.txt"
@@ -925,6 +929,7 @@ def prepare(statement, assertion, items):
 # ------------------------------------------------------------------------------------------------------------- exception check
 
 EXCEPTION_FAILED = "exception-check-failed"
+EXCEPTION_SKIPPED = "exception-check-skipped"  # 1.5.0: the check model's maker is the writer's, the check is not asked
 
 
 def exception_check_applies(finding, assertion):
@@ -947,8 +952,10 @@ def exception_check(text, items):
 
 
 def apply_exception_check(finding, reason, check):
-    """(finding, reason) after the check: failed -> (None, exception-check-failed); a verified passage -> PARTLY; else
-    unchanged."""
+    """(finding, reason) after the check: skipped (1.5.0) -> (None, exception-check-skipped); failed -> (None,
+    exception-check-failed); a verified passage -> PARTLY; else unchanged."""
+    if check["state"] == "skipped":
+        return None, EXCEPTION_SKIPPED
     if check["state"] != "ok":
         return None, EXCEPTION_FAILED
     if check["verified"]:
@@ -1150,6 +1157,7 @@ def run_cascade(prep, ask, names=None, skipped=()):
 
 
 NO_CHECK = object()  # decide(): no exception check configured
+CHECK_SKIPPED = object()  # decide(): the check was not asked (1.5.0: the check model's maker is the writer's)
 
 
 def _decide_cascade(statement, assertion, items, cascade_outputs):
@@ -1184,7 +1192,9 @@ def decide(statement, assertion, items, outputs, require, second_question=False,
     (exception_check_applies) the answer carries `exception_check`: {"state": "not-configured"} without a check, else {state,
     prompt_sha256, raw_output_sha256, verified, rejected}, and the finding is apply_exception_check's.
     1.4.0: with `cascade_outputs` the cascade is replayed instead (_decide_cascade; `outputs`, `require`, the second question
-    and `check_output` are not read), and the answer carries `cascade`."""
+    and `check_output` are not read), and the answer carries `cascade`.
+    1.5.0: `check_output` CHECK_SKIPPED replays a check that was not asked (the writer's maker): where the check applies,
+    exception_check is {"state": "skipped"} and the finding is apply_exception_check's (None, exception-check-skipped)."""
     if cascade_outputs is not None:
         return _decide_cascade(statement, assertion, items, cascade_outputs)
     prep = prepare(statement, assertion, items)
@@ -1206,6 +1216,9 @@ def decide(statement, assertion, items, outputs, require, second_question=False,
     if exception_check_applies(finding, assertion):
         if check_output is NO_CHECK:
             ec = {"state": "not-configured"}
+        elif check_output is CHECK_SKIPPED:
+            ec = {"state": "skipped"}
+            finding, reason = apply_exception_check(finding, reason, {"state": "skipped", "verified": [], "rejected": 0})
         else:
             chk = exception_check(check_output, items)
             finding, reason = apply_exception_check(finding, reason, chk)

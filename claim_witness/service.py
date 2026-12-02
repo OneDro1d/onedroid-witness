@@ -985,6 +985,10 @@ class Witness:
         count, require = len(selection), p.models["require"]
         cap = p.models.get("max_credits_per_run", judge_mod.CAP_DEFAULT)
         sq ={"second_question": True} if p.options["second_question"] else {}  # 1.2.0; a plain check calls run as before
+        # 1.5.0 (D122 option 2): the check model of the writer's maker is not asked (the cascade's maker test, _cascade_checks)
+        chk, w = getattr(self.cfg.judge, "check_model", None), p.options["writer"]
+        skip = {"skip_check": True} if w is not None and chk is not None and \
+            {_canon_maker(chk.vendor), _canon_maker(chk.id.split("/", 1)[0])} & set(w["excluded"]) else {}
         try:
             for e in p.evidence:
                 if e["kind"] == "observation":
@@ -1000,12 +1004,12 @@ class Witness:
         elif j is None:
             if p.model_key is not None:  # own model key (C1): the user's key for every model call, never the witness's
                 j = self.cfg.judge.run(statement, assertion, entries, count, require, api_key=p.model_key, selection=selection,
-                                       max_credits=cap, pl=self.cfg.price, fallback=p.fallback, **sq)
+                                       max_credits=cap, pl=self.cfg.price, fallback=p.fallback, **sq, **skip)
                 if j.get("key_rejected") is not None:  # the router refused the key on every run: no record, nothing signed
                     raise WitnessError(422, "model-key-rejected", judge_mod.key_rejected_detail(j["key_rejected"]))
             else:
                 j = self.cfg.judge.run(statement, assertion, entries, count, require, selection=selection, max_credits=cap,
-                                       pl=self.cfg.price, fallback=p.fallback, **sq)
+                                       pl=self.cfg.price, fallback=p.fallback, **sq, **skip)
             if j.get("over_cap"):  # WM-4: refused before any model was called; nothing signed, nothing charged
                 oc = j["over_cap"]
                 raise WitnessError(422, "model-over-cap", f"{oc['model']}: the estimate of one run is {oc['estimate']} credits "
