@@ -1,4 +1,5 @@
-"""record.disclose 1.2.0 (SPEC §4, B5b; 1.2.0 = an original whose landed public anchor has no block time is not anchored,
+"""record.disclose 1.3.0 (SPEC §4, B5b; 1.3.0 = an original whose seal names a public chain is never "with no public time",
+decision 236; 1.2.0 = an original whose landed public anchor has no block time is not anchored,
 422 record-not-anchored, never "with no public time"; 1.1.0 = P5 public time: `{sealed}` is "sealed at <earliest public-chain anchor>", or
 "with no public time (sealed on OneDroid's own chain only)" for an own-only original, which 1.0.0 dated by our chain):
 publishes an earlier private record unchanged. Finding: + disclosed, when both
