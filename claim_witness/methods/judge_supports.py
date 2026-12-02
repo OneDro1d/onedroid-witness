@@ -52,6 +52,16 @@ The witness's model backend (claim_witness/judge.py) calls the models; everythin
      quotes verified like any quote, those wholly in reliance lines dropped; any verified passage gives
      judged-partly-supported; an answer that is missing, unparseable or of the wrong shape gives no finding (reason
      exception-check-failed). The model's prose (what_it_limits) is never kept.
+ 13. the cascade (method 1.4.0, library 1.17.0, D122 PR 2), opt-in with options.cascade: the measured D119/D120 cascade
+     (run_cascade). Stage 1 = three decision models + one check call (SHOWS_PROMPT_FILE when the three agree on
+     judged-contradicted, else the exception prompt); it closes only when all three ran ok, agree, and the check answered with
+     no verified quote (a failed or unparseable check never lets Stage 1 close). Else Stage 2 (STAGE_PROMPT_FILE) closes when
+     its verdict agrees with the Stage 1 majority (AGREE; no majority: any verdict agrees), no quote is rejected, and it has
+     verified quotes (or is silent). Else Stage 3 (the stage prompt + OTHERS_PROMPT_FILE + what the earlier readers found and
+     the verified quote texts): no verdict -> no finding (cascade-failed); non-silent without a verified quote or with a
+     rejected one -> no finding (judges-disagree); else the verdict (VERDICTS). A skipped model (the writer's maker) never lets
+     Stage 1 close; Stage 2 and 3 both skipped end the cascade after Stage 1 (cascade-no-reader). Only offsets and hashes are
+     kept, never the models' prose. A plain call (no cascade) is 1.3.0's in every byte but the version.
 """
 import hashlib
 import html.parser
@@ -62,10 +72,14 @@ import re
 
 from . import canon
 
-VERSION = "1.3.0"
+VERSION = "1.4.0"
 PROMPT_FILE = pathlib.Path(__file__).resolve().parent / "prompts" / f"judge.supports-{VERSION}.txt"
 SECOND_QUESTION_FILE = pathlib.Path(__file__).resolve().parent / "prompts" / f"judge.supports-{VERSION}-second-question.txt"
 EXCEPTION_PROMPT_FILE = pathlib.Path(__file__).resolve().parent / "prompts" / f"judge.supports-{VERSION}-exceptions.txt"
+# 1.4.0 (the cascade): the measured D119 STAGE_TASK, OTHERS and D116 SHOWS texts, byte for byte
+STAGE_PROMPT_FILE = pathlib.Path(__file__).resolve().parent / "prompts" / f"judge.supports-{VERSION}-stage.txt"
+OTHERS_PROMPT_FILE = pathlib.Path(__file__).resolve().parent / "prompts" / f"judge.supports-{VERSION}-others.txt"
+SHOWS_PROMPT_FILE = pathlib.Path(__file__).resolve().parent / "prompts" / f"judge.supports-{VERSION}-shows.txt"
 NOTE_SAME_DOCUMENT = "the claim and its evidence are inside the same document"
 FINDINGS = ("judged-supports", "judged-contradicted", "judged-silent")  # what a model may answer
 PARTLY = "judged-partly-supported"  # the witness's finding under the second question (1.2.0); never a model's answer
@@ -100,6 +114,42 @@ def exception_prompt_text():
 
 def exception_prompt_sha256():
     return hashlib.sha256(EXCEPTION_PROMPT_FILE.read_bytes()).hexdigest()
+
+
+def _file_text(path):
+    return path.read_bytes().decode("utf-8")
+
+
+def _file_sha256(path):
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def stage_prompt_text():
+    """The cascade's Stage 2 / Stage 3 system prompt (1.4.0): the measured D119 STAGE_TASK, byte for byte."""
+    return _file_text(STAGE_PROMPT_FILE)
+
+
+def stage_prompt_sha256():
+    return _file_sha256(STAGE_PROMPT_FILE)
+
+
+def others_prompt_text():
+    """The line before what the earlier readers said, in Stage 3's prompt (1.4.0): the measured D119 OTHERS."""
+    return _file_text(OTHERS_PROMPT_FILE)
+
+
+def others_prompt_sha256():
+    return _file_sha256(OTHERS_PROMPT_FILE)
+
+
+def shows_prompt_text():
+    """The Stage 1 check's prompt when the three decision models agree on judged-contradicted (1.4.0): the measured D116
+    SHOWS."""
+    return _file_text(SHOWS_PROMPT_FILE)
+
+
+def shows_prompt_sha256():
+    return _file_sha256(SHOWS_PROMPT_FILE)
 
 
 def run(params, evidence):
@@ -929,16 +979,214 @@ def conclude(prep, runs, count, require, second_question=False, statement=None):
             "uncovered": uncovered}
 
 
+# ------------------------------------------------------------------------------------------------------------- the cascade
+
+STAGE1_SIZE = 3
+CASCADE_FAILED = "cascade-failed"
+CASCADE_NO_READER = "cascade-no-reader"
+CASCADE_MAX_TOKENS = 4096  # the measured Stage 2/3 max_tokens (D119)
+VERDICTS = {"supports": "judged-supports", "partly": PARTLY, "contradicts": "judged-contradicted", "silent": "judged-silent"}
+AGREE = {"supports": "judged-supports", "partly": "judged-contradicted", "contradicts": "judged-contradicted",
+         "silent": "judged-silent"}  # D119: which Stage 1 majority a Stage 2 verdict agrees with
+
+
+def check_direction(stage1):
+    """"shows" when Stage 1 is unanimous on judged-contradicted, else "exceptions" (D116)."""
+    return "shows" if stage1_unanimous(stage1) == "judged-contradicted" else "exceptions"
+
+
+def stage1_unanimous(stage1):
+    """The finding all three Stage 1 runs gave, each ran (not skipped) with note ok; else None (D116 `unanimous`)."""
+    if len(stage1) != STAGE1_SIZE or any(r.get("skipped") or r["note"] != "ok" for r in stage1):
+        return None
+    fs = {r["finding"] for r in stage1}
+    return stage1[0]["finding"] if len(fs) == 1 and stage1[0]["finding"] is not None else None
+
+
+def stage1_majority(stage1):
+    """The finding at least two Stage 1 runs gave (a below-confidence judged-silent counts, as measured), or None."""
+    fs = [r["finding"] for r in stage1]
+    return next((f for f in FINDINGS if fs.count(f) >= 2), None)
+
+
+def cascade_check(text, items, direction):
+    """The Stage 1 check's answer: {state: "ok" | "failed", verified, rejected}. The field read is the direction's
+    ("exceptions" or "shows"); an answer with no JSON object (or none at all) or with that field not a list is failed, and a
+    failed check never lets Stage 1 close. An answer without the field holds no quote. Quotes are verified as any quote
+    (verify_quotes, the witness's own offsets); the model's prose is never kept."""
+    obj = first_object(text) if isinstance(text, str) and text.strip() else None
+    if not isinstance(obj, dict):
+        return {"state": "failed", "verified": [], "rejected": 0}
+    qs = obj.get(direction, [])
+    if not isinstance(qs, list):
+        return {"state": "failed", "verified": [], "rejected": 0}
+    ok, rejected = verify_quotes(qs, items) if qs else ([], 0)
+    return {"state": "ok", "verified": ok, "rejected": rejected}
+
+
+def stage_judge(text, items):
+    """A Stage 2/3 answer (D119 judge()): (verdict word or None, verified [{source, start, end}], rejected count). The
+    verdict is one of VERDICTS; the quotes are its `quotes` and `exceptions` objects, verified as any quote."""
+    obj = first_object(text) if isinstance(text, str) and text.strip() else None
+    obj = obj if isinstance(obj, dict) else {}
+    v = obj.get("verdict")
+    v = v if isinstance(v, str) and v in VERDICTS else None
+    qs = []
+    for k in ("quotes", "exceptions"):
+        lst = obj.get(k)
+        if isinstance(lst, list):
+            qs += [q for q in lst if isinstance(q, dict)]
+    ok, rejected = verify_quotes(qs, items) if qs else ([], 0)
+    return v, ok, rejected
+
+
+def stage3_said(names, stage1, stage2, items):
+    """What Stage 3 is told the earlier readers said (D119/D120 `said`): each Stage 1 model's finding, then Stage 2's verdict
+    and its verified quotes as text. Findings, verdict words and evidence passages only, never a model's prose."""
+    def word(r):
+        return "skipped" if r.get("skipped") else str(r["finding"])
+    out = "Stage 1: " + ", ".join(f"{m}={word(r)}" for m, r in zip(names["stage1"], stage1))
+    if stage2 is None or stage2.get("skipped"):
+        return out + "\nStage 2 " + names["stage2"] + ": skipped"
+    texts = [items[q["source"]]["visible"][q["start"]:q["end"]] for q in stage2["verified"]]
+    return out + "\nStage 2 " + names["stage2"] + f": verdict {stage2['verdict']}; verified quotes: " + \
+        json.dumps(texts, ensure_ascii=False)
+
+
+def _sha(text):
+    return hashlib.sha256(text.encode("utf-8")).hexdigest() if isinstance(text, str) and text else None
+
+
+def _stage_entry(stage, finding, note, verified, rejected, raw_sha, skipped=False):
+    e = {"stage": stage, "finding": finding, "note": note, "verified": verified, "rejected": rejected,
+         "raw_output_sha256": raw_sha}
+    if skipped:
+        e["skipped"] = True
+    return e
+
+
+DEFAULT_NAMES = {"stage1": ["stage1-model-1", "stage1-model-2", "stage1-model-3"], "stage2": "stage2-model",
+                 "stage3": "stage3-model"}
+
+
+def run_cascade(prep, ask, names=None, skipped=()):
+    """The cascade (1.4.0) over prepared input (prepare). `ask(stage, index, system)` asks one model and returns (output, note):
+    output is a decision `answers` object (stage1), the raw text (check, stage2, stage3) or None when the call gave none, and
+    note None or the backend's note (timeout, model-unavailable, ...). It is called in order, only for the stages reached:
+    ("stage1", 0..2, None), ("check", 0, prompt), then ("stage2", 0, prompt) and ("stage3", 0, prompt). `names` are the
+    models' ids (Stage 3's prompt names them); `skipped` holds ("stage1", i), ("check", 0), ("stage2", 0), ("stage3", 0) for
+    models not asked (writer exclusion; a skipped check is recorded state "skipped" and, like a broken one, never lets Stage 1
+    close). Returns {finding, reason, cascade: {closed_at, stages, check, prompt_sha256, questions_sha256}}:
+    offsets and hashes only."""
+    names = names or DEFAULT_NAMES
+    items = prep["items"]
+    skipped = set(skipped)
+    stages, s1 = [], []
+    for i in range(STAGE1_SIZE):
+        if ("stage1", i) in skipped:
+            r = _stage_entry("stage1", None, "skipped", [], 0, None, skipped=True)
+        else:
+            ans, note = ask("stage1", i, None)
+            run = decision_run(ans) if note is None and ans is not None else failed_run(note or "model-unavailable")
+            raw = decision_output_text(ans) if ans is not None else None
+            r = _stage_entry("stage1", run["finding"], run["note"], [], 0, _sha(raw))
+        s1.append(r)
+        stages.append(r)
+    direction = check_direction(s1)
+    if ("check", 0) in skipped:  # the check model is the writer's maker's (trilix on #14): never asked, Stage 1 cannot close
+        chk = {"state": "skipped", "verified": [], "rejected": 0}
+        check = {"direction": direction, "state": "skipped", "skipped": True, "verified": [], "rejected": 0,
+                 "prompt_sha256": None, "raw_output_sha256": None}
+    else:
+        system = shows_prompt_text() if direction == "shows" else exception_prompt_text()
+        text, note = ask("check", 0, system)
+        text = text if note is None else None
+        chk = cascade_check(text, items, direction)
+        check = {"direction": direction, "state": chk["state"], "verified": chk["verified"], "rejected": chk["rejected"],
+                 "prompt_sha256": shows_prompt_sha256() if direction == "shows" else exception_prompt_sha256(),
+                 "raw_output_sha256": _sha(text)}
+    cascade = {"closed_at": "stage1", "stages": stages, "check": check,
+               "prompt_sha256": {"stage": stage_prompt_sha256(), "others": others_prompt_sha256()},
+               "questions_sha256": decision_questions_sha256()}
+
+    def done(finding, reason=None):
+        return {"finding": finding, "reason": finding if finding is not None else reason, "cascade": cascade}
+
+    unanimous = stage1_unanimous(s1)
+    if unanimous is not None and chk["state"] == "ok" and not chk["verified"]:
+        return done(unanimous)
+    if ("stage2", 0) in skipped and ("stage3", 0) in skipped:
+        stages += [_stage_entry("stage2", None, "skipped", [], 0, None, skipped=True),
+                   _stage_entry("stage3", None, "skipped", [], 0, None, skipped=True)]
+        return done(None, CASCADE_NO_READER)
+    stage = stage_prompt_text()
+    s2 = None
+    if ("stage2", 0) in skipped:
+        stages.append(_stage_entry("stage2", None, "skipped", [], 0, None, skipped=True))
+        s2 = {"skipped": True}
+    else:
+        cascade["closed_at"] = "stage2"
+        text, note = ask("stage2", 0, stage)
+        text = text if note is None else None
+        v2, ok2, rej2 = stage_judge(text, items)
+        stages.append(_stage_entry("stage2", VERDICTS.get(v2), "ok" if v2 else (note or "no-verdict"), ok2, rej2, _sha(text)))
+        major = stage1_majority(s1)
+        if v2 is not None and (major is None or AGREE[v2] == major) and rej2 == 0 and (v2 == "silent" or ok2):
+            return done(VERDICTS[v2])
+        s2 = {"verdict": v2, "verified": ok2}
+    if ("stage3", 0) in skipped:
+        stages.append(_stage_entry("stage3", None, "skipped", [], 0, None, skipped=True))
+        return done(None, CASCADE_NO_READER)
+    cascade["closed_at"] = "stage3"
+    text, note = ask("stage3", 0, stage + others_prompt_text() + stage3_said(names, s1, s2, items))
+    text = text if note is None else None
+    v3, ok3, rej3 = stage_judge(text, items)
+    stages.append(_stage_entry("stage3", VERDICTS.get(v3), "ok" if v3 else (note or "no-verdict"), ok3, rej3, _sha(text)))
+    if v3 is None:
+        return done(None, CASCADE_FAILED)
+    if v3 != "silent" and (not ok3 or rej3):
+        return done(None, "judges-disagree")
+    return done(VERDICTS[v3])
+
+
 NO_CHECK = object()  # decide(): no exception check configured
 
 
-def decide(statement, assertion, items, outputs, require, second_question=False, check_output=NO_CHECK):
+def _decide_cascade(statement, assertion, items, cascade_outputs):
+    """decide() of a cascade over fixed outputs (1.4.0): cascade_outputs {"stage1": [3 answers or None], "check": text or
+    None, "stage2": text or None, "stage3": text or None}; a stage key is read only when the cascade reaches it."""
+    prep = prepare(statement, assertion, items)
+    co = cascade_outputs if isinstance(cascade_outputs, dict) else {}
+
+    def ask(stage, i, system):
+        if stage == "stage1":
+            lst = co.get("stage1") if isinstance(co.get("stage1"), list) else []
+            v = lst[i] if i < len(lst) else None
+        else:
+            v = co.get(stage)
+        return v, (None if v is not None else "model-unavailable")
+
+    if prep["stop"] is not None:
+        finding, reason, cascade = None, prep["stop"], None
+    else:
+        c = run_cascade(prep, ask)
+        finding, reason, cascade = c["finding"], c["reason"], c["cascade"]
+    detail = dict(prep["detail"], cascade_closed_at=cascade["closed_at"] if cascade else None)
+    return {"finding": finding, "reason": reason, "detail": detail, "vars": {"statement": statement}, "runs": [],
+            "injection_flags": prep["flags"], "input_sha256": prep["input_sha256"], "cascade": cascade}
+
+
+def decide(statement, assertion, items, outputs, require, second_question=False, check_output=NO_CHECK, cascade_outputs=None):
     """The whole decision over fixed model outputs (raw texts of chat models, a decision model's `answers` object, or None for
     a run that gave none), as the vectors replay it. With the second question (1.2.0) the answer also has `uncovered`.
     1.3.0: the items are masked (prepare) and the runs are judged against the masked items. `check_output` is the exception
     check's raw answer (a str, or None for a check that gave none); left out, no check is configured. When the check applies
     (exception_check_applies) the answer carries `exception_check`: {"state": "not-configured"} without a check, else {state,
-    prompt_sha256, raw_output_sha256, verified, rejected}, and the finding is apply_exception_check's."""
+    prompt_sha256, raw_output_sha256, verified, rejected}, and the finding is apply_exception_check's.
+    1.4.0: with `cascade_outputs` the cascade is replayed instead (_decide_cascade; `outputs`, `require`, the second question
+    and `check_output` are not read), and the answer carries `cascade`."""
+    if cascade_outputs is not None:
+        return _decide_cascade(statement, assertion, items, cascade_outputs)
     prep = prepare(statement, assertion, items)
     items = prep["items"]
     runs = []

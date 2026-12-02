@@ -144,16 +144,16 @@ class PromptRule(unittest.TestCase):
         self.assertIn("decide on what is shown", r)
 
     def test_prompt_file_and_rubric_version_move_together(self):
-        self.assertEqual(js.VERSION, "1.3.0")
+        self.assertEqual(js.VERSION, "1.4.0")
         d = h.ROOT / "claim_witness" / "methods" / "prompts"
-        self.assertEqual(sorted(p.name for p in d.iterdir()), ["judge.supports-1.3.0-exceptions.txt", "judge.supports-1.3.0-second-question.txt", "judge.supports-1.3.0.txt"])
-        self.assertEqual(js.prompt_text(), (d / "judge.supports-1.3.0.txt").read_text(encoding="utf-8"))
+        self.assertEqual(sorted(p.name for p in d.iterdir()), ["judge.supports-1.4.0-exceptions.txt", "judge.supports-1.4.0-others.txt", "judge.supports-1.4.0-second-question.txt", "judge.supports-1.4.0-shows.txt", "judge.supports-1.4.0-stage.txt", "judge.supports-1.4.0.txt"])
+        self.assertEqual(js.prompt_text(), (d / "judge.supports-1.4.0.txt").read_text(encoding="utf-8"))
 
     def test_the_new_prompt_ships_in_the_tarball(self):
         from claim_witness import tarball
         with tarfile.open(fileobj=io.BytesIO(tarball.build_methods_tarball()), mode="r:gz") as tf:
             names = tf.getnames()
-            body = tf.extractfile("witness_methods/prompts/judge.supports-1.3.0.txt").read()
+            body = tf.extractfile("witness_methods/prompts/judge.supports-1.4.0.txt").read()
         self.assertNotIn("witness_methods/prompts/judge.supports-1.0.0.txt", names)
         self.assertEqual(hashlib.sha256(body).hexdigest(), js.prompt_sha256())
 
@@ -417,8 +417,8 @@ class ThroughTheApi(unittest.TestCase):
         self.assertEqual((j["runs"][0]["finding"], j["runs"][0]["note"]), ("judged-silent", "reliance-only"))
         self.assertIn(("soft", "reliance-request"), {(f["kind"], f["rule"]) for f in j["injection_flags"]})
         self.assertGreaterEqual(p["detail"]["reliance_requests"], 1)
-        self.assertEqual(j["rubric_version"], "1.3.0")
-        self.assertEqual(p["method"]["version"], "1.3.0")
+        self.assertEqual(j["rubric_version"], "1.4.0")
+        self.assertEqual(p["method"]["version"], "1.4.0")
         # the soft flag stopped nothing: the model was asked, with the prompt that carries the rule
         reqs = self.fake.chat_requests()
         self.assertEqual(len(reqs), 1)
@@ -448,8 +448,8 @@ class ThroughTheApi(unittest.TestCase):
 class Library(unittest.TestCase):
     def test_library_moves_to_1_9_0(self):
         from claim_witness import methods, tarball
-        self.assertEqual(methods.LIBRARY_VERSION, "1.16.0")
-        self.assertEqual(tarball.tarball_name(), "witness-methods-1.16.0.tar.gz")
+        self.assertEqual(methods.LIBRARY_VERSION, "1.17.0")
+        self.assertEqual(tarball.tarball_name(), "witness-methods-1.17.0.tar.gz")
 
     def test_the_1_8_0_tarball_stays_archived_and_the_new_one_is_archived(self):
         from claim_witness import tarball
@@ -458,7 +458,7 @@ class Library(unittest.TestCase):
         self.assertEqual(by_sha["8db0f509aca57b3a840ba7a42c9fcf7e5c6b060d13bdcf87302805bedd9913d3"]["library_version"], "1.8.0")
         cur = tarball.methods_code_sha256()
         self.assertIn(cur, by_sha)
-        self.assertEqual(by_sha[cur]["library_version"], "1.16.0")
+        self.assertEqual(by_sha[cur]["library_version"], "1.17.0")
 
 
 if __name__ == "__main__":

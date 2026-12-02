@@ -11,6 +11,10 @@
     WITNESS_PRICE_LIST_FILE     optional JSON overriding the BD3 price list (integers)
     WITNESS_JUDGE_CHECK_MODEL   optional (judge.supports 1.3.0, D122): the exception check's model, a plain OpenRouter id
                                 (no default; unset = no check, every supports record says exception_check not-configured)
+    WITNESS_JUDGE_CASCADE_FILE  optional (judge.supports 1.4.0, D122 PR 2): the cascade's models, JSON {"stage1": [3 decision
+                                ids], "stage2": chat id, "stage3": chat id}, plain OpenRouter ids. Unset or absent (an
+                                optional mount) = options.cascade answers 503 cascade-not-configured (also without
+                                WITNESS_JUDGE_CHECK_MODEL); present but invalid stops the process.
 
 A request carries the model id, the two messages (the fixed prompt, the datamarked input), temperature 0 and max_tokens:
 no tools, no functions, no user field, nothing about the account, the agent, the options or the label. A timeout, an HTTP
@@ -390,7 +394,8 @@ def public_models(models, pl):
 LISTED_RULE = ("A check that calls a model is priced per claim (D122): twice what its model calls cost us, with OpenRouter's 5.5% "
                "fee, at least 10 credits, plus the run fee 2: max(10, ceil(sum of usage.cost x 1.055 x 2 / US$0.001)) + 2 "
                "credits. The sum covers every model call made for the claim (each run of options.models and the exception "
-               "check) and usage.cost is the US$ OpenRouter reports for that call; an answer that carries no usage.cost is "
+               "check, or every call options.cascade made) and usage.cost is the US$ OpenRouter reports for that call; an "
+               "answer that carries no usage.cost is "
                "covered by the minimum 10, and a call that timed out or failed adds nothing. When a model of options.models "
                "{count} (the default) times out or fails, the next ranked model is asked instead, until count models have "
                "answered or the ranking runs out; the models named in options.models.ids are never replaced. A claim on which "
@@ -655,11 +660,126 @@ def item_of(entry):
 
 
 class Judge:
-    def __init__(self, backend, models, check_model=None):
+    def __init__(self, backend, models, check_model=None, cascade=None):
         self.backend, self.models = backend, list(models)
         # judge.supports 1.3.0 (D122, option A): the exception check's model, an unlisted chat ModelSpec, or None (no check:
         # every supports record says exception_check {"state": "not-configured"})
         self.check_model = check_model
+        # judge.supports 1.4.0 (D122 PR 2): {"stage1": [3 decision ModelSpecs], "stage2": chat spec, "stage3": chat spec}, or
+        # None (options.cascade answers 503 cascade-not-configured)
+        self.cascade = cascade
+
+    def cascade_ready(self):
+        """True when options.cascade can run: a cascade file and the check model (the Stage 1 check) are both configured."""
+        return self.cascade is not None and self.check_model is not None
+
+    def cascade_ids(self):
+        """{"stage1": [ids], "stage2": id, "stage3": id} as GET /v1/methods lists it, or None when not configured."""
+        if self.cascade is None:
+            return None
+        return {"stage1": [m.id for m in self.cascade["stage1"]], "stage2": self.cascade["stage2"].id,
+                "stage3": self.cascade["stage3"].id}
+
+    def cascade_specs(self):
+        """Every cascade model with its place: [(stage, index, spec)]."""
+        c = self.cascade
+        return [("stage1", i, m) for i, m in enumerate(c["stage1"])] + [("stage2", 0, c["stage2"]), ("stage3", 0, c["stage3"])]
+
+    def run_cascade(self, statement, assertion, objects, api_key=None, skip=()):
+        """options.cascade (judge.supports 1.4.0): the measured D119/D120 cascade (js.run_cascade) over evidence entries, as
+        run() takes them. Stage 1's three decision models are asked in parallel, then the check (the check model), then
+        Stage 2 and Stage 3 only when the cascade reaches them. `skip` holds model ids never asked (the writer's maker, Q5).
+        {finding, reason, detail, vars, judgment, raw, model_runs, key_rejected, over_cap}: `raw` is always empty (Q4: no
+        cascade or check output is kept in the 24 h judge-output store; the record keeps their sha256 only), `model_runs` is
+        every call made (each spec carries its usage.cost for the per-claim price), judgment.cascade the stages, the check
+        and the prompt hashes: offsets and hashes only, never a model's prose."""
+        vars_ = {"statement": statement}
+        skip = set(skip)
+        try:
+            items = [item_of(o) for o in objects]
+        except ValueError:
+            j = self.no_run(statement, "unreadable", len(objects), 0, 1)
+            j["judgment"] = self._cascade_judgment([], [], None, None)
+            return j
+        prep = js.prepare(statement, assertion, items)
+        names = self.cascade_ids()
+        skipped = {(st, i) for st, i, m in self.cascade_specs() if m.id in skip}
+        if self.check_model.id in skip:  # trilix on #14: a check model of the writer's maker is skipped too
+            skipped.add(("check", 0))
+        calls = []  # (stage, spec, result) in call order
+        kw = {"api_key": api_key} if api_key is not None else {}
+        stage1 = {}
+        if prep["stop"] is None:
+            questions = js.decision_questions()
+
+            def one(i, spec):
+                stage1[i] = self.backend.decide(spec, prep["input"], questions, **kw)
+
+            todo = [(i, m.for_run()) for i, m in enumerate(self.cascade["stage1"]) if ("stage1", i) not in skipped]
+            threads = [threading.Thread(target=one, args=(i, m), daemon=True) for i, m in todo]
+            for t in threads:
+                t.start()
+            for t, (i, m) in zip(threads, todo):
+                t.join(m.timeout + 2)
+            for i, m in todo:
+                stage1[i] = stage1.get(i) or {"answer": None, "served_model": None, "provider": None, "note": "timeout",
+                                              "status": None, "cost": None}
+                calls.append(("stage1", m, stage1[i]))
+
+        def ask(stage, i, system):
+            if stage == "stage1":
+                res = stage1[i]
+                return res.get("answer"), res["note"]
+            if stage == "check":
+                spec, mt = self.check_model.for_run(), None
+            else:
+                spec, mt = self.cascade[stage].for_run(), max(self.backend.max_tokens, js.CASCADE_MAX_TOKENS)
+            res = self.backend.chat(spec, system, prep["input"], **kw, **({"max_tokens": mt} if mt else {}))
+            calls.append((stage, spec, res))
+            return res.get("text"), res["note"]
+
+        if prep["stop"] is None:
+            c = js.run_cascade(prep, ask, names=names, skipped=skipped)
+            finding, reason, cascade = c["finding"], c["reason"], c["cascade"]
+        else:
+            finding, reason, cascade = None, prep["stop"], None
+        model_runs, models_rec, served = [], [], {}
+        for stage, spec, res in calls:
+            spec.cost_usd = res.get("cost") if api_key is None else None  # own key: 0 credits, no cost shown
+            # D122 PR 1b (decision 242) applies to the cascade too: a call that ended model-unavailable or timeout never
+            # answered and adds no judgment; any answer, whatever it said, keeps the claim's floor. No caller cap, no estimate.
+            spec.answered = res.get("note") not in ("model-unavailable", "timeout")
+            model_runs.append(spec)
+            rec = {"id": spec.id, "provider": res.get("provider") or spec.vendor, "version": res.get("served_model")}
+            if spec.kind == "decision":
+                rec["kind"] = "decision"
+            models_rec.append(rec)
+            served[(stage, spec.id)] = res.get("served_model")
+        statuses = [res.get("status") for _, _, res in calls]
+        if api_key is not None and statuses and all(s in KEY_REJECTED for s in statuses):
+            return {"key_rejected": statuses[0], "model_runs": model_runs, "raw": []}
+        if cascade is not None:  # the service names the models (decide does not know them)
+            order = {"stage1": list(names["stage1"]), "stage2": [names["stage2"]], "stage3": [names["stage3"]]}
+            for s in cascade["stages"]:
+                s["model"] = order[s["stage"]].pop(0)
+                if not s.get("skipped"):
+                    s["version"] = served.get((s["stage"], s["model"]))
+            cascade["check"]["model"] = self.check_model.id
+            cascade["check"]["version"] = served.get(("check", self.check_model.id))
+        detail = dict(prep["detail"], models=sum(len(v) for v in order.values()) if cascade is not None else 0,
+                      models_run=len(calls), cascade_closed_at=cascade["closed_at"] if cascade is not None else None)
+        return {"finding": finding, "reason": reason, "detail": detail, "vars": vars_, "model_runs": model_runs, "raw": [],
+                "judgment": self._cascade_judgment(models_rec, prep["flags"], prep["input_sha256"], cascade),
+                "key_rejected": None, "over_cap": None}
+
+    def _cascade_judgment(self, models_rec, flags, input_sha256, cascade):
+        """The record's `judgment` for a cascade claim: the models asked (in call order), the version, the sampling, the
+        injection flags, the input hash, the decision questions' hash and `cascade` (closed_at, stages, check, prompt
+        hashes)."""
+        return {"models": models_rec, "rubric_version": js.VERSION,
+                "sampling": {"temperature": 0, "max_tokens": max(self.backend.max_tokens, js.CASCADE_MAX_TOKENS)},
+                "injection_flags": flags, "input_sha256": input_sha256, "questions_sha256": js.decision_questions_sha256(),
+                "cascade": cascade}
 
     def __repr__(self):
         return f"Judge({self.backend!r}, models={[m.id for m in self.models]})"
@@ -935,7 +1055,42 @@ def from_env(env, log=None):
                           catalogue_url=(env.get("WITNESS_JUDGE_CATALOGUE_URL") or "").strip() or None)
     except ValueError as e:
         raise SystemExit(str(e)) from None
-    return Judge(backend, models, check_model=check_model_from_env(env))
+    return Judge(backend, models, check_model=check_model_from_env(env), cascade=cascade_from_env(env))
+
+
+CASCADE_KEYS = {"stage1", "stage2", "stage3"}
+
+
+def load_cascade(path):
+    """The cascade file (judge.supports 1.4.0): exactly {"stage1": [3 distinct plain OpenRouter ids, decision models],
+    "stage2": a plain id (chat), "stage3": a plain id (chat)}; routers, aliases, variants and free tiers refused
+    (check_unlisted_id). {"stage1": [ModelSpec], "stage2": ModelSpec, "stage3": ModelSpec}; ValueError otherwise."""
+    with open(path, encoding="utf-8") as f:
+        doc = json.load(f)
+    if not isinstance(doc, dict) or set(doc) != CASCADE_KEYS:
+        raise ValueError('the cascade file is {"stage1": [3 decision model ids], "stage2": id, "stage3": id}')
+    s1 = doc["stage1"]
+    if not isinstance(s1, list) or len(s1) != js.STAGE1_SIZE or len(set(map(str, s1))) != len(s1):
+        raise ValueError(f"stage1: {js.STAGE1_SIZE} distinct decision model ids")
+    for mid in s1 + [doc["stage2"], doc["stage3"]]:
+        check_unlisted_id(mid)
+
+    def spec(mid, kind):
+        return ModelSpec(mid, mid.split("/", 1)[0], None, UNLISTED_TIMEOUT, kind=kind, listed=False)
+    return {"stage1": [spec(m, "decision") for m in s1], "stage2": spec(doc["stage2"], "chat"),
+            "stage3": spec(doc["stage3"], "chat")}
+
+
+def cascade_from_env(env):
+    """WITNESS_JUDGE_CASCADE_FILE (judge.supports 1.4.0): the cascade's models, or None when unset or absent (the ConfigMap is
+    mounted optional). A file that is there but invalid stops the process."""
+    path = (env.get("WITNESS_JUDGE_CASCADE_FILE") or "").strip()
+    if not path or not os.path.isfile(path):
+        return None
+    try:
+        return load_cascade(path)
+    except (ValueError, OSError) as e:
+        raise SystemExit(f"WITNESS_JUDGE_CASCADE_FILE: {e}") from None
 
 
 def check_model_from_env(env):

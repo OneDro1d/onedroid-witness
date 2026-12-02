@@ -58,7 +58,7 @@ CLAIM_KEYS = {"method", "method_major", "params", "assertion", "statement"}
 OBJECT_KEYS = {"slot", "kind", "sha256", "media_type", "name", "content_b64"}
 AGENT_KEYS = {"agent_key_id", "agent_sig", "nonce", "agent_time"}
 OPTION_KEYS = {"keep", "visibility", "keep_evidence_days", "allow_provider", "accept_untrusted", "panel", "wait", "models",
-               "billing", "second_question", "writer", "claim_source"}
+               "billing", "second_question", "writer", "claim_source", "cascade"}
 WRITER_KEYS = {"vendor", "model"}  # options.writer (brief-gaps W1b): who made the model that wrote the claim
 # W1b (trilix's holdout d176d293): plain names callers send -> the OpenRouter id prefixes the panel's models carry. Applied to
 # the vendor, to the part of writer.model before "/", and to a bare model name's family (its first word).
@@ -216,7 +216,7 @@ class Prepared:
     """A validated request: everything the job needs."""
     __slots__ = ("account", "claim", "method", "label", "evidence", "objects", "options", "agent", "agent_row", "request_sha256",
                  "auto_fp", "idem_key", "models", "given_files", "given_rows", "record_rows", "disclosure", "disclosed_texts",
-                 "model_key", "tier", "selection", "writer_dropped", "too_few", "fallback")
+                 "model_key", "tier", "selection", "writer_dropped", "too_few", "cascade_skip", "fallback")
 
     def __repr__(self):  # never the model key
         return f"Prepared(account={getattr(self, 'account', None)!r}, tier={getattr(self, 'tier', None)!r})"
@@ -354,7 +354,12 @@ class Witness:
                              second_question_prompt_sha256=judge_supports.prompt_sha256(second_question=True),
                              check_model=self.cfg.judge.check_model.id
                              if self.cfg.judge is not None and self.cfg.judge.check_model is not None else None,
-                             exception_prompt_sha256=judge_supports.exception_prompt_sha256())
+                             exception_prompt_sha256=judge_supports.exception_prompt_sha256(),
+                             # 1.4.0 (D122 PR 2): the cascade's models (null when not configured) and its prompts
+                             cascade=self.cfg.judge.cascade_ids() if self.cfg.judge is not None else None,
+                             stage_prompt_sha256=judge_supports.stage_prompt_sha256(),
+                             others_prompt_sha256=judge_supports.others_prompt_sha256(),
+                             shows_prompt_sha256=judge_supports.shows_prompt_sha256())
             if m.id == "match.image-text":
                 entry.update(prompt_sha256=match_image_text.PROMPT_SHA256, rule=match_image_text.RULE,
                              models=self._image_text_models(), served=self.cfg.image_text is not None,
@@ -861,6 +866,13 @@ class Witness:
         if m.mechanical:
             options_used = {"accept_untrusted": p.options["accept_untrusted"], "allow_provider": p.options["allow_provider"],
                             "panel": p.options["panel"]}
+        elif p.options["cascade"]:  # 1.4.0 (D122 PR 2): the cascade fixes its models (judgment.cascade names them)
+            options_used = {"accept_untrusted": p.options["accept_untrusted"], "allow_provider": p.options["allow_provider"],
+                            "cascade": True}
+            if p.options["writer"] is not None:
+                options_used["writer"] = dict(p.options["writer"])
+            if p.options["claim_source"] is not None:
+                options_used["claim_source"] = dict(p.options["claim_source"])
         else:  # BD2 replaces §5.6's panel: the record says how many models ran and how many had to agree
             # WM-3: the shape used and the resolved ids. options_used is in the public part of a private record too, and a
             # private record names its models in the body only (§2.6), so there the ids are left out and only their number kept
@@ -967,6 +979,8 @@ class Witness:
             else:
                 rec.append({"slot": e["slot"], "kind": "observation", "id": e["id"]})
         statement, assertion = p.claim["statement"], p.claim["assertion"]
+        if p.options["cascade"]:
+            return self._judge_cascade(p, ctx, rec, statement, assertion)
         selection = p.selection if p.selection is not None else judge_mod.select_models(self.cfg.judge.models, p.models["count"])
         count, require = len(selection), p.models["require"]
         cap = p.models.get("max_credits_per_run", judge_mod.CAP_DEFAULT)
@@ -1001,7 +1015,13 @@ class Witness:
                                                           "was called, nothing was signed or charged")
         if p.options["writer"] is not None:  # W1b: the record says the writer's vendor was kept out, and how many it dropped
             j["detail"] = dict(j["detail"], writer_vendor_excluded=True, writer_models_dropped=p.writer_dropped or 0)
-        if p.options["claim_source"] is not None:  # 1.3.0 (D122): the evidence item where the claim is published
+        j = self._claim_source_note(p, entries, j)
+        res = methods.Result(j["finding"], j["detail"], j["vars"], reason=j["reason"])
+        return res, rec, j["judgment"], j["model_runs"], j["raw"]
+
+    def _claim_source_note(self, p, entries, j):
+        """1.3.0 (D122): the evidence item where the claim is published (options.claim_source) joins detail.same_document."""
+        if p.options["claim_source"] is not None:
             rows = []
             for i, e in enumerate(p.evidence):
                 if e["kind"] == "object":
@@ -1013,6 +1033,28 @@ class Witness:
             same = sorted(set(j["detail"].get("same_document", [])) | set(same_document(rows, p.options["claim_source"])))
             if same:
                 j["detail"] = dict(j["detail"], same_document=same, note=judge_supports.NOTE_SAME_DOCUMENT)
+        return j
+
+    def _judge_cascade(self, p, ctx, rec, statement, assertion):
+        """options.cascade (judge.supports 1.4.0): Judge.run_cascade over the same evidence entries, the Evidence-trust rule
+        first. Nothing of a cascade call goes to the 24 h judge-output store (Q4: `raw` is empty)."""
+        entries = []
+        try:
+            for e in p.evidence:
+                if e["kind"] == "observation":
+                    entries.append(self._given_observation(p, e, ctx))
+                else:
+                    entries.append((p.objects[e["sha256"]], e["media_type"]))
+        except Untrusted as u:
+            j = self.cfg.judge.no_run(statement, u.reason, len(p.evidence), 0, 1)
+            j["judgment"] = self.cfg.judge._cascade_judgment([], [], None, None)
+        else:
+            j = self.cfg.judge.run_cascade(statement, assertion, entries, api_key=p.model_key, skip=p.cascade_skip)
+            if j.get("key_rejected") is not None:  # the router refused the key on every call: no record, nothing signed
+                raise WitnessError(422, "model-key-rejected", judge_mod.key_rejected_detail(j["key_rejected"]))
+        if p.options["writer"] is not None:  # Q5: the record says the writer's maker was kept out, and how many it skipped
+            j["detail"] = dict(j["detail"], writer_vendor_excluded=True, writer_models_dropped=p.writer_dropped or 0)
+        j = self._claim_source_note(p, entries, j)
         res = methods.Result(j["finding"], j["detail"], j["vars"], reason=j["reason"])
         return res, rec, j["judgment"], j["model_runs"], j["raw"]
 
@@ -1599,12 +1641,13 @@ class Witness:
         p.agent_row = None
         p.auto_fp = None
         p.models, p.selection, p.fallback = None, None, ()
-        p.writer_dropped, p.too_few = None, False
+        p.writer_dropped, p.too_few, p.cascade_skip = None, False, []
         if not p.method.mechanical:
             p.models = self._judge_checks(p, body.get("options") or {})
-        elif p.options["second_question"] or p.options["writer"] is not None or p.options["claim_source"] is not None:
-            raise WitnessError(422, "invalid-options", "options.second_question, options.writer and options.claim_source: "
-                                                       "judge.supports only")
+        elif p.options["second_question"] or p.options["writer"] is not None or p.options["claim_source"] is not None \
+                or p.options["cascade"]:
+            raise WitnessError(422, "invalid-options", "options.second_question, options.writer, options.claim_source and "
+                                                       "options.cascade: judge.supports only")
         # the object-only idempotency rule (item 5): not for a method whose reading a model makes (match.image-text, NS-11): a
         # check whose models all failed must be askable again, and each answer counts as an attempt (judge.supports likewise)
         if p.method.mechanical and p.method.determinism != "model" and all(e["kind"] == "object" for e in p.evidence):
@@ -1630,10 +1673,11 @@ class Witness:
                "accept_untrusted": o.get("accept_untrusted", False), "panel": o.get("panel", 1),
                "wait": o.get("wait", self.cfg.default_wait), "models": o.get("models"), "billing": o.get("billing"),
                "second_question": o.get("second_question", False), "writer": self._writer(o["writer"]) if "writer" in o else None,
-               "claim_source": self._claim_source(o["claim_source"]) if "claim_source" in o else None}
+               "claim_source": self._claim_source(o["claim_source"]) if "claim_source" in o else None,
+               "cascade": o.get("cascade", False)}
         if "billing" in o and o["billing"] not in BILLING:
             raise WitnessError(422, "invalid-options", "options.billing: \"own-key\" (set by OneDroid) or absent")
-        for k in ("keep", "allow_provider", "accept_untrusted", "second_question"):
+        for k in ("keep", "allow_provider", "accept_untrusted", "second_question", "cascade"):
             if not isinstance(out[k], bool):
                 raise WitnessError(422, "invalid-options", f"options.{k}: true or false")
         if out["visibility"] not in ("public", "private"):
@@ -1739,6 +1783,8 @@ class Witness:
         judge = self.cfg.judge
         if judge is None:
             raise WitnessError(503, "judge-not-configured", "this witness has no model backend; nothing was signed")
+        if p.options["cascade"]:
+            return self._cascade_checks(p, raw_options)
         if "models" in raw_options:
             models = dict(p.options["models"])  # parsed by _options (WM-3)
             if "panel" in raw_options and raw_options["panel"] != (models.get("count") or len(models.get("ids") or ())):
@@ -1782,6 +1828,39 @@ class Witness:
         if models["shape"] == "count":  # options_used records the shape used and the resolved ids
             models["ids"] = [m.id for m in p.selection]
         return models
+
+    def _cascade_checks(self, p, raw_options):
+        """options.cascade (judge.supports 1.4.0, D122 PR 2) before anything runs: refused (422 invalid-options) with
+        options.models or the legacy panel (the cascade fixes its models), with options.second_question, or on an assertion
+        false claim (measured on assertion true only); 503 cascade-not-configured without the cascade file or the check model;
+        a private claim only with allow_provider. The writer's maker (Q5): every cascade model it made is skipped, and
+        p.cascade_skip names them. Returns p.models = {"shape": "cascade"}; nothing is selected from the ranked list."""
+        judge = self.cfg.judge
+        for k in ("models", "panel"):
+            if k in raw_options:
+                raise WitnessError(422, "invalid-options", f"options.cascade and options.{k}: the cascade fixes its own models "
+                                                           "(GET /v1/methods, judge.supports cascade); send one or the other")
+        if p.options["second_question"]:
+            raise WitnessError(422, "invalid-options", "options.cascade and options.second_question: the cascade asks no "
+                                                       "second question; send one or the other")
+        if p.claim["assertion"] is not True:
+            raise WitnessError(422, "invalid-options", "options.cascade: an assertion true claim only (the cascade was "
+                                                       "measured on assertion true claims)")
+        if not judge.cascade_ready():
+            raise WitnessError(503, "cascade-not-configured", "this witness has no cascade configured (its models or the "
+                                                              "check model); nothing was run or signed")
+        if p.options["visibility"] == "private" and not p.options["allow_provider"]:
+            raise WitnessError(422, "provider-not-allowed", "a private judge.supports claim is read by a model provider: send "
+                                                            "options.allow_provider: true to allow it, or make the claim public")
+        p.selection = []
+        w = p.options["writer"]
+        if w is not None:  # Q5: a cascade model of the writer's maker is skipped, and the skip is in the record
+            excluded = set(w["excluded"])
+            # the check model too (trilix on #14): a checker of the writer's maker never decides whether a green closes
+            p.cascade_skip = sorted({m.id for m in [s for _, _, s in judge.cascade_specs()] + [judge.check_model]
+                                     if {_canon_maker(m.vendor), _canon_maker(m.id.split("/", 1)[0])} & excluded})
+            p.writer_dropped = len(p.cascade_skip)
+        return {"shape": "cascade"}
 
     @staticmethod
     def _model_key(billing, header):
