@@ -7,7 +7,9 @@ a public one, so custody (BD1) does not change. Key: obs/<observation id>/<file 
 Four implementations of one contract: MemoryBlobStore (tests), DirBlobStore (a laptop), AzureBlobStore (deployed: the Blob
 REST API over urllib with an Entra ID bearer token from the pod's workload identity; no SDK, no account key), S3BlobStore
 (an S3-compatible store, path-style, AWS SigV4 over urllib, no SDK; the homelab store until Azure roles exist, README_CLAIM
-decision 245). move() copies one store into another (`python -m claim_witness blobs move --to URL`)."""
+decision 245). move() copies one store into another (`python -m claim_witness blobs move --to URL`); with
+WITNESS_BLOB_KEEP_DB_COPY=1 a moved file keeps its database copy, and drop_db_copies() (`blobs drop-db-copies`) drops those
+copies once the store is Azure and every one is verified."""
 import datetime
 import email.utils
 import hashlib
@@ -53,14 +55,39 @@ class BlobStore:
 
 
 def require_store(storage, store):
-    """trilix's change A: once any kept file lives in the blob store, starting without one would turn every kept bundle into
-    503. Refuse to start instead, naming the count."""
+    """trilix's change A: once any kept file lives ONLY in the blob store, starting without one would turn every kept bundle
+    into 503. Refuse to start instead, naming the count. A file whose database copy was kept (WITNESS_BLOB_KEEP_DB_COPY,
+    decision 245) reads from the database without a store, so it does not count; in drop mode every moved file counts."""
     if store is None:
-        n = storage.count_blob_files()
+        n = storage.count_blob_only_files()
         if n:
-            raise SystemExit(f"{n} kept observation file(s) live in the blob store but no store is configured (WITNESS_BLOB_URL "
-                             "is not set, or its S3 key files are absent): refusing to start (every kept bundle would answer "
-                             "503). Set WITNESS_BLOB_URL to the store that holds them.")
+            raise SystemExit(f"{n} kept observation file(s) live only in the blob store but no store is configured "
+                             "(WITNESS_BLOB_URL is not set, or its S3 key files are absent): refusing to start (every kept "
+                             "bundle would answer 503). Set WITNESS_BLOB_URL to the store that holds them.")
+
+
+KEEP_DB_COPY_ENV = "WITNESS_BLOB_KEEP_DB_COPY"
+
+
+def keep_db_copy_from_env(env=os.environ):
+    """WITNESS_BLOB_KEEP_DB_COPY: 1/true/yes/on keeps the database copy of every moved file (decision 245); unset, 0,
+    false, no, off drops it after a verified move (decision 232). Anything else stops the start."""
+    v = (env.get(KEEP_DB_COPY_ENV) or "").strip().lower()
+    if v in ("", "0", "false", "no", "off"):
+        return False
+    if v in ("1", "true", "yes", "on"):
+        return True
+    raise SystemExit(f"{KEEP_DB_COPY_ENV} must be 1 or 0")
+
+
+def mode_line(store, keep_db_copy):
+    """The start-up line: the store type and what a move does with the database copy."""
+    if store is None:
+        return ("claim-witness: blob store not configured (kept observation files stay in the database)"
+                + (f"; {KEEP_DB_COPY_ENV}=1 has nothing to keep" if keep_db_copy else ""))
+    mode = (f"database copy kept ({KEEP_DB_COPY_ENV}=1: reads try the store first, then the database copy)" if keep_db_copy
+            else "database copy dropped after a verified move")
+    return f"claim-witness: blob store {type(store).__name__}, {mode}"
 
 
 class MemoryBlobStore(BlobStore):
@@ -431,6 +458,37 @@ def move(src, dst, prefix=""):
     out = {"source": len(src_keys), "target": len(after), "copied": copied, "already": already, "verified": verified,
            "mismatched": mismatched, "missing": missing, "target_only": len(set(after) - set(src_keys))}
     out["ok"] = verified == len(src_keys) and not mismatched and not missing
+    return out
+
+
+DROP_COUNTS = ("db_copies", "store_blobs", "verified", "mismatched", "missing", "dropped")
+
+
+def drop_db_copies(storage, store):
+    """`blobs drop-db-copies` (decision 245): after the move to Azure, drop the database copies that WITNESS_BLOB_KEEP_DB_COPY
+    kept. Only when the store is Azure (ValueError otherwise: the homelab store has no replica and no backup, so its
+    files keep their database copy). Every database copy is checked first: its blob is listed in the store and its bytes
+    have the sha256 the row recorded. One mismatch or missing blob and nothing is dropped; a store failure (BlobError)
+    drops nothing either. The drop itself only clears rows whose sha256 still matches. Idempotent. Counts only."""
+    if not isinstance(store, AzureBlobStore):
+        raise ValueError(f"the database copies are dropped only when the store is Azure, not {type(store).__name__}")
+    rows = storage.blob_files_with_db_copy()
+    listed = set(store.list("obs/"))
+    verified = mismatched = missing = 0
+    for oid, name, sha in rows:
+        key = obs_key(oid, name)
+        data = store.get(key) if key in listed else None
+        if data is None:
+            missing += 1
+        elif hashlib.sha256(data).hexdigest() == sha:
+            verified += 1
+        else:
+            mismatched += 1
+    out = {"db_copies": len(rows), "store_blobs": len(listed), "verified": verified, "mismatched": mismatched,
+           "missing": missing, "dropped": 0}
+    out["ok"] = verified == len(rows)
+    if out["ok"] and rows:
+        out["dropped"] = storage.drop_observation_db_copies(rows)
     return out
 
 

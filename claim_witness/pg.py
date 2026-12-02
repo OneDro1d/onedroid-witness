@@ -386,16 +386,38 @@ class PostgresStorage(Storage):
                        "size": int(r[3]) if r[3] is not None else (len(r[1]) if r[1] is not None else None),
                        "in_blob": bool(r[4])} for r in rows}
 
-    def mark_observation_files_in_blob(self, obs_id, marks):
+    def mark_observation_files_in_blob(self, obs_id, marks, keep_data=False):
+        sql = ("UPDATE observation_files SET in_blob = true, sha256 = %s, size = %s WHERE observation_id = %s AND name = %s"
+               if keep_data else  # decision 245: the database copy stays (the CHECK holds: in_blob)
+               "UPDATE observation_files SET in_blob = true, data = NULL, sha256 = %s, size = %s "
+               "WHERE observation_id = %s AND name = %s")
         with self.lock:
             c = self._c()
             with c.transaction():
                 for name, (sha, size) in marks.items():
-                    c.execute("UPDATE observation_files SET in_blob = true, data = NULL, sha256 = %s, size = %s "
-                              "WHERE observation_id = %s AND name = %s", (sha, int(size), obs_id, name))
+                    c.execute(sql, (sha, int(size), obs_id, name))
 
     def count_blob_files(self):
         return int(self._q("SELECT count(*) FROM observation_files WHERE in_blob", fetch="one")[0])
+
+    def count_blob_only_files(self):
+        return int(self._q("SELECT count(*) FROM observation_files WHERE in_blob AND data IS NULL", fetch="one")[0])
+
+    def blob_files_with_db_copy(self):
+        return [(r[0], r[1], r[2]) for r in self._q(
+            "SELECT observation_id, name, sha256 FROM observation_files WHERE in_blob AND data IS NOT NULL "
+            "ORDER BY observation_id, name", fetch="all")]
+
+    def drop_observation_db_copies(self, items):
+        n = 0
+        with self.lock:
+            c = self._c()
+            with c.transaction():
+                for oid, name, sha in items:
+                    cur = c.execute("UPDATE observation_files SET data = NULL WHERE observation_id = %s AND name = %s "
+                                    "AND in_blob AND data IS NOT NULL AND sha256 = %s", (oid, name, sha))
+                    n += cur.rowcount
+        return n
 
     def kept_observations_with_data(self, limit):
         return [r[0] for r in self._q("SELECT DISTINCT o.id FROM observations o JOIN observation_files f "

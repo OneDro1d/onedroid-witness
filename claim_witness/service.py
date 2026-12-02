@@ -138,7 +138,8 @@ class Config:
                  observation_price=None, image_digest=None, tesseract_bin=None, host_fetches_per_minute=6, observation_ttl=DAY,
                  notary=None, armarium=None, ndim_case=None, ndim_store_evidence=False, batch_interval_s=3600,
                  batch_max_leaves=100000, sealer_poll_s=30, link_base="https://evidence.onedroid.ai", operator_accounts=None,
-                 embedder=None, notary_own=None, keyword_denylist=None, image_text=None, blobs=None, blob_recovery_days=7):
+                 embedder=None, notary_own=None, keyword_denylist=None, image_text=None, blobs=None, blob_recovery_days=7,
+                 blob_keep_db_copy=False):
         if not attempt_key or len(attempt_key) < 32:
             raise ValueError("attempt_key: at least 32 bytes")
         if not master_key or len(master_key) < 32:
@@ -162,6 +163,8 @@ class Config:
         self.image_digest, self.tesseract_bin = ocr.parse_digest(image_digest), tesseract_bin
         self.host_fetches_per_minute, self.observation_ttl = int(host_fetches_per_minute), int(observation_ttl)
         self.blobs = blobs  # P3: a blobs.BlobStore for kept observation files, or None (they stay in the database)
+        # decision 245 (WITNESS_BLOB_KEEP_DB_COPY): a move keeps the database copy; reads try the store, then the database
+        self.blob_keep_db_copy = bool(blob_keep_db_copy)
         # the store's soft-delete window (the infrastructure sets it; the delete answer states it, trilix's change C)
         self.blob_recovery_days = int(blob_recovery_days)
         # B3: the sealer (SPEC §7.2), the notary (a notary.NotaryClient, or None: batches close but never anchor), n-dim (an
@@ -300,6 +303,7 @@ class Witness:
     def __init__(self, storage, signer, config):
         self.storage, self.signer, self.cfg = storage, signer, config
         storage.blobs = config.blobs  # P3: the storage reads and moves kept files through it
+        storage.keep_db_copy = config.blob_keep_db_copy  # decision 245
         self.last_blob_sweep, self.blob_sweep_lock = None, threading.Lock()
         self.screener = screen.Screener(config.redact_bin)
         self.rate = RateLimit(config.rate_per_minute)

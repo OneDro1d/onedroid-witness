@@ -1,4 +1,4 @@
-"""python3 -m claim_witness api | signer ... | dev | blobs move --to URL
+"""python3 -m claim_witness api | signer ... | dev | blobs move --to URL | blobs drop-db-copies
 
   api      the HTTP API. Env: WITNESS_ID, WITNESS_SIGNER_SOCKET (the signer sidecar's Unix socket), WITNESS_DATABASE_URL
            (Postgres, first connection retried up to WITNESS_DB_START_TIMEOUT_S = 120, then migrated), WITNESS_ATTEMPT_KEY_FILE,
@@ -25,10 +25,13 @@
            P3: WITNESS_BLOB_URL (unset: kept files stay in the database; https://<account>.blob.core.windows.net/<container>
            with the workload identity; s3+https://host:port/bucket with WITNESS_BLOB_S3_ACCESS_KEY_ID_FILE,
            WITNESS_BLOB_S3_SECRET_ACCESS_KEY_FILE, WITNESS_BLOB_S3_CA_FILE, WITNESS_BLOB_S3_REGION (us-east-1); file:///path),
-           WITNESS_BLOB_RECOVERY_DAYS (7). README_CLAIM decisions 232 and 245.
+           WITNESS_BLOB_RECOVERY_DAYS (7), WITNESS_BLOB_KEEP_DB_COPY (0; 1 keeps the database copy of every moved file
+           and reads try the store first, then that copy). README_CLAIM decisions 232 and 245.
   blobs    `blobs move --to URL [--prefix P]`: copy the WITNESS_BLOB_URL store into another (every blob the target lacks),
            verify count and sha256 of every blob on both sides, print counts only; safe to re-run (decision 245).
-  signer  the signer sidecar (`signer serve`) and the operator key-list commands (`signer keylist init|rotate|show`); see
+           `blobs drop-db-copies`: only when WITNESS_BLOB_URL is the Azure store; checks every kept database copy against
+           it (listed, same sha256) and drops them only when all match (WITNESS_DATABASE_URL); counts only, safe to re-run.
+  signer   the signer sidecar (`signer serve`) and the operator key-list commands (`signer keylist init|rotate|show`); see
            claim_witness/signer.py. WITNESS_SIGNER_WRAP_KEY_FILE (optional): the wrap key that lets the admin route rotate
            the witness key inside the signer (M-20261128-SIGNER-KEYS C2); unset or absent, rotation answers 503.
   dev      API and signer in one process for a laptop: memory storage unless WITNESS_DATABASE_URL is set, a throwaway
@@ -80,7 +83,8 @@ def run_api(env, signer_client, storage, attempt_key, master_key):
                          operator_accounts=[a.strip() for a in (env.get("WITNESS_OPERATOR_ACCOUNTS") or "").split(",") if a.strip()],
                          embedder=search.embedder_from_env(env), keyword_denylist=browse.denylist_from_env(env),
                          image_text=transcribe.from_env(env, log=log), blobs=blobs.from_env(env, log=log),
-                         blob_recovery_days=int(env.get("WITNESS_BLOB_RECOVERY_DAYS") or 7))
+                         blob_recovery_days=int(env.get("WITNESS_BLOB_RECOVERY_DAYS") or 7),
+                         blob_keep_db_copy=blobs.keep_db_copy_from_env(env))
     print(f"claim-witness: fetcher {'configured' if cfg.fetcher else 'not configured (url evidence answers 503)'}; "
           f"match.screenshot {'ready' if cfg.image_digest and cfg.tesseract_bin else 'unavailable (needs WITNESS_IMAGE_DIGEST and tesseract)'}; "
           f"match.image-text {('transcribes with ' + ', '.join(m.id for m in cfg.image_text.models)) if cfg.image_text else 'unavailable (needs WITNESS_IMAGE_TEXT_MODELS_FILE)'}",
@@ -109,10 +113,9 @@ def run_api(env, signer_client, storage, attempt_key, master_key):
         print(f"claim-witness: browse backfill failed ({type(e).__name__}); the API still starts", flush=True)
     if cfg.judge is not None:  # D122 (trilix e13bc97e): say whether judge.supports runs its exception check
         print(judge.check_model_line(cfg.judge.check_model), flush=True)
-    blobs.require_store(storage, cfg.blobs)  # trilix's change A: files already moved and no store = refuse to start
-    if cfg.blobs is None:
-        print("claim-witness: blob store not configured (kept observation files stay in the database)", flush=True)
-    else:
+    blobs.require_store(storage, cfg.blobs)  # trilix's change A: files only in the store and no store = refuse to start
+    print(blobs.mode_line(cfg.blobs, cfg.blob_keep_db_copy), flush=True)  # decision 245: the store and the mode
+    if cfg.blobs is not None:
         try:  # P3: kept files still in the database (kept before this version, or a failed move) go now; never fatal
             out = witness.blob_sweep()
             witness.last_blob_sweep = witness.now()
@@ -143,7 +146,10 @@ def run_blobs(argv, env):
     mv = sub.add_parser("move", help="copy every blob the target lacks, then verify both sides")
     mv.add_argument("--to", required=True, help="the target store, as a WITNESS_BLOB_URL value")
     mv.add_argument("--prefix", default="", help="only keys under this prefix (default: every key)")
+    sub.add_parser("drop-db-copies", help="after the move to Azure: verify every kept database copy, then drop them")
     a = p.parse_args(argv)
+    if a.action == "drop-db-copies":
+        return run_drop_db_copies(env)
     src_url, dst_url = (env.get("WITNESS_BLOB_URL") or "").strip(), a.to.strip()
     if not src_url:
         print("blobs move: WITNESS_BLOB_URL (the source store) is not set", file=sys.stderr)
@@ -166,6 +172,37 @@ def run_blobs(argv, env):
         print(f"blobs move: a store failed ({e}); nothing was overwritten, run it again", file=sys.stderr)
         return 1
     print("blobs move: " + " ".join(f"{k}={out[k]}" for k in blobs.MOVE_COUNTS), flush=True)
+    return 0 if out["ok"] else 1
+
+
+def run_drop_db_copies(env):
+    """`blobs drop-db-copies` (decision 245): the store is WITNESS_BLOB_URL and must be Azure (the store the API reads from
+    once the homelab files have moved there); the database is WITNESS_DATABASE_URL. Every kept database copy is checked
+    against the store (listed, same sha256) before any is dropped. Exit 0 when every copy verified (and was dropped, or
+    there was none), 1 when one did not or the store failed (nothing dropped), 2 on bad input or a store that is not Azure."""
+    from . import blobs, storage as storage_mod
+    if not (env.get("WITNESS_BLOB_URL") or "").strip():
+        print("blobs drop-db-copies: WITNESS_BLOB_URL (the Azure store that now holds the files) is not set", file=sys.stderr)
+        return 2
+    try:
+        store = blobs.from_env(env)
+    except SystemExit as e:
+        print(f"blobs drop-db-copies: {e}", file=sys.stderr)
+        return 2
+    if not isinstance(store, blobs.AzureBlobStore):
+        print(f"blobs drop-db-copies: refused, the store is {type(store).__name__ if store else 'not configured'}: the "
+              "database copies are dropped only when WITNESS_BLOB_URL is the Azure store", file=sys.stderr)
+        return 2
+    if not (env.get("WITNESS_DATABASE_URL") or "").strip():
+        print("blobs drop-db-copies: WITNESS_DATABASE_URL (the database that holds the copies) is not set", file=sys.stderr)
+        return 2
+    st = storage_mod.from_env(env)
+    try:
+        out = blobs.drop_db_copies(st, store)
+    except blobs.BlobError as e:
+        print(f"blobs drop-db-copies: the store failed ({e}); nothing was dropped, run it again", file=sys.stderr)
+        return 1
+    print("blobs drop-db-copies: " + " ".join(f"{k}={out[k]}" for k in blobs.DROP_COUNTS), flush=True)
     return 0 if out["ok"] else 1
 
 
