@@ -51,7 +51,7 @@ def _auth(env):
 def run_api(env, signer_client, storage, attempt_key, master_key):
     import shutil
 
-    from . import api, browse, dns, fetcher, judge, ndim, notary, search, service, transcribe
+    from . import api, blobs, browse, dns, fetcher, judge, ndim, notary, search, service, transcribe
     log = lambda line: print(line, flush=True)  # noqa: E731
     armarium, case = ndim.from_env(env)
     cfg = service.Config(witness_id=env.get("WITNESS_ID") or "witness:onedroid", attempt_key=attempt_key, master_key=master_key,
@@ -73,7 +73,8 @@ def run_api(env, signer_client, storage, attempt_key, master_key):
                          link_base=(env.get("WITNESS_LINK_BASE") or "").strip() or "https://evidence.onedroid.ai",
                          operator_accounts=[a.strip() for a in (env.get("WITNESS_OPERATOR_ACCOUNTS") or "").split(",") if a.strip()],
                          embedder=search.embedder_from_env(env), keyword_denylist=browse.denylist_from_env(env),
-                         image_text=transcribe.from_env(env, log=log))
+                         image_text=transcribe.from_env(env, log=log), blobs=blobs.from_env(env),
+                         blob_recovery_days=int(env.get("WITNESS_BLOB_RECOVERY_DAYS") or 7))
     print(f"claim-witness: fetcher {'configured' if cfg.fetcher else 'not configured (url evidence answers 503)'}; "
           f"match.screenshot {'ready' if cfg.image_digest and cfg.tesseract_bin else 'unavailable (needs WITNESS_IMAGE_DIGEST and tesseract)'}; "
           f"match.image-text {('transcribes with ' + ', '.join(m.id for m in cfg.image_text.models)) if cfg.image_text else 'unavailable (needs WITNESS_IMAGE_TEXT_MODELS_FILE)'}",
@@ -100,6 +101,17 @@ def run_api(env, signer_client, storage, attempt_key, master_key):
               flush=True)
     except Exception as e:
         print(f"claim-witness: browse backfill failed ({type(e).__name__}); the API still starts", flush=True)
+    blobs.require_store(storage, cfg.blobs)  # trilix's change A: files already moved and no store = refuse to start
+    if cfg.blobs is None:
+        print("claim-witness: blob store not configured (kept observation files stay in the database)", flush=True)
+    else:
+        try:  # P3: kept files still in the database (kept before this version, or a failed move) go now; never fatal
+            out = witness.blob_sweep()
+            witness.last_blob_sweep = witness.now()
+            print(f"claim-witness: blob store {type(cfg.blobs).__name__}; moved {out['moved']} kept observation(s), "
+                  f"deleted {out['orphans_deleted']} orphan blob(s)", flush=True)
+        except Exception as e:
+            print(f"claim-witness: blob sweep at start failed ({type(e).__name__}); the API still starts", flush=True)
     if (env.get("WITNESS_SEALER") or "1").strip() != "0":
         witness.sealer.start()
         print(f"claim-witness: sealer every {cfg.sealer_poll_s:g} s, batches of {cfg.batch_interval_s} s or "

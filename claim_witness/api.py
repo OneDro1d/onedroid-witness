@@ -64,6 +64,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 from . import __version__, jcs, reqauth
 from .service import MODEL_KEY_HEADER, WitnessError
+from .storage import EvidenceStoreUnavailable
 
 ACCOUNT = re.compile(r"^[A-Za-z0-9_.:@-]{1,128}$")
 JOB_PATH = re.compile(r"^/v1/jobs/([A-Za-z0-9_-]{1,64})$")
@@ -311,6 +312,9 @@ def make_handler(witness, auth):
                 raise WitnessError(404, "not-found", f"no route GET {path}")
             except WitnessError as e:
                 self._error(e)
+            except EvidenceStoreUnavailable as e:  # P3: a kept file in the blob store could not be read or deleted
+                self._error(WitnessError(503, "evidence-store-unavailable",
+                                         f"kept file {e.what}: {e.action} failed; try again later"))
 
         def _json_or_empty(self, raw):
             return _json(raw) if raw.strip() else {}
@@ -333,6 +337,9 @@ def make_handler(witness, auth):
                 raise WitnessError(404, "not-found", f"no route DELETE {path}")
             except WitnessError as e:
                 self._error(e)
+            except EvidenceStoreUnavailable as e:  # P3: a kept file in the blob store could not be read or deleted
+                self._error(WitnessError(503, "evidence-store-unavailable",
+                                         f"kept file {e.what}: {e.action} failed; try again later"))
 
         def _records_post(self, path):
             m = REC_SUB.match(path)
@@ -388,6 +395,9 @@ def make_handler(witness, auth):
                 self._send(status, out, headers)
             except WitnessError as e:
                 self._error(e)
+            except EvidenceStoreUnavailable as e:  # P3: a kept file in the blob store could not be read or deleted
+                self._error(WitnessError(503, "evidence-store-unavailable",
+                                         f"kept file {e.what}: {e.action} failed; try again later"))
 
     return Handler
 

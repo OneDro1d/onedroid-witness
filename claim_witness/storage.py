@@ -31,6 +31,16 @@ class Conflict(Exception):
     pass
 
 
+class EvidenceStoreUnavailable(Exception):
+    """P3: a kept file that lives in the blob store could not be read back as stored (store unreachable, blob missing, or
+    its bytes differ from the sha256 recorded at the move), or its blobs could not be deleted. The API answers 503
+    evidence-store-unavailable naming the file; a reply never leaves the file out silently."""
+
+    def __init__(self, what, action="read"):
+        self.what, self.action = what, action
+        super().__init__(f"{action} {what}")
+
+
 class Storage:
     """The interface. Every method is safe to call from several threads."""
 
@@ -65,12 +75,123 @@ class Storage:
     # observations (SPEC §2.3, §8 retention): a row per signed observation, its files beside it (sealed when private)
     def put_observation(self, row, files): raise NotImplementedError
     def get_observation(self, obs_id): raise NotImplementedError
-    def get_observation_files(self, obs_id): raise NotImplementedError
     def find_observation(self, tags, since): raise NotImplementedError
     def bump_fresh(self, account, day): raise NotImplementedError
     def fresh_count(self, account, day): raise NotImplementedError
     def set_observation_kept(self, obs_id, kept): raise NotImplementedError
-    def delete_observation(self, obs_id): raise NotImplementedError
+    # P3 (migration 011): each file row is {data: bytes | None, sha256, size, in_blob}. A kept observation's files move to the
+    # blob store (self.blobs, set by the Witness; None = no store, files stay here as before). The four methods below are the
+    # backend primitives; get_observation_files, delete_observation and the moves are written once, here.
+    blobs = None
+    def observation_file_rows(self, obs_id): raise NotImplementedError  # {name: row}, {} when none
+    def mark_observation_files_in_blob(self, obs_id, marks): raise NotImplementedError  # {name: (sha256, size)}: data -> NULL
+    def kept_observations_with_data(self, limit): raise NotImplementedError  # ids of kept observations with a file still here
+    def delete_observation_row(self, obs_id): raise NotImplementedError  # the row and its file rows
+    def count_blob_files(self): raise NotImplementedError  # file rows with in_blob true (blobs.require_store)
+
+    def get_observation_files(self, obs_id, names=None):
+        """{name: stored bytes} (sealed boxes for a private observation). A file in the blob store is read from there and
+        checked against the sha256 recorded when it moved; anything else raises EvidenceStoreUnavailable naming it."""
+        import hashlib
+        from .blobs import BlobError, obs_key
+        out = {}
+        for name, r in self.observation_file_rows(obs_id).items():
+            if names is not None and name not in names:
+                continue
+            if not r["in_blob"]:
+                out[name] = r["data"]
+                continue
+            if self.blobs is None:
+                raise EvidenceStoreUnavailable(name)
+            try:
+                data = self.blobs.get(obs_key(obs_id, name))
+            except BlobError:
+                raise EvidenceStoreUnavailable(name) from None
+            if data is None or hashlib.sha256(data).hexdigest() != r["sha256"]:
+                raise EvidenceStoreUnavailable(name)
+            out[name] = data
+        return out
+
+    def move_observation_files_to_blobs(self, obs_id):
+        """Put each file still held here, read it back, compare sha256, then drop the bytes here in one write. True when
+        something moved. BlobError propagates (the caller keeps going: the files stay here and the sweep retries)."""
+        import hashlib
+        from .blobs import BlobError, obs_key
+        if self.blobs is None:
+            return False
+        todo = {n: r for n, r in self.observation_file_rows(obs_id).items() if not r["in_blob"]}
+        if not todo:
+            return False
+        marks = {}
+        for name, r in todo.items():
+            sha = hashlib.sha256(r["data"]).hexdigest()
+            key = obs_key(obs_id, name)
+            self.blobs.put(key, r["data"])
+            back = self.blobs.get(key)
+            if back is None or hashlib.sha256(back).hexdigest() != sha:
+                raise BlobError(f"read-back of {name} differs")
+            marks[name] = (sha, len(r["data"]))
+        self.mark_observation_files_in_blob(obs_id, marks)
+        return True
+
+    def delete_observation(self, obs_id):
+        """Blobs first, then the row: a crash between leaves a row whose files read as unavailable, never a blob that no
+        row names (the orphan sweep would still find one). A blob delete that fails raises; the row stays."""
+        self.delete_observation_blobs(obs_id)
+        self.delete_observation_row(obs_id)
+
+    def delete_observation_blobs(self, obs_id):
+        """An observation's blobs only (no store: nothing to do). A failure raises EvidenceStoreUnavailable; a retry after a
+        partial delete lists only what is left."""
+        from .blobs import BlobError
+        if self.blobs is None:
+            return
+        try:
+            for key in self.blobs.list(f"obs/{obs_id}/"):
+                self.blobs.delete(key)
+        except BlobError:
+            raise EvidenceStoreUnavailable(f"obs/{obs_id}", action="delete") from None
+
+    def sweep_kept_to_blobs(self, limit=200):
+        from .blobs import BlobError
+        moved = 0
+        for oid in self.kept_observations_with_data(limit):
+            try:
+                moved += bool(self.move_observation_files_to_blobs(oid))
+            except BlobError:
+                pass
+        return moved
+
+    ORPHAN_MIN_AGE = 86400  # a younger blob may belong to a move whose database write has not committed yet
+    ORPHAN_MAX_SHARE, ORPHAN_FLOOR = 0.05, 10  # never delete more than 5% of obs/ (at least 10 keys) in one run
+
+    def sweep_blob_orphans(self, now):
+        """Delete blobs under obs/ whose observation row is gone (a put whose row write failed, a crash mid-delete), with
+        trilix's limits (change B): only blobs older than 24 h; every key deleted is logged; if more would go than 5% of
+        obs/ (or 10 keys, whichever is larger) nothing is deleted and the run says "stopped", since that many orphans
+        means something else is wrong (a wrong container, a restored database)."""
+        import math
+        found = []
+        listed = self.blobs.list_modified("obs/")
+        rows = {}
+        for key, modified in sorted(listed.items()):
+            parts = key.split("/")
+            if len(parts) < 3 or modified is None or now - modified < self.ORPHAN_MIN_AGE:
+                continue
+            oid = parts[1]
+            if oid not in rows:
+                rows[oid] = self.get_observation(oid) is not None
+            if not rows[oid]:
+                found.append(key)
+        limit = max(self.ORPHAN_FLOOR, math.ceil(len(listed) * self.ORPHAN_MAX_SHARE))
+        if len(found) > limit:
+            print(f"blob sweep: {len(found)} orphan blob(s) of {len(listed)} is over the limit of {limit}; deleted none",
+                  flush=True)
+            return {"orphan_sweep": "stopped", "orphans_found": len(found), "orphans_deleted": 0}
+        for key in found:
+            self.blobs.delete(key)
+            print(f"blob sweep: deleted orphan {key}", flush=True)
+        return {"orphan_sweep": "ok", "orphans_found": len(found), "orphans_deleted": len(found)}
     # B3, the sealer: append_signing_log(..., leaf=H(0x00 || payload)); leaves not yet in a batch; a batch and its proofs
     def log_has(self, payload_id): raise NotImplementedError
     def pending_leaves(self, limit, max_seq=None, tier=None): raise NotImplementedError
@@ -332,7 +453,8 @@ class MemoryStorage(Storage):
                 raise Conflict("observation exists")
             self.observations[row["id"]] = {k: copy.deepcopy(row.get(k)) for k in OBS_FIELDS}
             self.observations[row["id"]]["kept"] = bool(row.get("kept"))
-            self.obs_files[row["id"]] = {n: bytes(b) for n, b in files.items()}
+            self.obs_files[row["id"]] = {n: {"data": bytes(b), "sha256": None, "size": len(b), "in_blob": False}
+                                         for n, b in files.items()}
             self._changed()
 
     def get_observation(self, obs_id):
@@ -340,9 +462,27 @@ class MemoryStorage(Storage):
             o = self.observations.get(obs_id)
             return copy.deepcopy(o) if o else None
 
-    def get_observation_files(self, obs_id):
+    def observation_file_rows(self, obs_id):
         with self.lock:
-            return dict(self.obs_files.get(obs_id) or {})
+            return {n: dict(r) for n, r in (self.obs_files.get(obs_id) or {}).items()}
+
+    def mark_observation_files_in_blob(self, obs_id, marks):
+        with self.lock:
+            rows = self.obs_files.get(obs_id) or {}
+            for name, (sha, size) in marks.items():
+                if name in rows:
+                    rows[name] = {"data": None, "sha256": sha, "size": int(size), "in_blob": True}
+            self._changed()
+
+    def count_blob_files(self):
+        with self.lock:
+            return sum(1 for rows in self.obs_files.values() for r in rows.values() if r["in_blob"])
+
+    def kept_observations_with_data(self, limit):
+        with self.lock:
+            ids = [oid for oid, o in self.observations.items()
+                   if o["kept"] and any(not r["in_blob"] for r in (self.obs_files.get(oid) or {}).values())]
+            return sorted(ids)[:int(limit)]
 
     def find_observation(self, tags, since):
         with self.lock:
@@ -369,7 +509,7 @@ class MemoryStorage(Storage):
                 self.observations[obs_id]["kept"] = bool(kept)
                 self._changed()
 
-    def delete_observation(self, obs_id):
+    def delete_observation_row(self, obs_id):
         with self.lock:
             self.observations.pop(obs_id, None)
             self.obs_files.pop(obs_id, None)
