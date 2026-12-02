@@ -390,7 +390,7 @@ class Records:
         out["first_published"], out["first_published_source"] = None, None
         if not reader:
             return out
-        best = None
+        first = None  # the publisher: the earliest kept_at (tie: the smaller record id), never the smallest reported time
         for e in self.st.edges_touching([rid]):
             if e["dst"] != rid or e["rel"] != "wasDerivedFrom":
                 continue
@@ -398,11 +398,11 @@ class Records:
             if (src is None or src["visibility"] != "public" or src["taken_down_at"] is not None or src["deleted_at"] is not None
                     or src["method"] != "record.disclose"):
                 continue
-            at, how = when(src, self.w.sealer.seal_view(src["record_id"]))
-            if best is None or at < best[0]:
-                best = (at, how, src["record_id"])
-        if best is not None:
-            out["first_published"], out["first_published_source"], out["first_published_by"] = best
+            if first is None or (src["kept_at"], src["record_id"]) < (first["kept_at"], first["record_id"]):
+                first = src
+        if first is not None:
+            at, how = when(first, self.w.sealer.seal_view(first["record_id"]))
+            out["first_published"], out["first_published_source"], out["first_published_by"] = at, how, first["record_id"]
         return out
 
     def actions_view(self, account, rid, token=None):
