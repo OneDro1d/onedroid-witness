@@ -58,7 +58,7 @@ CLAIM_KEYS = {"method", "method_major", "params", "assertion", "statement"}
 OBJECT_KEYS = {"slot", "kind", "sha256", "media_type", "name", "content_b64"}
 AGENT_KEYS = {"agent_key_id", "agent_sig", "nonce", "agent_time"}
 OPTION_KEYS = {"keep", "visibility", "keep_evidence_days", "allow_provider", "accept_untrusted", "panel", "wait", "models",
-               "billing"}
+               "billing", "second_question"}
 # Own model key (DESIGN M-20261126-CLAIMS-DOCS-BYOK, C1): the BFF adds options.billing "own-key" to the body it signs and sends
 # the account's OpenRouter key in this header. The header is read only together with billing own-key.
 BILLING = ("own-key",)
@@ -310,7 +310,8 @@ class Witness:
                 entry["thresholds"] = dict(m.thresholds)
             if m.id == "judge.supports":
                 entry.update(prompt_sha256=judge_supports.prompt_sha256(), max_input_tokens=judge_supports.MAX_INPUT_TOKENS,
-                             served=self.cfg.judge is not None)
+                             served=self.cfg.judge is not None,
+                             second_question_prompt_sha256=judge_supports.prompt_sha256(second_question=True))
             if m.id == "match.image-text":
                 entry.update(prompt_sha256=match_image_text.PROMPT_SHA256, rule=match_image_text.RULE,
                              models=self._image_text_models(), served=self.cfg.image_text is not None,
@@ -805,6 +806,8 @@ class Witness:
                     used["count"] = len(model_ids)
             options_used = {"accept_untrusted": p.options["accept_untrusted"], "allow_provider": p.options["allow_provider"],
                             "models": used}
+            if p.options["second_question"]:  # 1.2.0: only when asked, so a plain check's record is as before
+                options_used["second_question"] = True
         objs = [e["sha256"] for e in p.evidence if e["kind"] == "object"] + [e["id"] for e in p.evidence if e["kind"] in ("observation", "record")]
         urls = [e["url"] for e in p.evidence if e["kind"] == "url"]
         tag = attempts.attempt_tag(self.cfg.attempt_key, p.claim, objs, urls, m.id, p.account)
@@ -892,6 +895,7 @@ class Witness:
         selection = p.selection if p.selection is not None else judge_mod.select_models(self.cfg.judge.models, p.models["count"])
         count, require = len(selection), p.models["require"]
         cap = p.models.get("max_credits_per_run", judge_mod.CAP_DEFAULT)
+        sq ={"second_question": True} if p.options["second_question"] else {}  # 1.2.0; a plain check calls run as before
         try:
             for e in p.evidence:
                 if e["kind"] == "observation":
@@ -899,16 +903,16 @@ class Witness:
                 else:
                     entries.append((p.objects[e["sha256"]], e["media_type"]))
         except Untrusted as u:
-            j = self.cfg.judge.no_run(statement, u.reason, len(p.evidence), count, require)
+            j = self.cfg.judge.no_run(statement, u.reason, len(p.evidence), count, require, **sq)
         else:
             if p.model_key is not None:  # own model key (C1): the user's key for every model call, never the witness's
                 j = self.cfg.judge.run(statement, assertion, entries, count, require, api_key=p.model_key, selection=selection,
-                                       max_credits=cap, pl=self.cfg.price)
+                                       max_credits=cap, pl=self.cfg.price, **sq)
                 if j.get("key_rejected") is not None:  # the router refused the key on every run: no record, nothing signed
                     raise WitnessError(422, "model-key-rejected", judge_mod.key_rejected_detail(j["key_rejected"]))
             else:
                 j = self.cfg.judge.run(statement, assertion, entries, count, require, selection=selection, max_credits=cap,
-                                       pl=self.cfg.price)
+                                       pl=self.cfg.price, **sq)
             if j.get("over_cap"):  # WM-4: refused before any model was called; nothing signed, nothing charged
                 oc = j["over_cap"]
                 raise WitnessError(422, "model-over-cap", f"{oc['model']}: the estimate of one run is {oc['estimate']} credits "
@@ -1504,6 +1508,8 @@ class Witness:
         p.models, p.selection = None, None
         if not p.method.mechanical:
             p.models = self._judge_checks(p, body.get("options") or {})
+        elif p.options["second_question"]:
+            raise WitnessError(422, "invalid-options", "options.second_question: judge.supports only")
         # the object-only idempotency rule (item 5): not for a method whose reading a model makes (match.image-text, NS-11): a
         # check whose models all failed must be askable again, and each answer counts as an attempt (judge.supports likewise)
         if p.method.mechanical and p.method.determinism != "model" and all(e["kind"] == "object" for e in p.evidence):
@@ -1527,10 +1533,11 @@ class Witness:
         out = {"keep": o.get("keep", False), "visibility": o.get("visibility", "private"),
                "keep_evidence_days": o.get("keep_evidence_days", 0), "allow_provider": o.get("allow_provider", False),
                "accept_untrusted": o.get("accept_untrusted", False), "panel": o.get("panel", 1),
-               "wait": o.get("wait", self.cfg.default_wait), "models": o.get("models"), "billing": o.get("billing")}
+               "wait": o.get("wait", self.cfg.default_wait), "models": o.get("models"), "billing": o.get("billing"),
+               "second_question": o.get("second_question", False)}
         if "billing" in o and o["billing"] not in BILLING:
             raise WitnessError(422, "invalid-options", "options.billing: \"own-key\" (set by OneDroid) or absent")
-        for k in ("keep", "allow_provider", "accept_untrusted"):
+        for k in ("keep", "allow_provider", "accept_untrusted", "second_question"):
             if not isinstance(out[k], bool):
                 raise WitnessError(422, "invalid-options", f"options.{k}: true or false")
         if out["visibility"] not in ("public", "private"):
@@ -1613,6 +1620,15 @@ class Witness:
         if p.options["visibility"] == "private" and not p.options["allow_provider"]:
             raise WitnessError(422, "provider-not-allowed", "a private judge.supports claim is read by a model provider: send "
                                                             "options.allow_provider: true to allow it, or make the claim public")
+        if p.options["second_question"]:  # judge.supports 1.2.0 (brief-gaps W1)
+            if p.claim["assertion"] is not True:
+                raise WitnessError(422, "invalid-options", "options.second_question: an assertion true claim only (a fact "
+                                                           "not shown does not show the statement false)")
+            if not any(m.kind == "chat" for m in p.selection):
+                raise WitnessError(422, "second-question-needs-chat-model", "options.second_question: the facts are listed by "
+                                                                            "a chat model; a decision model writes no text. "
+                                                                            "Add a chat model to options.models (GET "
+                                                                            "/v1/models); nothing was run")
         if models["shape"] == "count":  # options_used records the shape used and the resolved ids
             models["ids"] = [m.id for m in p.selection]
         return models

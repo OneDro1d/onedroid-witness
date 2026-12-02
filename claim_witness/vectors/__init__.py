@@ -251,19 +251,61 @@ JUDGE_CASES = [  # (statement, assertion, items, model outputs, require)
 ]
 
 
+JUDGE_SQ_STATEMENT = "The Model X widget has a two-year warranty, costs 40 EUR and ships in 3 days."
+
+
+def _facts_ans(finding, quotes, facts):
+    return json.dumps({"finding": finding, "quotes": list(quotes), "facts": list(facts)}, sort_keys=True)
+
+
+def _f(text, *quotes):
+    return {"fact": text, "quotes": list(quotes)}
+
+
+_SQ_SHIPS = JUDGE_PAGE + "\nEvery order ships in 3 days."
+# judge.supports 1.2.0 (library 1.11.0, brief-gaps W1): the second question. (statement, assertion, items, outputs, require)
+JUDGE_SQ_CASES = [
+    # W1.1: three facts, two shown -> judged-partly-supported, the third uncovered
+    (JUDGE_SQ_STATEMENT, True, [{"visible": JUDGE_PAGE, "hidden": []}],
+     [_facts_ans("judged-supports", [_q(JUDGE_PAGE, "two-year warranty")],
+                 [_f("The Model X widget has a two-year warranty", _q(JUDGE_PAGE, "two-year warranty")),
+                  _f("costs 40 EUR", _q(JUDGE_PAGE, "40 EUR")), _f("ships in 3 days")])], 1),
+    # W1.2: all shown -> judged-supports, nothing uncovered
+    (JUDGE_SQ_STATEMENT, True, [{"visible": _SQ_SHIPS, "hidden": []}],
+     [_facts_ans("judged-supports", [_q(_SQ_SHIPS, "two-year warranty")],
+                 [_f("The Model X widget has a two-year warranty", _q(_SQ_SHIPS, "two-year warranty")),
+                  _f("costs 40 EUR", _q(_SQ_SHIPS, "40 EUR")), _f("ships in 3 days", _q(_SQ_SHIPS, "ships in 3 days"))])], 1),
+    # W1.3: a fact's quote not in the evidence -> not shown
+    (JUDGE_SQ_STATEMENT, True, [{"visible": JUDGE_PAGE, "hidden": []}],
+     [_facts_ans("judged-supports", [_q(JUDGE_PAGE, "two-year warranty")],
+                 [_f("The Model X widget has a two-year warranty", _q(JUDGE_PAGE, "two-year warranty")),
+                  _f("costs 40 EUR", _q(JUDGE_PAGE, "40 EUR")),
+                  _f("ships in 3 days", {"source": 0, "start": 0, "end": 15, "text": "ships in 3 days"})])], 1),
+    # a support without facts is no finding (note no-facts); a fact not in the statement is rejected
+    (JUDGE_SQ_STATEMENT, True, [{"visible": JUDGE_PAGE, "hidden": []}],
+     [_ans("judged-supports", [_q(JUDGE_PAGE, "two-year warranty")]),
+      _facts_ans("judged-supports", [_q(JUDGE_PAGE, "two-year warranty")], [_f("is made in Poland")])], 1),
+]
+
+
 def _judge_vectors():
     from .. import methods, record
     from ..methods import judge_supports as js
     temps = [{"claim_statement": s, "assertion": a, "statement": methods.render_statement("judge.supports", a, {"statement": s})}
              for s, a in JUDGE_TEMPLATES]
     cases = []
-    for st, a, items, outputs, require in JUDGE_CASES:
-        d = js.decide(st, a, items, outputs, require)
-        cases.append({"statement": st, "assertion": a, "items": items, "outputs": outputs, "require": require,
-                      "finding": d["finding"], "reason": d["reason"], "detail": d["detail"], "runs": d["runs"],
-                      "injection_flags": d["injection_flags"], "input_sha256": d["input_sha256"],
-                      "outcome": record.outcome_for(methods.finding_class("judge.supports", d["finding"]), a)})
-    return {"prompt_sha256": js.prompt_sha256(), "templates": temps, "decide": cases}
+    for sq, table in ((False, JUDGE_CASES), (True, JUDGE_SQ_CASES)):
+        for st, a, items, outputs, require in table:
+            d = js.decide(st, a, items, outputs, require, **({"second_question": True} if sq else {}))
+            c = {"statement": st, "assertion": a, "items": items, "outputs": outputs, "require": require,
+                 "finding": d["finding"], "reason": d["reason"], "detail": d["detail"], "runs": d["runs"],
+                 "injection_flags": d["injection_flags"], "input_sha256": d["input_sha256"],
+                 "outcome": record.outcome_for(methods.finding_class("judge.supports", d["finding"]), a)}
+            if sq:
+                c.update(second_question=True, uncovered=d["uncovered"])
+            cases.append(c)
+    return {"prompt_sha256": js.prompt_sha256(), "second_question_prompt_sha256": js.prompt_sha256(second_question=True),
+            "templates": temps, "decide": cases}
 
 
 def _check_judge(doc, lib, expect, outcome_for_verify):
@@ -275,17 +317,24 @@ def _check_judge(doc, lib, expect, outcome_for_verify):
         return
     expect("judge prompt_sha256 witness", js.prompt_sha256(), j["prompt_sha256"])
     expect("judge prompt_sha256 tarball", lib.judge_supports.prompt_sha256(), j["prompt_sha256"])
+    if "second_question_prompt_sha256" in j:  # library 1.11.0
+        for side, mod in (("witness", js), ("tarball", lib.judge_supports)):
+            expect(f"judge second_question_prompt_sha256 {side}", mod.prompt_sha256(second_question=True),
+                   j["second_question_prompt_sha256"])
     for i, t in enumerate(j["templates"]):
         for side, mod in (("witness", methods), ("tarball", lib)):
             expect(f"judge templates[{i}] {side}", mod.render_statement("judge.supports", t["assertion"],
                                                                         {"statement": t["claim_statement"]}), t["statement"])
     for i, c in enumerate(j["decide"]):
         for side, mod, outcome_for in (("witness", js, record.outcome_for), ("tarball", lib.judge_supports, outcome_for_verify)):
-            d = mod.decide(c["statement"], c["assertion"], c["items"], c["outputs"], c["require"])
+            sq = {"second_question": True} if c.get("second_question") else {}
+            d = mod.decide(c["statement"], c["assertion"], c["items"], c["outputs"], c["require"], **sq)
             fclass = (methods if side == "witness" else lib).finding_class("judge.supports", d["finding"])
             got = {"finding": d["finding"], "reason": d["reason"], "detail": d["detail"], "runs": d["runs"],
                    "injection_flags": d["injection_flags"], "input_sha256": d["input_sha256"],
                    "outcome": outcome_for(fclass, c["assertion"])}
+            if sq:
+                got["uncovered"] = d["uncovered"]
             for k in got:
                 expect(f"judge decide[{i}] {side} {k}", got[k], c[k])
             expect(f"judge decide[{i}] {side} input", hashlib.sha256(
