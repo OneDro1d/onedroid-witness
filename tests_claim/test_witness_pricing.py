@@ -171,19 +171,29 @@ class Texts(unittest.TestCase):
     """R9."""
 
     def test_listed_rule(self):
+        # D122 (Q1): the public text states the per-claim price the witness charges, with examples the tests below compute
         r = judge.LISTED_RULE
-        for s in ("price_factor", "usage.cost", "1.055", "2", "US$0.00005", "10 credits", "US$0.006", "12.66", "13 credits"):
+        for s in ("per claim", "usage.cost", "1.055", "max(10, ceil(", "run fee 2", "US$0.00005", "10 + 2 = 12",
+                  "US$0.006", "12.66", "13 + 2 = 15", "US$0.007", "14.77", "15 + 2 = 17", "exception check"):
             self.assertIn(s, r)
+        for old in ("A run of a listed model", "costs credits_per_run", "price_factor"):
+            self.assertNotIn(old, r)  # the per-run rule D122 replaced
+        self.assertIn("per claim", judge.LISTED_PRICING)
+        self.assertNotIn("minimum per run", judge.LISTED_PRICING)
 
     def test_unlisted_rule(self):
         r = judge.UNLISTED_RULE
-        for s in ("usage.cost", "1.055", "run fee", "12 to 1000", "US$0.001", "10 + 2 = 12", "model-over-cap"):
+        for s in ("usage.cost", "1.055", "run fee", "12 to 1000", "US$0.001", "10 + 2 = 12", "model-over-cap",
+                  "share", "never more than options.models.max_credits_per_run"):
             self.assertIn(s, r)
         self.assertNotIn("1 to 1000", r)
+        self.assertNotIn("Its run costs", r)  # the per-run rule D122 replaced
 
-    def test_own_key_rule_unchanged(self):
-        self.assertIn("listed runs cost 0 credits", judge.OWN_KEY_RULE)
-        self.assertIn("run fee only (2 credits)", judge.OWN_KEY_RULE)
+    def test_own_key_rule(self):
+        # D122: on your own key the judgment costs 0 credits and the claim pays the run fee (2), listed or not
+        self.assertIn("the judgment costs 0 credits", judge.OWN_KEY_RULE)
+        self.assertIn("run fee (2 credits)", judge.OWN_KEY_RULE)
+        self.assertNotIn("listed runs cost 0 credits", judge.OWN_KEY_RULE)
 
     def test_unlisted_terms(self):
         u = judge.unlisted_terms()
@@ -351,7 +361,7 @@ class PublicTexts(Base):
         code, doc, _ = self.s.call("GET", "/v1/models", key=None)
         self.assertEqual(code, 200, doc)
         self.assertEqual([m["credits_per_run"] for m in doc["models"]], [10, 5, 20, 10, 10])
-        self.assertIn("minimum", doc["listed"]["pricing"])
+        self.assertIn("per claim", doc["listed"]["pricing"])
         self.assertIn("1.055", doc["listed"]["pricing"])
         for m in doc["models"]:  # the pinned entry shape stays as it was
             self.assertNotIn("pricing", m)
