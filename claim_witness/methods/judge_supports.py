@@ -30,6 +30,14 @@ The witness's model backend (claim_witness/judge.py) calls the models; everythin
      It makes one change: a chat run's judged-supports whose every verified quote lies inside a reliance line (a line of the
      visible text holding a reliance request) is judged-silent with note `reliance-only`. Nothing else moves, and nothing
      ever moves toward judged-supports.
+  9. the second question (method 1.2.0, library 1.11.0, brief-gaps W1, brief R3b/R3c): with options.second_question the chat
+     prompt gains a second question (SECOND_QUESTION_FILE, after the fixed prompt; the fixed prompt's bytes are 1.1.0's):
+     list the facts the statement asserts, each in the statement's own words, each with exact quotes or [] when not shown.
+     A judged-supports run then needs a facts list (facts_of: each fact a verbatim span of the statement, its quotes
+     verified like any quote, a quote wholly in reliance lines not counted), else it is no finding (note no-facts). After
+     agreement (second_question_finding): a supports stands only when every fact of every supporting chat run is shown;
+     any fact not shown gives judged-partly-supported, with the facts not shown in `uncovered`; a supports no chat run
+     backed with facts is undecided. Decision models vote on the first question only. Without the option, nothing changes.
 """
 import hashlib
 import html.parser
@@ -40,27 +48,33 @@ import re
 
 from . import canon
 
-VERSION = "1.1.0"
+VERSION = "1.2.0"
 PROMPT_FILE = pathlib.Path(__file__).resolve().parent / "prompts" / f"judge.supports-{VERSION}.txt"
-FINDINGS = ("judged-supports", "judged-contradicted", "judged-silent")
+SECOND_QUESTION_FILE = pathlib.Path(__file__).resolve().parent / "prompts" / f"judge.supports-{VERSION}-second-question.txt"
+FINDINGS = ("judged-supports", "judged-contradicted", "judged-silent")  # what a model may answer
+PARTLY = "judged-partly-supported"  # the witness's finding under the second question (1.2.0); never a model's answer
 QUOTED = ("judged-supports", "judged-contradicted")
 MAX_INPUT_TOKENS = 200000
 MAX_QUOTES = 10
+MAX_FACTS = 20
 MIN_QUOTE_CHARS = 2
+SECOND_QUESTION_MAX_TOKENS = 2048  # a facts list with quotes is longer than a finding alone; the floor of max_tokens then
 MARK = "\u02c6"
-UNDECIDED_NOTES = ("no-content", "not-parseable", "wrong-shape", "finding-not-in-vocabulary", "no-verified-quote")
+UNDECIDED_NOTES = ("no-content", "not-parseable", "wrong-shape", "finding-not-in-vocabulary", "no-verified-quote", "no-facts")
 
 
-def prompt_bytes():
-    return PROMPT_FILE.read_bytes()
+def prompt_bytes(second_question=False):
+    """The system prompt: the fixed prompt, and with the second question (1.2.0) the second-question text after it."""
+    base = PROMPT_FILE.read_bytes()
+    return base + SECOND_QUESTION_FILE.read_bytes() if second_question else base
 
 
-def prompt_text():
-    return prompt_bytes().decode("utf-8")
+def prompt_text(second_question=False):
+    return prompt_bytes(second_question).decode("utf-8")
 
 
-def prompt_sha256():
-    return hashlib.sha256(prompt_bytes()).hexdigest()
+def prompt_sha256(second_question=False):
+    return hashlib.sha256(prompt_bytes(second_question)).hexdigest()
 
 
 def run(params, evidence):
@@ -451,8 +465,9 @@ def verify_quotes(quotes, items):
     return ok, rejected
 
 
-def judge_run(text, items):
-    """One model's answer: {finding, quotes, note, rejected}."""
+def judge_run(text, items, statement=None, second_question=False):
+    """One model's answer: {finding, quotes, note, rejected}. With the second question (1.2.0) a judged-supports run also
+    carries `facts` and `facts_rejected` (facts_of); a support without a usable facts list is no finding (note no-facts)."""
     f, quotes, note = parse_output(text)
     if f is None:
         return {"finding": None, "quotes": [], "note": note, "rejected": 0}
@@ -463,7 +478,112 @@ def judge_run(text, items):
         return {"finding": None, "quotes": [], "note": "no-verified-quote", "rejected": rejected}
     if f == "judged-supports" and all(_in_reliance_lines(q, items) for q in ok):
         return {"finding": "judged-silent", "quotes": [], "note": "reliance-only", "rejected": rejected}
-    return {"finding": f, "quotes": ok, "note": "ok", "rejected": rejected}
+    r = {"finding": f, "quotes": ok, "note": "ok", "rejected": rejected}
+    if second_question and f == "judged-supports":
+        facts, facts_rejected = facts_of(text, statement, items)
+        if facts is None:
+            return {"finding": None, "quotes": [], "note": "no-facts", "rejected": rejected}
+        r["facts"], r["facts_rejected"] = facts, facts_rejected
+        unlisted = unlisted_spans(statement, facts)
+        if unlisted:  # parts of the statement the run did not list: not shown (trilix holdout 1, R3b)
+            r["unlisted"] = unlisted
+    return r
+
+
+# ------------------------------------------------------------------------------------------------------------- second question
+
+def statement_text(statement):
+    """The statement as facts are matched against it (canon/1 normalised); fact offsets are offsets into this text."""
+    return canon.normalise(statement or "")
+
+
+def facts_of(text, statement, items):
+    """The second question's answer in a run (1.2.0): ([{start, end, quotes}] sorted by start, rejected count), or (None,
+    rejected) when the answer has no usable facts list. `facts` must be a list of {"fact": str, "quotes"?: list}; any other
+    shape is no list at all. A fact is kept only when it is a verbatim span of the statement (found as find_quote finds a
+    quote, the datamark read as a space), of at least MIN_QUOTE_CHARS non-space characters; any other fact is rejected (a
+    model may not invent a fact the statement does not assert). A fact's quotes are verified like the finding's
+    (verify_quotes); a quote lying wholly in reliance lines does not count. A fact left with no quote is not shown. The same
+    span twice is kept once; at most MAX_FACTS facts are read, the rest rejected."""
+    obj = first_object(text) if isinstance(text, str) else None
+    raw = obj.get("facts") if isinstance(obj, dict) else None
+    if not isinstance(raw, list) or len(raw) > MAX_FACTS:  # over the cap: no list at all, never a silent cut
+        return None, 0
+    st = statement_text(statement)
+    listings, rejected = {}, 0
+    for f in raw:
+        if not isinstance(f, dict) or not isinstance(f.get("fact"), str):
+            return None, 0
+        qs = f.get("quotes", [])
+        qs = [] if qs is None else qs
+        if not isinstance(qs, list):
+            return None, 0
+        span = find_quote(f["fact"], st)
+        if span is None or not _enough(st[span[0]:span[1]]):
+            rejected += 1
+            continue
+        ok, _ = verify_quotes(qs, items)
+        listings.setdefault(span, []).append([x for x in ok if not _in_reliance_lines(x, items)])
+    if not listings:
+        return None, rejected
+    out = []
+    for span in sorted(listings):  # a span listed more than once is shown only if every listing shows it
+        shown = all(listings[span])
+        quotes = sorted({(x["source"], x["start"], x["end"]) for lst in listings[span] for x in lst}) if shown else []
+        out.append({"start": span[0], "end": span[1], "quotes": [{"source": s, "start": a, "end": b} for s, a, b in quotes]})
+    return out, rejected
+
+
+_WORD_RE = re.compile(r"[^\W_]+")
+JOINING_WORDS = frozenset(
+    "and or but nor yet so with the a an of to in on at by for from as its it is are was were be been that this these those "
+    "which who whom also plus than then while both each per via into onto over our their your his her".split())
+
+
+def _content_word(w):
+    """A word that carries part of a fact: any word that is not a joining word (short ones too: "no", "EU" can be the
+    claim, trilix's variants on f6b2f9c); a word with a digit always."""
+    return any(c.isdigit() for c in w) or w.casefold() not in JOINING_WORDS
+
+
+def unlisted_spans(statement, facts):
+    """R3b coverage, in code: [{start, end}] of each stretch of the statement (statement_text) outside every listed fact
+    span that holds a content word, trimmed to its first and last content word. Joining words and punctuation left out
+    are no fact."""
+    st = statement_text(statement)
+    covered = bytearray(len(st))
+    for f in facts:
+        covered[f["start"]:f["end"]] = b"\x01" * (f["end"] - f["start"])
+    out, i = [], 0
+    while i < len(st):
+        if covered[i]:
+            i += 1
+            continue
+        j = i
+        while j < len(st) and not covered[j]:
+            j += 1
+        words = [m for m in _WORD_RE.finditer(st, i, j) if _content_word(m.group())]
+        if words:
+            out.append({"start": words[0].start(), "end": words[-1].end()})
+        i = j
+    return out
+
+
+def second_question_finding(statement, finding, runs):
+    """R3c (1.2.0): (finding, uncovered) after agreement. A judged-supports stands only when at least one chat run answered
+    supports with a facts list and every fact listed by every such run has a verified quote; any fact not shown makes it
+    judged-partly-supported, and `uncovered` is the facts not shown (spans of the statement, in statement order, each span
+    once). A support no chat run backed with facts is (None, []): nothing showed every fact. Any other finding is unchanged."""
+    if finding != "judged-supports":
+        return finding, []
+    backed = [r for r in runs if r.get("finding") == "judged-supports" and "facts" in r]
+    if not backed:
+        return None, []
+    st = statement_text(statement)
+    spans = sorted({(f["start"], f["end"]) for r in backed for f in r["facts"] if not f["quotes"]} |
+                   {(u["start"], u["end"]) for r in backed for u in r.get("unlisted", [])})
+    uncovered = [st[a:b] for a, b in spans]
+    return (PARTLY if uncovered else finding), uncovered
 
 
 def _in_reliance_lines(q, items):
@@ -603,21 +723,32 @@ def prepare(statement, assertion, items):
             "input_sha256": hashlib.sha256(pc["input"].encode("utf-8")).hexdigest()}
 
 
-def conclude(prep, runs, count, require):
-    """{finding, reason, detail, agreement} from the prepared input and the runs."""
+def conclude(prep, runs, count, require, second_question=False, statement=None):
+    """{finding, reason, detail, agreement, uncovered} from the prepared input and the runs. `agreement.finding` is what the
+    runs agreed on; with the second question (1.2.0) the finding is then second_question_finding's, and `uncovered` its list
+    (None without the second question)."""
     detail = dict(prep["detail"], models=count, require=require, models_run=len(runs))
     if prep["stop"] is not None:
         finding, reason, agreeing = None, prep["stop"], 0
     else:
         finding, reason, agreeing = agree(runs, require)
+    agreed = finding
+    uncovered = None
+    if second_question:
+        uncovered = []
+        if finding is not None:
+            finding, uncovered = second_question_finding(statement, finding, runs)
+            if finding is None:
+                reason = "undecided"
     detail["agreeing"] = agreeing
     return {"finding": finding, "reason": finding if finding is not None else reason, "detail": detail,
-            "agreement": {"count": count, "require": require, "agreeing": agreeing, "finding": finding}}
+            "agreement": {"count": count, "require": require, "agreeing": agreeing, "finding": agreed},
+            "uncovered": uncovered}
 
 
-def decide(statement, assertion, items, outputs, require):
+def decide(statement, assertion, items, outputs, require, second_question=False):
     """The whole decision over fixed model outputs (raw texts of chat models, a decision model's `answers` object, or None for
-    a run that gave none), as the vectors replay it."""
+    a run that gave none), as the vectors replay it. With the second question (1.2.0) the answer also has `uncovered`."""
     prep = prepare(statement, assertion, items)
     runs = []
     if prep["stop"] is None:
@@ -628,9 +759,12 @@ def decide(statement, assertion, items, outputs, require):
                 r["raw_output_sha256"] = hashlib.sha256(decision_output_text(text).encode("utf-8")).hexdigest()
                 runs.append(r)
                 continue
-            r = judge_run(text, items) if text is not None else failed_run("model-unavailable")
+            r = judge_run(text, items, statement, second_question) if text is not None else failed_run("model-unavailable")
             r["raw_output_sha256"] = hashlib.sha256(text.encode("utf-8")).hexdigest() if text is not None else None
             runs.append(r)
-    c = conclude(prep, runs, len(outputs), require)
-    return {"finding": c["finding"], "reason": c["reason"], "detail": c["detail"], "vars": {"statement": statement},
-            "runs": runs, "agreement": c["agreement"], "injection_flags": prep["flags"], "input_sha256": prep["input_sha256"]}
+    c = conclude(prep, runs, len(outputs), require, second_question, statement)
+    out = {"finding": c["finding"], "reason": c["reason"], "detail": c["detail"], "vars": {"statement": statement},
+           "runs": runs, "agreement": c["agreement"], "injection_flags": prep["flags"], "input_sha256": prep["input_sha256"]}
+    if second_question:
+        out["uncovered"] = c["uncovered"]
+    return out

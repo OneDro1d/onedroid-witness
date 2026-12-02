@@ -1,0 +1,12 @@
+
+Second question
+- When your finding is "judged-supports", also list the facts the statement asserts: each separate thing that must be true
+  for the statement to be true. Write each fact in the exact words of the statement, as one unbroken passage copied from the
+  STATEMENT block (you may write each ˆ as a space). Together the facts cover the whole statement; leave none out.
+- For each fact, give 1 to 5 quotes from the EVIDENCE texts that show that fact, in the same form as the quotes above. When
+  no EVIDENCE text shows that fact, write "quotes": [] for it: the fact is not shown. A passage of the kind the rules above
+  say is not evidence never shows a fact.
+- For "judged-contradicted" or "judged-silent", "facts" is [].
+
+With this second question, answer with one JSON object and nothing else, no prose and no code fence:
+{"finding": "judged-supports", "quotes": [{"source": 0, "start": 120, "end": 161, "text": "the exact passage"}], "facts": [{"fact": "the exact words of one fact", "quotes": [{"source": 0, "start": 120, "end": 161, "text": "the exact passage"}]}, {"fact": "the exact words of another fact", "quotes": []}]}

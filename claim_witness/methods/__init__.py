@@ -21,8 +21,9 @@ from . import (canon, judge_supports, match_exact, match_image_text, match_scree
                post_by_author, quote_in_source, record_disclose, record_valid, recordcheck, tests_pass)
 from .result import Result
 
-# 1.8.0: judge.supports decision models (WM-2), 1.9.0: judge.supports 1.1.0 reliance rule (W2), 1.10.0: match.image-text (NS-11)
-LIBRARY_VERSION = "1.10.0"
+# 1.8.0: judge.supports decision models (WM-2), 1.9.0: judge.supports 1.1.0 reliance rule (W2), 1.10.0: match.image-text (NS-11),
+# 1.11.0: judge.supports 1.2.0 second question (brief-gaps W1)
+LIBRARY_VERSION = "1.11.0"
 POSITIVE, NEGATIVE, NEUTRAL = "positive", "negative", "neutral"
 HEX_COMMIT = re.compile(r"^[0-9a-f]{7,40}$")
 MAX_QUOTE = 4000
@@ -172,7 +173,8 @@ METHODS = {
         "judge.supports", 1, judge_supports.VERSION, {"type": "object", "properties": {}, "additionalProperties": False},
         {"evidence": ("object", "observation")},
         {True: "{statement}", False: "Asserted false: {statement}"},
-        {"judged-supports": POSITIVE, "judged-contradicted": NEGATIVE, "judged-silent": NEUTRAL},
+        {"judged-supports": POSITIVE, "judged-contradicted": NEGATIVE, "judged-silent": NEUTRAL,
+         "judged-partly-supported": NEGATIVE},  # 1.2.0: the second question, assertion true only (so NOT_SUPPORTED)
         "A language model's reading of the visible text of the evidence, kept only with exact quotes the witness verified. "
         "It is not proof that the statement is true, and another model may read the evidence differently.",
         judge_supports.run, _no_params, mechanical=False, determinism="model", slot_counts={"evidence": (1, 5)}),

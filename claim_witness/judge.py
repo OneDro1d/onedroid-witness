@@ -472,11 +472,12 @@ class Backend:
             ans = _scrub(ans, api_key)
         return ans, out
 
-    def _call(self, spec, system, user, api_key=None):
+    def _call(self, spec, system, user, api_key=None, max_tokens=None):
         """One chat call. `api_key` (own model key, C1) replaces the configured key for this call only; it goes into the
-        Authorization header and nowhere else, and every string taken from the provider's answer is scrubbed of it."""
+        Authorization header and nowhere else, and every string taken from the provider's answer is scrubbed of it.
+        `max_tokens` replaces the configured max_tokens for this call (the second question, judge.supports 1.2.0)."""
         body = {"model": spec.id, "messages": [{"role": "system", "content": system}, {"role": "user", "content": user}],
-                "temperature": 0, "max_tokens": self.max_tokens}
+                "temperature": 0, "max_tokens": max_tokens or self.max_tokens}
         if getattr(spec, "reasoning", None) is False:  # BRIEF-W3: listed with "reasoning": false; added last, nothing else
             body["reasoning"] = dict(REASONING_OFF)
         ans, st = self._post(self.url, body, spec.timeout, api_key)
@@ -534,12 +535,12 @@ class Backend:
         out["ms"] = int((time.monotonic() - t0) * 1000)
         return out
 
-    def chat(self, spec, system, user, api_key=None):
+    def chat(self, spec, system, user, api_key=None, max_tokens=None):
         """{text, served_model, provider, note, status, cost, ms}: note is None, timeout, model-unavailable, wrong-shape or
         no-content; status is the HTTP status of an error answer (else None); cost is usage.cost (US$) when the answer
         carries it. The whole call, connect to last byte, is held to spec.timeout. `api_key`: the own model key for this
-        call (C1), else the configured key."""
-        return self._timed(spec, lambda: self._call(spec, system, user, api_key),
+        call (C1), else the configured key. `max_tokens`: this call's, else the configured one."""
+        return self._timed(spec, lambda: self._call(spec, system, user, api_key, max_tokens),
                            {"text": None, "served_model": None, "provider": None, "cost": None})
 
     def decide(self, spec, state, questions, api_key=None):
@@ -592,14 +593,20 @@ class Judge:
     def __repr__(self):
         return f"Judge({self.backend!r}, models={[m.id for m in self.models]})"
 
-    def no_run(self, statement, reason, n_items, count, require):
+    def no_run(self, statement, reason, n_items, count, require, second_question=False):
         """A judgment that called no model: unreadable evidence, or (integration) an observation the Evidence-trust rule
         refuses (`evidence-untrusted`)."""
         detail = {"evidence_items": n_items, "visible_chars": 0, "input_tokens_est": 0, "injection_hard": 0,
                   "injection_soft": 0, "reliance_requests": 0, "models": count, "require": require, "models_run": 0, "agreeing": 0}
         return {"finding": None, "reason": reason, "detail": detail, "vars": {"statement": statement}, "model_runs": [],
                 "raw": [], "judgment": self._judgment([], [], {"count": count, "require": require, "agreeing": 0,
-                                                               "finding": None}, [], None)}
+                                                               "finding": None}, [], None, second_question,
+                                                      [] if second_question else None)}
+
+    def max_tokens_for(self, second_question=False):
+        """max_tokens of one chat call: the configured value, at least SECOND_QUESTION_MAX_TOKENS with the second question."""
+        mt = self.backend.max_tokens
+        return max(mt, js.SECOND_QUESTION_MAX_TOKENS) if second_question else mt
 
     def resolve(self, option):
         """The models of a parsed options.models (models_option), in calling order (WM-3). {count}: the top `count` listed
@@ -642,22 +649,25 @@ class Judge:
                              listed=False, pricing=dict(cat[m]["pricing"])) for m in out]
         return out
 
-    def estimate(self, spec, prep, pl=None):
+    def estimate(self, spec, prep, pl=None, second_question=False):
         """WM-4 with R5: the most one run can cost, in credits: its prompt tokens (the estimate of judge_supports,
         ceil(characters / 4)) and max_tokens at its catalogue prices, x 1.055 x 2, at least MIN_RUN; an unlisted model adds
-        the run fee. A listed model without catalogue pricing estimates MIN_RUN."""
+        the run fee. A listed model without catalogue pricing estimates MIN_RUN. With the second question a chat run counts
+        its longer prompt and its max_tokens (max_tokens_for)."""
         pl = pl if pl is not None else price_list()
         floor, fee = min_run(spec, pl), (0 if spec.listed else RUN_FEE)
         if not usable_pricing(spec.pricing):
             return floor + fee
         if spec.kind == "decision":
             tokens = js.estimate_tokens(prep["input"]) + js.estimate_tokens(json.dumps(js.decision_questions(), ensure_ascii=False))
-        else:
-            tokens = prep["detail"]["input_tokens_est"]
-        return estimate_credits(spec.pricing, tokens, self.backend.max_tokens, min_run=floor, run_fee=fee)
+            return estimate_credits(spec.pricing, tokens, self.backend.max_tokens, min_run=floor, run_fee=fee)
+        tokens = prep["detail"]["input_tokens_est"]
+        if second_question:
+            tokens += js.estimate_tokens(js.prompt_text(True)) - js.estimate_tokens(js.prompt_text())
+        return estimate_credits(spec.pricing, tokens, self.max_tokens_for(second_question), min_run=floor, run_fee=fee)
 
     def run(self, statement, assertion, objects, count, require, api_key=None, selection=None, max_credits=CAP_DEFAULT,
-            pl=None):
+            pl=None, second_question=False):
         """One judgment over evidence entries, each an object (bytes, media_type) or an observation as method evidence
         ({"kind": "observation", "files": {...}}: its text.canonical.txt and hidden-nodes.json, SPEC §5.2):
         {finding, reason, detail, vars, judgment, raw, model_runs, key_rejected, over_cap}. `raw` holds each run's (spec,
@@ -677,19 +687,19 @@ class Judge:
         try:
             items = [item_of(o) for o in objects]
         except ValueError:
-            return self.no_run(statement, "unreadable", len(objects), count, require)
+            return self.no_run(statement, "unreadable", len(objects), count, require, second_question)
         prep = js.prepare(statement, assertion, items)
         selected, results = [], []
         if prep["stop"] is None:
             for spec in selection:
                 if not spec.listed:
-                    spec.estimate = self.estimate(spec, prep, pl)
+                    spec.estimate = self.estimate(spec, prep, pl, second_question)
                     if api_key is None and spec.estimate > max_credits:
                         return {"over_cap": {"model": spec.id, "estimate": spec.estimate, "cap": max_credits},
                                 "model_runs": [], "raw": [], "key_rejected": None}
             selected = selection
             results = [None] * len(selected)
-            system = js.prompt_text()
+            system = js.prompt_text(second_question)
             questions = js.decision_questions()
 
             def one(i, spec):
@@ -697,6 +707,8 @@ class Judge:
                 if spec.kind == "decision":
                     results[i] = self.backend.decide(spec, prep["input"], questions, **kw)
                 else:
+                    if second_question:  # 1.2.0: the facts list needs room; a plain call is sent exactly as before
+                        kw["max_tokens"] = self.max_tokens_for(True)
                     results[i] = self.backend.chat(spec, system, prep["input"], **kw)
 
             threads = [threading.Thread(target=one, args=(i, m), daemon=True) for i, m in enumerate(selected)]
@@ -725,9 +737,13 @@ class Judge:
                                    "kind": "decision"})
             else:
                 text = res.get("text")
-                r = js.judge_run(text, items) if res["note"] is None else js.failed_run(res["note"])
-                runs.append({"model": spec.id, "raw_output_sha256": hashlib.sha256(text.encode("utf-8")).hexdigest() if text else None,
-                             "finding": r["finding"], "quotes": r["quotes"], "note": r["note"], "rejected": r["rejected"]})
+                r = js.judge_run(text, items, statement, second_question) if res["note"] is None else js.failed_run(res["note"])
+                run_rec = {"model": spec.id,
+                           "raw_output_sha256": hashlib.sha256(text.encode("utf-8")).hexdigest() if text else None,
+                           "finding": r["finding"], "quotes": r["quotes"], "note": r["note"], "rejected": r["rejected"]}
+                if "facts" in r:  # 1.2.0, the second question: each fact as offsets into the statement, with its quotes
+                    run_rec.update(facts=r["facts"], facts_rejected=r["facts_rejected"])
+                runs.append(run_rec)
                 models_rec.append({"id": spec.id, "provider": res["provider"] or spec.vendor, "version": res["served_model"]})
             raw.append((spec, text, res["provider"], res["served_model"]))
             if spec.listed:  # R1, R4: price_of charges max(MIN_RUN, usage.cost x 1.055 x 2), or MIN_RUN without usage.cost
@@ -744,17 +760,24 @@ class Judge:
         key_rejected = statuses[0] if api_key is not None and statuses and all(s in KEY_REJECTED for s in statuses) else None
         if key_rejected is not None:  # nothing is concluded or signed from a refused key
             return {"key_rejected": key_rejected, "model_runs": selected, "raw": []}
-        c = js.conclude(prep, runs, count, require)
-        judgment = self._judgment(models_rec, runs, c["agreement"], prep["flags"], prep["input_sha256"])
+        c = js.conclude(prep, runs, count, require, second_question, statement)
+        judgment = self._judgment(models_rec, runs, c["agreement"], prep["flags"], prep["input_sha256"], second_question,
+                                  c["uncovered"])
         if any_decision:
             judgment["questions_sha256"] = js.decision_questions_sha256()
         return {"finding": c["finding"], "reason": c["reason"], "detail": c["detail"], "vars": vars_, "model_runs": selected,
                 "raw": raw, "judgment": judgment, "key_rejected": None, "over_cap": None}
 
-    def _judgment(self, models_rec, runs, agreement, flags, input_sha256):
-        return {"models": models_rec, "prompt_sha256": js.prompt_sha256(), "rubric_version": js.VERSION,
-                "sampling": {"temperature": 0, "max_tokens": self.backend.max_tokens}, "runs": runs, "agreement": agreement,
-                "injection_flags": flags, "input_sha256": input_sha256}
+    def _judgment(self, models_rec, runs, agreement, flags, input_sha256, second_question=False, uncovered=None):
+        """The record's `judgment`. With the second question (1.2.0): the prompt hash is of the prompt sent (the fixed prompt
+        plus the second question), max_tokens is the one sent, and `uncovered` lists the facts not shown (judgment is a free
+        object, so no new record version). Without it, every field as before."""
+        j = {"models": models_rec, "prompt_sha256": js.prompt_sha256(second_question), "rubric_version": js.VERSION,
+             "sampling": {"temperature": 0, "max_tokens": self.max_tokens_for(second_question)}, "runs": runs,
+             "agreement": agreement, "injection_flags": flags, "input_sha256": input_sha256}
+        if second_question:
+            j["uncovered"] = list(uncovered or [])
+        return j
 
 
 def _read_key(path):

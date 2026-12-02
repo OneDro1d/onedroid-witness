@@ -138,6 +138,24 @@ and ships in the methods tarball. `claim_witness/judge.py` makes the model calls
   since a signed record holds integers only), `confidence_bp`, `threshold_bp` (8000) and `questions_sha256` (sha256 of the
   question set and the threshold, `judge_supports.decision_questions_sha256()`), which `judgment.questions_sha256` repeats.
   Its `raw_output_sha256` is the sha256 of its `answers` object as sorted compact JSON. A chat model's entries are unchanged.
+- **The second question (judge.supports 1.2.0, decisions 225-229).** `options.second_question: true` (default false;
+  judge.supports with `assertion: true` only, else 422 `invalid-options`) asks every chat model, in the same call, also to
+  list the facts the statement asserts, each in the statement's exact words, each with exact quotes from the evidence or
+  `"quotes": []` when not shown. The system prompt is then the fixed prompt followed by
+  `prompts/judge.supports-1.2.0-second-question.txt`, and `max_tokens` is at least 2048. A decision model writes no text: it
+  still votes on the first question, and a selection with no chat model is 422 `second-question-needs-chat-model` (nothing
+  runs). A fact counts only when it is a verbatim span of the statement (else it is rejected and counted in the run's
+  `facts_rejected`); its quotes are verified like any quote, and a quote wholly inside a reliance line does not count. A
+  supporting chat run without a usable facts list (or with more than 20 facts) is no finding (note `no-facts`). A part of
+  the statement a supporting run did not list that holds a content word is a fact not shown (`unlisted`, decision 231), and
+  a span listed twice is shown only if every listing shows it. After agreement, `judged-supports` stands
+  only when every fact of every supporting chat run is shown; otherwise the finding is `judged-partly-supported`
+  (negative: outcome `NOT_SUPPORTED`), and `judgment.uncovered` lists the facts not shown, as spans of the statement in
+  statement order. A support no chat run backed with facts is `undecided`. The record adds `options_used.second_question:
+  true`, `judgment.uncovered` (empty when every fact is shown), and on each supporting chat run `facts` (`{start, end,
+  quotes}`, offsets into the statement after canon/1 normalisation) and `facts_rejected`; `judgment.prompt_sha256` is the
+  hash of the prompt sent and `agreement.finding` is what the runs agreed on. The price is the same (one call per model).
+  Without the option, the prompt bytes, the request, the record fields and the price are exactly as in 1.1.0.
 
   `detail` holds counts only: `evidence_items`, `visible_chars`, `input_tokens_est`, `injection_hard`, `injection_soft`,
   `reliance_requests`, `models`, `require`, `models_run` and `agreeing`. A private record carries the judgment in the body only (§2.6).
@@ -2109,3 +2127,44 @@ Losing the wrap key after a rotation means the signer cannot start on the sealed
      (indexed answers equal the Python answers, ties included, and the index serves the ordering) runs only with
      `WITNESS_TEST_PGVECTOR_URL` (a DSN on which the test may create databases). The 0.8 iterative scan is pinned by SQL
      only: no pgvector 0.8 server was reachable to the builder.
+
+### Builder decisions, the second question (225-229; branch feat/judge-second-question from fb00f67)
+
+Source: trilix's design `ideas/brief-gaps-design-2026-12-02/WITNESS.md` W1 (brief R3b, R3c), approved by Michal on 2 Dec
+2026 ("build the gaps, as per the briefs").
+
+225. **One call, not two.** The second question rides in the same chat call as the first (the prompt gains a section and
+     the answer a `facts` list), so a check with the option makes the same model runs and costs the same as one without.
+     `max_tokens` is raised to at least 2048 for those calls only (`SECOND_QUESTION_MAX_TOKENS`): a facts list with quotes
+     would be cut at 1024 and a cut answer is `not-parseable`. A plain call is sent byte for byte as before.
+226. **Facts are spans of the statement, chosen by the model.** The witness cannot split a statement into facts itself, so
+     each chat model lists them; a fact that is not a verbatim span of the statement (canon/1 normalised, the datamark read
+     as a space) is rejected, so a model cannot invent a fact. A model can still leave a fact out: the union over every
+     supporting chat run's facts is used, so a panel with more chat models covers more. `uncovered` is that union of facts
+     with no verified quote, as text, in statement order. Field name `uncovered` (the design said `missing`), as told to
+     talos, whose Indie ask-back (D104) reads it: renamed only if talos asks.
+227. **Strict where it cannot tell.** A supporting chat run with no usable facts list is no finding (`no-facts`, counted as
+     undecided), and a support that wins the agreement through decision models alone, with no chat run backing it with
+     facts, is `undecided`: nothing showed every fact. Contradicted and silent need no facts and are unchanged. Nothing
+     ever moves toward `judged-supports`.
+228. **Assertion true only.** `judged-partly-supported` is a negative finding (outcome `NOT_SUPPORTED`, as D109 set for
+     "partly"). With `assertion: false` a negative finding would sign SUPPORTED for "the statement is false", which a fact
+     not shown does not show, so the option is refused there (422 `invalid-options`), as it is on a mechanical method.
+229. **Versions.** judge.supports **1.1.0 -> 1.2.0** (new finding, new option; same claim shape and `method_major` 1; no new
+     record version: `judgment` and `options_used` are free objects). The fixed prompt moves to
+     `judge.supports-1.2.0.txt` with the same bytes (sha256 78fc2b6e..., unchanged for a plain check); the second question
+     is `judge.supports-1.2.0-second-question.txt`; `GET /v1/methods` lists `second_question_prompt_sha256`. Library
+     **1.10.0 -> 1.11.0**, archived in the next commit. Vectors: four second-question cases added to `judge.decide` and the
+     second prompt's hash; every earlier vector decides as before. Tests: `tests_claim/test_judge_second_question.py`
+     (RED first, 24 of 26 failing on fb00f67); the 1.1.0 and 1.10.0 pins in `test_witness_reliance.py` and
+     `test_match_image_text.py` moved in their own commit. No model was called by any test (scripted answers on a local
+     fake); the real dev check runs on Michal's spend decision.
+231. **Coverage is checked in code, not left to the prompt** (trilix's holdout on 1a2f6b7, 2 of 5 passed; supersedes the
+     "a model can still leave a fact out" of decision 226). (1) After a supporting chat run lists its facts, every stretch
+     of the statement outside the union of its fact spans that holds a content word (any word that is not a joining word,
+     `JOINING_WORDS`, short ones too: "no" or "EU" can be the claim; a word with a digit always) is a fact not shown: it is recorded in that run's `unlisted`
+     (`{start, end}`, trimmed to its first and last content word) and goes into `uncovered`. Joining words and
+     punctuation left out are no fact. This leans to `judged-partly-supported` when a model splits the statement loosely,
+     never toward `judged-supports`. (2) A facts list longer than `MAX_FACTS` (20) is no usable list (`no-facts`), never a
+     silent cut that could drop a fact not shown. (3) A span listed more than once is shown only if every listing shows
+     it, so the order of the listings never matters; when it is shown its quotes are the union, sorted.
