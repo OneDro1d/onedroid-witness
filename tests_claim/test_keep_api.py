@@ -98,7 +98,8 @@ class Base:
             with urllib.request.urlopen(req, timeout=30) as r:
                 return r.status, r.read()
         except urllib.error.HTTPError as e:
-            return e.code, e.read()
+            with e:  # close the error's body here (Python 3.14 warns when the collector has to)
+                return e.code, e.read()
 
     def seal_all(self):
         self.clock.advance(3601)

@@ -65,5 +65,29 @@ class AzureClosesHTTPError(unittest.TestCase):
         self.assertTrue(body.closed, "token exchange: the HTTPError body was left open")
 
 
+class OtherClientsCloseHTTPError(unittest.TestCase):
+    """The same rule for the fetcher client (its 408/503 answers: Python 3.14 warned in test_verify_rerun_obs) and the
+    verifier's chain RPC call (trilix's review of PR #17)."""
+
+    def test_fetcher_error_body_is_closed(self):
+        from claim_witness import fetcher
+        client = fetcher.FetcherClient("http://127.0.0.1:9", "secret")
+        for code in (408, 503):
+            body = io.BytesIO(b'{"error":"timeout"}')
+            with mock.patch.object(fetcher.urllib.request, "urlopen", raising(code, body)):
+                status, _ctype, data = client._post("https://example.org/", "page")
+            self.assertEqual((status, data), (code, b'{"error":"timeout"}'))
+            self.assertTrue(body.closed, f"fetcher {code}: the HTTPError body was left open")
+
+    def test_verify_rpc_error_body_is_closed(self):
+        import urllib.request as ur
+        from claim_witness import verify
+        body = io.BytesIO(b"busy")
+        with mock.patch.object(ur, "urlopen", raising(429, body)):
+            with self.assertRaises(verify.ChainError):
+                verify._rpc_call("https://rpc.example.org/", "eth_blockNumber", [])
+        self.assertTrue(body.closed, "verify RPC: the HTTPError body was left open")
+
+
 if __name__ == "__main__":
     unittest.main()

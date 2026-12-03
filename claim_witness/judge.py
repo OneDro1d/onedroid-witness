@@ -644,7 +644,9 @@ class Backend:
                 entries = doc["data"]
                 if not isinstance(entries, list):
                     raise ValueError("data is not a list")
-            except Exception:  # noqa: BLE001 - any failure: the catalogue is unavailable
+            except Exception as e:  # noqa: BLE001 - any failure: the catalogue is unavailable
+                if isinstance(e, urllib.error.HTTPError):
+                    e.close()  # its body is an open response: closed here, never left to the garbage collector
                 raise CatalogueUnavailable("the OpenRouter model catalogue could not be read") from None
             cat = {}
             for e in entries:

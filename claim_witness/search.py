@@ -33,6 +33,7 @@ Private records. With no q the reader's own live private records are listed amon
 outcome, witnessed_at, link: no statement, no label). With a q they are not matched, listed or counted; the answer says so
 ("private": {"searched": false}) to a signed-in reader. No total is ever returned, so a count cannot include what the reader
 may not see."""
+import http.client
 import json
 import math
 import re
@@ -88,7 +89,9 @@ class HttpEmbedder:
             with urllib.request.urlopen(req, timeout=self.timeout) as r:
                 vec = json.loads(r.read())["data"][0]["embedding"]
             return [float(x) for x in vec]
-        except (urllib.error.URLError, OSError, ValueError, KeyError, IndexError, TypeError) as e:
+        except (urllib.error.URLError, OSError, ValueError, KeyError, IndexError, TypeError, http.client.HTTPException) as e:
+            if isinstance(e, urllib.error.HTTPError):
+                e.close()  # its body is an open response: closed here, never left to the garbage collector
             raise EmbedderError(type(e).__name__) from None
 
 

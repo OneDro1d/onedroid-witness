@@ -27,6 +27,7 @@ The row is keyed by owner_tag = HMAC(key, account), so the table never holds an 
 same key (owner_params) and carry no account either."""
 import hashlib
 import hmac
+import http.client
 import json
 import os
 import re
@@ -174,11 +175,13 @@ class HttpArmarium(ArmariumClient):
         except urllib.error.HTTPError as e:
             try:
                 status, raw = e.code, e.read(ANSWER_MAX)
+            except (OSError, http.client.HTTPException):
+                status, raw = e.code, b""  # the body broke mid-read: the status still counts
             finally:
                 e.close()
         except urllib.error.URLError as e:
             raise ArmariumError(f"unreachable ({type(e.reason).__name__})") from None
-        except (OSError, ssl.SSLError) as e:
+        except (OSError, ssl.SSLError, http.client.HTTPException) as e:
             raise ArmariumError(f"unreachable ({type(e).__name__})") from None
         try:
             answer = json.loads(raw) if raw else {}

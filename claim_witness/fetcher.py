@@ -77,10 +77,11 @@ class FetcherClient:
             with urllib.request.urlopen(req, timeout=self.timeout) as resp:
                 return resp.status, resp.headers.get("Content-Type", ""), resp.read(MAX_ANSWER + 1)
         except urllib.error.HTTPError as e:
-            try:
-                data = e.read(1 << 20)
-            except (OSError, http.client.HTTPException):
-                data = b""
+            with e:  # closes the error's open response body (Python 3.14 warns when the collector has to)
+                try:
+                    data = e.read(1 << 20)
+                except (OSError, http.client.HTTPException):
+                    data = b""
             return e.code, e.headers.get("Content-Type", "") if e.headers else "", data
         except TimeoutError:
             raise FetchFailed("timeout", "fetcher-timeout", "the fetcher did not answer in time") from None
