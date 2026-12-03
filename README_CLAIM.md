@@ -2646,3 +2646,17 @@ Secret) is loom-armarium's.
      (listed own-key 0), `test_d122_cascade` 25 (cascade own-key 0), `test_d122_fallthrough`
      `test_own_key_run_fee_only_for_a_model_the_caller_named_that_is_not_listed`; the unlisted own-key tests in
      `test_witness_pricing` and `test_witness_models` keep the run fee of 2.
+
+### Builder decision, a search for a record id finds that record first (249; branch fix/search-record-id-first from main 16f7a49)
+
+249. **A query that is one record id answers that record first.** On 3 Dec 2026 a search for a public record's own id answered
+     it third on production and fifth on dev, with `keyword_hits` false on dev: a record's id is not one of its indexed words,
+     so only the meaning ranking found it. When `q`, trimmed, is exactly 64 hex characters (either case) naming a public kept
+     record that is not taken down and passes the method, outcome, since and browse filters (`_id_hit`, one
+     `search_records([], ..., only={id})` call, so both storages decide visibility as they already do), that record is
+     position 0 of the whole answer, in keyword and hybrid mode: `matched_by` starts with `keyword` (the query names it
+     exactly) and `keyword_hits` is true, so the evidence site's "no public record contains" line (which reads only
+     `keyword_hits` and the labels `keyword`/`meaning`) does not fire. It is never repeated on a later page. Semantic mode runs
+     no full-text match and is unchanged. A private, taken-down, filtered-out or unknown id changes nothing, so an id
+     reveals nothing a search would not. No signed format, method, vector or methods tarball changes. Tests (RED first):
+     `tests_claim/test_search_record_id.py` and its Postgres twin in `test_graph_search_pg.py`.
