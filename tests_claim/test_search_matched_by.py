@@ -117,6 +117,15 @@ class SearchMatchedBy(Base):
         self.assertEqual(self.matched(res), {fruit: ["keyword"]})
         self.assertIs(res["keyword_hits"], True)
 
+    def test_a_filter_that_matches_nothing_still_says_keyword_hits(self):
+        # trilix holdout H1 (4f687f55): "keyword and hybrid answers say keyword_hits", an empty filter included
+        self.kept("the banana is ripe")
+        for mode in ("hybrid", "keyword"):
+            code, res, _ = self.search(q="banana", subject="0" * 32, mode=mode)
+            self.assertEqual(code, 200, res)
+            self.assertEqual((res["mode_used"], res["records"], res["next_offset"]), (mode, [], None), mode)
+            self.assertIs(res.get("keyword_hits"), False, mode)
+
     def test_still_no_total(self):
         self.kept("the banana is ripe")
         self.assertNotIn("total", self.search(q="banana")[1])
