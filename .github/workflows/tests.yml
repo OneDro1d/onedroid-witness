@@ -16,3 +16,19 @@ jobs:
           echo "ff30460696c8656075864a5874c1d1f10d5a45befe68addc5944981c511eedec  vendor/check.py" | sha256sum -c -
       - name: tests (offline, recorded answers; ssh-keygen from the runner's OpenSSH)
         run: python3 -m unittest discover -s tests -v
+  fetcher:
+    # claim_fetcher came onto main with PR #27 (issue #23); its tests (README_FETCHER.md "Tests") ran only on a laptop.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: allow unprivileged user namespaces (Ubuntu 24.04 AppArmor restricts them; the sandbox and Chromium need them)
+        run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+      - name: install the fetcher runtime, pytest and Chromium
+        run: |
+          python3 -m pip install -r requirements-fetcher.txt pytest==9.2.0
+          python3 -m playwright install --with-deps chromium
+      - name: fetcher tests (integration ones skip with their reason if the runner cannot make a namespace)
+        run: python3 -m pytest -q -rs tests_fetcher
