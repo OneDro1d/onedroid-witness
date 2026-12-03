@@ -125,8 +125,9 @@ class Main(unittest.TestCase):
         self.assertEqual([e["account"] for e in doc["keys"]], ["acct_alpha"])
         self.assertEqual(stat.S_IMODE(os.stat(self.out).st_mode), 0o600)
         values = [doc["keys"][0]["key"]]
-        for _, stdin in self.calls:
-            values += [base64.b64decode(v).decode("utf-8", "replace") for v in json.loads(stdin)["data"].values()]
+        for _, stdin in self.calls:  # every secret value (the username and database name are not secrets)
+            values += [base64.b64decode(v).decode("utf-8", "replace") for k, v in json.loads(stdin)["data"].items()
+                       if k not in ("username", "database")]
         for v in values:
             self.assertNotIn(v.strip(), printed)
 
