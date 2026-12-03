@@ -206,6 +206,8 @@ class WorkloadIdentityToken:
                     with urllib.request.urlopen(req, timeout=self.timeout) as r:
                         out = json.loads(r.read())
                 except (urllib.error.URLError, OSError, ValueError) as e:
+                    if isinstance(e, urllib.error.HTTPError):
+                        e.close()  # its body is an open response: closed here, never left to the garbage collector
                     raise BlobError(f"token exchange failed ({type(e).__name__})") from None
                 if not isinstance(out.get("access_token"), str):
                     raise BlobError("token exchange answered without an access_token")
@@ -233,7 +235,8 @@ class AzureBlobStore(BlobStore):
             with urllib.request.urlopen(req, timeout=self.timeout) as r:
                 return r.status, r.read()
         except urllib.error.HTTPError as e:
-            e.read()
+            with e:  # closes the error's open response body (Python 3.14 warns when the collector has to)
+                e.read()
             return e.code, b""
         except (urllib.error.URLError, OSError) as e:
             raise BlobError(f"{method} failed ({type(e).__name__})") from None
@@ -377,7 +380,8 @@ class S3BlobStore(BlobStore):
             with urllib.request.urlopen(req, timeout=self.timeout, context=self.tls) as r:
                 return r.status, r.read()
         except urllib.error.HTTPError as e:
-            e.read()  # an S3 error body can name the access key id (SignatureDoesNotMatch): never repeated
+            with e:  # closes the error's open response body (Python 3.14 warns when the collector has to)
+                e.read()  # an S3 error body can name the access key id (SignatureDoesNotMatch): never repeated
             code = e.code
         except (urllib.error.URLError, OSError, http.client.HTTPException) as e:
             raise BlobError(f"{method} failed ({type(e).__name__})") from None

@@ -2543,6 +2543,11 @@ Secret) is loom-armarium's.
      holds a database copy with the same sha256, that copy answers (one log line, no key, the observation id's first 12
      characters); both bad is still 503 `evidence-store-unavailable`. The sweep never moves a kept copy twice. Unset, 0,
      false, no or off is decision 232's drop after a verified move; any other value stops the start naming the variable.
+     ⚠️ **Only the manifest keeps the copy**: the code allows drop mode with any store, S3 included, so "keep the database
+     copy while the store is homelab" holds only because `k8s/claim-dev.yaml` sets `WITNESS_BLOB_KEEP_DB_COPY` `1`. Never
+     set it to 0 while WITNESS_BLOB_URL points at armarium-lab; the copies go only by `blobs drop-db-copies` after the move
+     to Azure (trilix's review of PR #16). An HTTP error answer from any store (S3, Azure, the token exchange) is closed
+     where it is caught, never left to the garbage collector (same review; `tests_claim/test_blob_store_close_httperror.py`).
      The start-up guard counts only the files that live in the store alone (`count_blob_only_files`: in_blob and no
      database copy), so it is right in both modes: in drop mode every moved file counts as before, in keep mode the pod
      starts without the store and reads from the database. The start line names the store and the mode
