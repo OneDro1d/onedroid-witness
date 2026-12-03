@@ -93,7 +93,8 @@ class Base:
             with urllib.request.urlopen(urllib.request.Request(self.s.url(path), headers=hd), timeout=30) as r:
                 return r.status, r.read()
         except urllib.error.HTTPError as e:
-            return e.code, e.read()
+            with e:  # close the error's body here (Python 3.14 warns when the collector has to)
+                return e.code, e.read()
 
     def file(self, oid, name, key=A):
         return self.get_bytes(f"/v1/observations/{oid}/files/{name}", key)

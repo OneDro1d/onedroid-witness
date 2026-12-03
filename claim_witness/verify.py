@@ -402,6 +402,8 @@ def _rpc_call(rpc, method, params, timeout=CHAIN_TIMEOUT_S):
         with urllib.request.urlopen(req, timeout=timeout) as resp:
             doc = json.loads(resp.read(8_000_000))
     except (OSError, ValueError) as e:  # URLError, HTTPError, timeouts and refused connections are OSError
+        if isinstance(e, urllib.error.HTTPError):
+            e.close()  # its body is an open response: closed here, never left to the garbage collector
         raise ChainError(f"{where} could not be read for {method}: {type(e).__name__}") from None
     if not isinstance(doc, dict):
         raise ChainError(f"{where} answered {method} with something that is not a JSON-RPC response")

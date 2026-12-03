@@ -22,6 +22,7 @@ WITNESS_NOTARY_OWN_PROFILE (hash/1-own; never hash/1) and WITNESS_NOTARY_OWN_TOK
 file for each seal, sent only in the Authorization header, and never logged or returned; no free text from the notary is kept.
 """
 import base64
+import http.client
 import json
 import math
 import os
@@ -261,6 +262,8 @@ class HttpNotary(NotaryClient):
         except urllib.error.HTTPError as e:
             try:
                 return e.code, e.read(ANSWER_MAX)
+            except (OSError, http.client.HTTPException):
+                return e.code, b""  # the body broke mid-read: the status still counts
             finally:
                 e.close()
         except urllib.error.URLError as e:
@@ -269,7 +272,7 @@ class HttpNotary(NotaryClient):
             return None, f"unreachable ({type(e.reason).__name__})"
         except ssl.SSLError as e:
             raise _Stop(f"tls: the notary's certificate did not verify ({type(e).__name__})") from None
-        except (OSError, TimeoutError) as e:
+        except (OSError, TimeoutError, http.client.HTTPException) as e:
             return None, f"unreachable ({type(e).__name__})"
 
     @staticmethod
