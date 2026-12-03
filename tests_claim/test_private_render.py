@@ -88,6 +88,43 @@ class Shape(unittest.TestCase):
                 self.assertEqual((sc["allowPrivilegeEscalation"], sc["readOnlyRootFilesystem"], sc["capabilities"]["drop"]),
                                  (False, True, ["ALL"]), (name, c["name"]))
 
+    def test_every_workload_runs_locked_down_the_database_too(self):
+        # trilix's review of #24 (3 Dec): claim-pg, the container that holds every record, had no securityContext at all
+        workloads = [(k, n) for (k, n) in self.o if k in ("Deployment", "StatefulSet", "CronJob")]
+        self.assertIn(("StatefulSet", "claim-pg"), workloads)
+        for key in workloads:
+            ps = pod_spec(self.o[key])
+            self.assertIs(ps["securityContext"].get("runAsNonRoot"), True, key)
+            for c in containers(self.o[key]):
+                sc = c.get("securityContext", {})
+                self.assertEqual((sc.get("allowPrivilegeEscalation"), sc.get("readOnlyRootFilesystem"),
+                                  (sc.get("capabilities") or {}).get("drop")), (False, True, ["ALL"]), (key, c["name"]))
+
+    def test_postgres_has_writable_run_and_tmp_and_keeps_its_data_on_the_volume(self):
+        sts = self.o[("StatefulSet", "claim-pg")]
+        ps = pod_spec(sts)
+        self.assertEqual((ps["securityContext"]["runAsUser"], ps["securityContext"]["fsGroup"]), (999, 999))
+        mounts = {m["mountPath"]: m["name"] for m in containers(sts)[0]["volumeMounts"]}
+        empty = {v["name"] for v in ps["volumes"] if "emptyDir" in v}
+        for path in ("/var/run/postgresql", "/tmp"):
+            self.assertIn(mounts.get(path), empty, path)
+        self.assertEqual(mounts["/var/lib/postgresql/data"], "pgdata")
+
+    def test_every_container_image_is_pinned_by_digest(self):
+        for key, o in self.o.items():
+            if key[0] in ("Deployment", "StatefulSet", "CronJob"):
+                for c in containers(o):
+                    self.assertRegex(c["image"], r"@sha256:[0-9a-f]{64}$", (key, c["name"]))
+
+    def test_every_pod_but_the_fetcher_has_the_runtime_default_seccomp_profile(self):
+        for key, o in self.o.items():
+            if key[0] in ("Deployment", "StatefulSet", "CronJob"):
+                prof = (pod_spec(o)["securityContext"].get("seccompProfile") or {}).get("type")
+                if key == ("Deployment", "claim-fetcher"):  # Chromium's own sandbox needs unshare (README_FETCHER.md)
+                    self.assertIsNone(prof, key)
+                else:
+                    self.assertEqual(prof, "RuntimeDefault", key)
+
     def test_a_pod_that_mounts_a_secret_file_can_read_it(self):
         # Secret files are mode 0440, owned by root and the pod's fsGroup: without fsGroup the non-root user cannot read
         # them (the fetcher refused to start on the first deploy into evidence-private-test, 3 Dec: Errno 13)
@@ -203,6 +240,15 @@ class Refusals(unittest.TestCase):
             for bad in ("registry.example/x:v1", "registry.example/x@sha256:abc", ""):
                 with self.assertRaises(SystemExit, msg=(k, bad)):
                     render(**{k: bad})
+
+    def test_the_postgres_image_is_pinned_and_a_tag_alone_is_refused(self):
+        pg = "registry.example/pgvector:pg16@sha256:" + "12" * 32
+        o = objs(render(pg_image=pg))
+        self.assertEqual(containers(o[("StatefulSet", "claim-pg")])[0]["image"], pg)
+        self.assertEqual(containers(o[("CronJob", "pg-backup")])[0]["image"], pg)
+        with self.assertRaises(SystemExit):
+            render(pg_image="pgvector/pgvector:pg16")
+        self.assertRegex(pr.PG_IMAGE, r"^pgvector/pgvector:pg16@sha256:[0-9a-f]{64}$")
 
     def test_cidrs_must_parse_and_a_namespace_must_be_a_dns_label(self):
         for bad in ("", "CLUSTER_CIDRS_PLACEHOLDER", "10.0.0.0/33", "10.0.0.0/16,nonsense"):
