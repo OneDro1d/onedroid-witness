@@ -250,6 +250,14 @@ class Refusals(unittest.TestCase):
             render(pg_image="pgvector/pgvector:pg16")
         self.assertRegex(pr.PG_IMAGE, r"^pgvector/pgvector:pg16@sha256:[0-9a-f]{64}$")
 
+    def test_the_restore_pod_uses_the_pinned_postgres_image_and_runs_locked_down(self):
+        pod = json.loads((ROOT / "deploy" / "private" / "pg-restore-pod.json").read_text())
+        c = pod["spec"]["containers"][0]
+        self.assertEqual(c["image"], pr.PG_IMAGE)
+        sc = pod["spec"]["securityContext"]
+        self.assertEqual((sc["runAsNonRoot"], sc["runAsUser"], sc["seccompProfile"]["type"]), (True, 999, "RuntimeDefault"))
+        self.assertEqual(c["securityContext"], pr.LOCKED)
+
     def test_cidrs_must_parse_and_a_namespace_must_be_a_dns_label(self):
         for bad in ("", "CLUSTER_CIDRS_PLACEHOLDER", "10.0.0.0/33", "10.0.0.0/16,nonsense"):
             with self.assertRaises(SystemExit, msg=bad):
