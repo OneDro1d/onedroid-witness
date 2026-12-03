@@ -1,0 +1,213 @@
+"""Private Evidence instance (mission indie-evidence-ready, option C; trilix 74301072 condition c): tools/private_render.py
+prints the whole instance as ONE kubectl JSON List: Postgres 16 + pgvector with its nightly backup, the witness (api +
+signer), the page fetcher and the claims MCP server in direct mode. Namespaced objects only (no Namespace, no cluster-scoped
+object, no Ingress: a private instance is reached by port-forward or the operator's own ingress), every container with
+requests and limits, every Secret it names one tools/private_keys.py makes (or optional), images pinned by digest."""
+import importlib.util
+import json
+import pathlib
+import unittest
+
+ROOT = pathlib.Path(__file__).resolve().parent.parent
+
+
+def load(name):
+    spec = importlib.util.spec_from_file_location(name, ROOT / "tools" / f"{name}.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+pr, pk = load("private_render"), load("private_keys")
+
+NS = "evidence-private-test"
+D = "sha256:" + "ab" * 32
+W = "registry.example/claim-witness:v1@" + D
+F = "registry.example/claim-fetcher:v1@sha256:" + "cd" * 32
+M = "registry.example/onedroid-claims-mcp:v1@sha256:" + "ef" * 32
+CIDRS = "10.244.0.0/16,10.0.0.0/16,10.224.0.0/12"
+NAMESPACED = {"Service", "StatefulSet", "Deployment", "PersistentVolumeClaim", "CronJob", "ConfigMap"}
+
+
+def render(**kw):
+    args = dict(namespace=NS, witness_image=W, fetcher_image=F, mcp_image=M, cluster_cidrs=CIDRS)
+    args.update(kw)
+    return pr.render(**args)
+
+
+def objs(lst):
+    return {(o["kind"], o["metadata"]["name"]): o for o in lst["items"]}
+
+
+def pod_spec(o):
+    if o["kind"] == "CronJob":
+        return o["spec"]["jobTemplate"]["spec"]["template"]["spec"]
+    return o["spec"]["template"]["spec"]
+
+
+def containers(o):
+    s = pod_spec(o)
+    return s.get("initContainers", []) + s["containers"]
+
+
+def env(c):
+    return {e["name"]: e.get("value", e.get("valueFrom")) for e in c.get("env", [])}
+
+
+class Shape(unittest.TestCase):
+    def setUp(self):
+        self.lst = render()
+        self.o = objs(self.lst)
+
+    def test_one_list_of_namespaced_objects_and_nothing_else(self):
+        self.assertEqual((self.lst["apiVersion"], self.lst["kind"]), ("v1", "List"))
+        self.assertLessEqual({k for k, _ in self.o}, NAMESPACED)
+        for (kind, name), o in self.o.items():
+            self.assertEqual(o["metadata"]["namespace"], NS, (kind, name))
+        self.assertEqual(set(self.o) >= {("StatefulSet", "claim-pg"), ("Service", "claim-pg"), ("CronJob", "pg-backup"),
+                                         ("PersistentVolumeClaim", "pg-backups"), ("Deployment", "claim-witness"),
+                                         ("Service", "claim-witness"), ("Deployment", "claim-fetcher"),
+                                         ("Service", "claim-fetcher"), ("Deployment", "claims-mcp"),
+                                         ("Service", "claims-mcp")}, True)
+        self.assertNotIn("PLACEHOLDER", json.dumps(self.lst))
+
+    def test_every_container_has_requests_and_limits(self):
+        for key, o in self.o.items():
+            if o["kind"] in ("Deployment", "StatefulSet", "CronJob"):
+                for c in containers(o):
+                    r = c.get("resources", {})
+                    self.assertTrue(r.get("requests", {}).get("memory") and r.get("limits", {}).get("memory"), (key, c["name"]))
+                    self.assertTrue(r.get("requests", {}).get("cpu") and r.get("limits", {}).get("cpu"), (key, c["name"]))
+
+    def test_witness_fetcher_and_mcp_run_locked_down(self):
+        for name in ("claim-witness", "claim-fetcher", "claims-mcp"):
+            o = self.o[("Deployment", name)]
+            self.assertIs(pod_spec(o)["securityContext"]["runAsNonRoot"], True, name)
+            for c in containers(o):
+                sc = c["securityContext"]
+                self.assertEqual((sc["allowPrivilegeEscalation"], sc["readOnlyRootFilesystem"], sc["capabilities"]["drop"]),
+                                 (False, True, ["ALL"]), (name, c["name"]))
+
+    def test_every_secret_named_is_one_private_keys_makes_or_is_optional(self):
+        made, _ = pk.make_secrets(NS, ["acct_a"])
+        named = []
+        for o in self.o.values():
+            if o["kind"] not in ("Deployment", "StatefulSet", "CronJob"):
+                continue
+            s = pod_spec(o)
+            for v in s.get("volumes", []):
+                if "secret" in v:
+                    named.append((v["secret"]["secretName"], v["secret"].get("optional", False)))
+            for c in containers(o):
+                for e in c.get("env", []):
+                    ref = (e.get("valueFrom") or {}).get("secretKeyRef")
+                    if ref:
+                        self.assertIn(ref["key"], made.get(ref["name"], {}), ref)
+                        named.append((ref["name"], ref.get("optional", False)))
+        self.assertTrue(named)
+        for name, optional in named:
+            self.assertTrue(name in made or optional, name)
+
+    def test_images_are_the_ones_given(self):
+        self.assertEqual({c["image"] for c in containers(self.o[("Deployment", "claim-witness")])}, {W})
+        self.assertEqual({c["image"] for c in containers(self.o[("Deployment", "claim-fetcher")])}, {F})
+        self.assertEqual({c["image"] for c in containers(self.o[("Deployment", "claims-mcp")])}, {M})
+        self.assertEqual({c["image"] for c in containers(self.o[("StatefulSet", "claim-pg")])}, {pr.PG_IMAGE})
+
+
+class Witness(unittest.TestCase):
+    def setUp(self):
+        o = objs(render())
+        self.cs = {c["name"]: c for c in containers(o[("Deployment", "claim-witness")])}
+        self.api, self.signer = env(self.cs["api"]), env(self.cs["signer"])
+
+    def test_unanchored_bootstrapped_and_no_bff(self):
+        self.assertEqual(self.api["WITNESS_SEALER"], "0")  # no notary token: records are signed, not anchored on a chain
+        self.assertEqual(self.signer["WITNESS_SIGNER_BOOTSTRAP"], "1")  # the first start signs key list 1
+        self.assertNotIn("WITNESS_CALLER_KEYS_URL", self.api)  # the keys file is the only caller auth
+        self.assertEqual(self.api["WITNESS_DEV_KEYS_FILE"], "/etc/claim-witness/dev-keys/dev-keys.json")
+
+    def test_ids_digest_links_and_fetcher(self):
+        self.assertEqual(self.api["WITNESS_ID"], f"witness:{NS}")
+        self.assertEqual(self.signer["WITNESS_ID"], f"witness:{NS}")
+        self.assertEqual(self.signer["WITNESS_KEY_ID"], f"witness:{NS}:1")
+        self.assertEqual(self.api["WITNESS_IMAGE_DIGEST"], D)
+        self.assertEqual(self.api["WITNESS_LINK_BASE"], "http://localhost:8081")  # never the public evidence site
+        self.assertEqual(self.api["FETCHER_URL"], f"http://claim-fetcher.{NS}.svc.cluster.local")
+
+    def test_named_witness_id_and_link_base(self):
+        o = objs(render(witness_id="witness:acme-evidence", public_url="https://evidence.acme.example"))
+        cs = {c["name"]: env(c) for c in containers(o[("Deployment", "claim-witness")])}
+        self.assertEqual((cs["api"]["WITNESS_ID"], cs["signer"]["WITNESS_KEY_ID"]), ("witness:acme-evidence", "witness:acme-evidence:1"))
+        self.assertEqual(cs["api"]["WITNESS_LINK_BASE"], "https://evidence.acme.example")
+        mcp = env(containers(o[("Deployment", "claims-mcp")])[0])
+        self.assertEqual(mcp["CLAIMS_PUBLIC_URL"], "https://evidence.acme.example")
+
+    def test_the_signing_key_is_mounted_into_the_signer_alone(self):
+        def mounts(c):
+            return {m["name"] for m in c.get("volumeMounts", [])}
+        self.assertIn("signing-key", mounts(self.cs["signer"]))
+        self.assertNotIn("signing-key", mounts(self.cs["api"]))
+
+
+class FetcherMcpBackup(unittest.TestCase):
+    def setUp(self):
+        self.o = objs(render())
+
+    def test_fetcher_blocks_the_cluster_and_has_no_token(self):
+        o = self.o[("Deployment", "claim-fetcher")]
+        self.assertIs(pod_spec(o)["automountServiceAccountToken"], False)
+        self.assertIs(pod_spec(o)["enableServiceLinks"], False)
+        self.assertEqual(env(containers(o)[0])["FETCHER_BLOCKED_CIDRS"], CIDRS)
+
+    def test_mcp_runs_in_direct_mode_against_this_witness(self):
+        e = env(containers(self.o[("Deployment", "claims-mcp")])[0])
+        self.assertEqual(e["CLAIMS_WITNESS_DIRECT_URL"], f"http://claim-witness.{NS}.svc.cluster.local")
+        self.assertEqual(e["CLAIMS_PUBLIC_URL"], "http://localhost:8081")
+        for absent in ("CLAIMS_BFF_URL", "CLAIMS_AUDIT_URL", "CLAIMS_W1_URL", "CLAIMS_WITNESS_URL", "CLAIMS_OAUTH_SECRET_FILE"):
+            self.assertNotIn(absent, e)
+
+    def test_backup_dumps_nightly_to_its_own_volume_and_keeps_14_days(self):
+        cj = self.o[("CronJob", "pg-backup")]
+        self.assertEqual(cj["spec"]["schedule"], "40 2 * * *")
+        self.assertEqual(cj["spec"]["concurrencyPolicy"], "Forbid")
+        script = " ".join(containers(cj)[0]["command"] + containers(cj)[0].get("args", []))
+        self.assertIn("pg_dumpall", script)
+        self.assertIn("-mtime +14", script)
+        vols = {v["name"]: v for v in pod_spec(cj)["volumes"]}
+        self.assertEqual(vols["backups"]["persistentVolumeClaim"]["claimName"], "pg-backups")
+
+    def test_services_expose_one_port_each(self):
+        for name, target in (("claim-witness", 8080), ("claim-fetcher", "api"), ("claims-mcp", 8080), ("claim-pg", 5432)):
+            ports = self.o[("Service", name)]["spec"]["ports"]
+            self.assertEqual(len(ports), 1, name)
+            self.assertEqual(ports[0]["targetPort"], target, name)
+
+
+class Refusals(unittest.TestCase):
+    def test_an_image_without_a_pinned_digest_is_refused(self):
+        for k in ("witness_image", "fetcher_image", "mcp_image"):
+            for bad in ("registry.example/x:v1", "registry.example/x@sha256:abc", ""):
+                with self.assertRaises(SystemExit, msg=(k, bad)):
+                    render(**{k: bad})
+
+    def test_cidrs_must_parse_and_a_namespace_must_be_a_dns_label(self):
+        for bad in ("", "CLUSTER_CIDRS_PLACEHOLDER", "10.0.0.0/33", "10.0.0.0/16,nonsense"):
+            with self.assertRaises(SystemExit, msg=bad):
+                render(cluster_cidrs=bad)
+        for bad in ("Evidence", "a_b", ""):
+            with self.assertRaises(SystemExit, msg=bad):
+                render(namespace=bad)
+
+    def test_main_prints_the_list_as_json(self):
+        import contextlib
+        import io
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            rc = pr.main(["--namespace", NS, "--witness-image", W, "--fetcher-image", F, "--mcp-image", M, "--cluster-cidrs", CIDRS])
+        self.assertEqual(rc, 0)
+        self.assertEqual(json.loads(buf.getvalue())["kind"], "List")
+
+
+if __name__ == "__main__":
+    unittest.main()
