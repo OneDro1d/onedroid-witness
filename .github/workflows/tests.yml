@@ -24,7 +24,7 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - name: allow unprivileged user namespaces (Ubuntu 24.04 AppArmor restricts them; the sandbox and Chromium need them)
+      - name: allow unprivileged user namespaces (Ubuntu's AppArmor restricts them since 24.04; the sandbox and Chromium need them)
         run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
       - name: install the fetcher runtime, pytest and Chromium
         run: |
