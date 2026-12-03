@@ -47,6 +47,11 @@ for cls in (g.GraphEdges, g.GraphDepth, g.GraphVisibility, g.GraphBackfill, g.Se
             g.SearchWithEmbedder):
     globals()["Postgres" + cls.__name__] = skip(type("Postgres" + cls.__name__, (OnPostgres, cls, unittest.TestCase), {}))
 
+# Decision 247 (matched_by, keyword_hits, keyword hits first) on Postgres too
+from tests_claim import test_search_matched_by as mb  # noqa: E402
+
+PostgresSearchMatchedBy = skip(type("PostgresSearchMatchedBy", (OnPostgres, mb.SearchMatchedBy, unittest.TestCase), {}))
+
 
 @skip
 class PostgresFacts(OnPostgres, g.Base, unittest.TestCase):
