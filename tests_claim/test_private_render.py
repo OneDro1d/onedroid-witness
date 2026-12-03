@@ -88,6 +88,19 @@ class Shape(unittest.TestCase):
                 self.assertEqual((sc["allowPrivilegeEscalation"], sc["readOnlyRootFilesystem"], sc["capabilities"]["drop"]),
                                  (False, True, ["ALL"]), (name, c["name"]))
 
+    def test_a_pod_that_mounts_a_secret_file_can_read_it(self):
+        # Secret files are mode 0440, owned by root and the pod's fsGroup: without fsGroup the non-root user cannot read
+        # them (the fetcher refused to start on the first deploy into evidence-private-test, 3 Dec: Errno 13)
+        for (kind, name), o in self.o.items():
+            if kind not in ("Deployment", "StatefulSet", "CronJob"):
+                continue
+            ps = pod_spec(o)
+            modes = [v["secret"].get("defaultMode", 0o644) for v in ps.get("volumes", []) if "secret" in v]
+            if not modes or all(m & 0o004 for m in modes):
+                continue
+            sc = ps["securityContext"]
+            self.assertEqual(sc.get("fsGroup"), sc["runAsGroup"], name)
+
     def test_every_secret_named_is_one_private_keys_makes_or_is_optional(self):
         made, _ = pk.make_secrets(NS, ["acct_a"])
         named = []
