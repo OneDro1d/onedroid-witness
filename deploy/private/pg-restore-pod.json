@@ -6,10 +6,10 @@
     "restartPolicy": "Never",
     "automountServiceAccountToken": false,
     "enableServiceLinks": false,
-    "securityContext": {"runAsNonRoot": true, "runAsUser": 999, "runAsGroup": 999, "fsGroup": 999},
+    "securityContext": {"runAsNonRoot": true, "runAsUser": 999, "runAsGroup": 999, "fsGroup": 999, "seccompProfile": {"type": "RuntimeDefault"}},
     "containers": [{
       "name": "restore",
-      "image": "pgvector/pgvector:pg16",
+      "image": "pgvector/pgvector:pg16@sha256:484e838076e04939d27d3e176e91c86eea96236126023be8d3059761122e579f",
       "command": ["bash", "-c", "set -o pipefail\nf=$(ls -1 /backups/claim-pg-*.sql.gz | tail -n 1)\necho \"restoring $f\"\ngunzip -c \"$f\" | psql -h claim-pg -U \"$PGUSER\" -d postgres\n"],
       "env": [
         {"name": "PGUSER", "valueFrom": {"secretKeyRef": {"name": "claim-pg-credentials", "key": "username"}}},

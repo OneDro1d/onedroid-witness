@@ -27,10 +27,14 @@ import sys
 DNS_LABEL = re.compile(r"^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$")
 PINNED = re.compile(r"^[^@\s]+@(sha256:[0-9a-f]{64})$")
 WITNESS_ID = re.compile(r"^witness:[A-Za-z0-9._-]{1,100}$")
-PG_IMAGE = "pgvector/pgvector:pg16"
+# the default --pg-image: pgvector/pgvector:pg16 as of 3 Dec 2026 (crane digest), pinned so a re-render never changes Postgres
+PG_IMAGE = "pgvector/pgvector:pg16@sha256:484e838076e04939d27d3e176e91c86eea96236126023be8d3059761122e579f"
 PART_OF = {"app.kubernetes.io/part-of": "evidence-private"}
 LOCKED = {"allowPrivilegeEscalation": False, "readOnlyRootFilesystem": True, "capabilities": {"drop": ["ALL"]}}
 NON_ROOT = {"runAsNonRoot": True, "runAsUser": 10001, "runAsGroup": 10001, "fsGroup": 10001}
+SECCOMP = {"seccompProfile": {"type": "RuntimeDefault"}}
+# the image's postgres user (uid/gid 999): it owns PGDATA on the volume through fsGroup, so no step runs as root
+PG_USER = {"runAsNonRoot": True, "runAsUser": 999, "runAsGroup": 999, "fsGroup": 999}
 
 
 def _res(cpu_req, mem_req, cpu_lim, mem_lim):
@@ -70,19 +74,23 @@ def _deployment(name, ns, pod):
                      "template": {"metadata": {"labels": dict(PART_OF, app=name)}, "spec": pod}}}
 
 
-def postgres(ns):
-    pg = {"name": "postgres", "image": PG_IMAGE, "ports": [{"containerPort": 5432, "name": "postgres"}],
+def postgres(ns, image=PG_IMAGE):
+    # read-only root: Postgres writes only PGDATA (the volume), its socket and lock file (/var/run/postgresql) and /tmp
+    pg = {"name": "postgres", "image": image, "ports": [{"containerPort": 5432, "name": "postgres"}],
           "env": [_secret_env("POSTGRES_USER", "claim-pg-credentials", "username"),
                   _secret_env("POSTGRES_PASSWORD", "claim-pg-credentials", "password"),
                   _secret_env("POSTGRES_DB", "claim-pg-credentials", "database"),
                   _e("PGDATA", "/var/lib/postgresql/data/pgdata")],
-          "volumeMounts": [{"name": "pgdata", "mountPath": "/var/lib/postgresql/data"}],
+          "volumeMounts": [{"name": "pgdata", "mountPath": "/var/lib/postgresql/data"},
+                           {"name": "run", "mountPath": "/var/run/postgresql"}, {"name": "tmp", "mountPath": "/tmp"}],
           "readinessProbe": {"exec": {"command": ["sh", "-c", 'pg_isready -U "$POSTGRES_USER" -d "$POSTGRES_DB"']},
                              "initialDelaySeconds": 5, "periodSeconds": 10},
-          "resources": _res("100m", "256Mi", "1", "1Gi")}
+          "securityContext": LOCKED, "resources": _res("100m", "256Mi", "1", "1Gi")}
+    pod = {"automountServiceAccountToken": False, "securityContext": dict(PG_USER, **SECCOMP), "containers": [pg],
+           "volumes": [{"name": "run", "emptyDir": {"sizeLimit": "16Mi"}}, {"name": "tmp", "emptyDir": {"sizeLimit": "256Mi"}}]}
     sts = {"apiVersion": "apps/v1", "kind": "StatefulSet", "metadata": _meta("claim-pg", ns),
            "spec": {"serviceName": "claim-pg", "replicas": 1, "selector": {"matchLabels": {"app": "claim-pg"}},
-                    "template": {"metadata": {"labels": dict(PART_OF, app="claim-pg")}, "spec": {"containers": [pg]}},
+                    "template": {"metadata": {"labels": dict(PART_OF, app="claim-pg")}, "spec": pod},
                     "volumeClaimTemplates": [{"metadata": {"name": "pgdata"},
                                               "spec": {"accessModes": ["ReadWriteOnce"],
                                                        "resources": {"requests": {"storage": "10Gi"}}}}]}}
@@ -100,16 +108,16 @@ BACKUP_SCRIPT = (
     'ls -l /backups\n')
 
 
-def backup(ns):
+def backup(ns, image=PG_IMAGE):
     pvc = {"apiVersion": "v1", "kind": "PersistentVolumeClaim", "metadata": _meta("pg-backups", ns),
            "spec": {"accessModes": ["ReadWriteOnce"], "resources": {"requests": {"storage": "5Gi"}}}}
-    c = {"name": "pg-dump", "image": PG_IMAGE, "command": ["bash", "-c", BACKUP_SCRIPT],
+    c = {"name": "pg-dump", "image": image, "command": ["bash", "-c", BACKUP_SCRIPT],
          "env": [_secret_env("PGUSER", "claim-pg-credentials", "username"),
                  _secret_env("PGPASSWORD", "claim-pg-credentials", "password")],
          "volumeMounts": [{"name": "backups", "mountPath": "/backups"}, {"name": "tmp", "mountPath": "/tmp"}],
          "securityContext": LOCKED, "resources": _res("50m", "64Mi", "500m", "512Mi")}
     pod = {"restartPolicy": "OnFailure", "automountServiceAccountToken": False,
-           "securityContext": {"runAsNonRoot": True, "runAsUser": 999, "runAsGroup": 999, "fsGroup": 999},
+           "securityContext": dict(PG_USER, **SECCOMP),
            "containers": [c],
            "volumes": [{"name": "backups", "persistentVolumeClaim": {"claimName": "pg-backups"}},
                        {"name": "tmp", "emptyDir": {"sizeLimit": "64Mi"}}]}
@@ -164,7 +172,7 @@ def witness(ns, image, digest, witness_id, link_base):
                                {"name": "signing-key", "mountPath": "/etc/claim-witness/signing", "readOnly": True},
                                {"name": "signer-wrap", "mountPath": "/etc/claim-witness/signer-wrap", "readOnly": True}],
               "securityContext": LOCKED, "resources": _res("50m", "64Mi", "500m", "256Mi")}
-    pod = {"automountServiceAccountToken": False, "securityContext": NON_ROOT, "containers": [api, signer],
+    pod = {"automountServiceAccountToken": False, "securityContext": dict(NON_ROOT, **SECCOMP), "containers": [api, signer],
            "volumes": [{"name": "socket", "emptyDir": {"medium": "Memory", "sizeLimit": "1Mi"}},
                        _secret_vol("signing-key", "claim-witness-signing-key"),
                        _secret_vol("signer-wrap", "claim-witness-signer-wrap", ["key"], optional=True),
@@ -222,12 +230,13 @@ def _pinned(flag, ref):
 
 
 def render(namespace, witness_image, fetcher_image, mcp_image, cluster_cidrs, witness_id=None,
-           public_url="http://localhost:8081"):
+           public_url="http://localhost:8081", pg_image=PG_IMAGE):
     if not isinstance(namespace, str) or not DNS_LABEL.match(namespace):
         raise SystemExit(f"--namespace: {namespace!r} is not a DNS label (a-z, 0-9 and -, at most 63)")
     digest = _pinned("--witness-image", witness_image)
     _pinned("--fetcher-image", fetcher_image)
     _pinned("--mcp-image", mcp_image)
+    _pinned("--pg-image", pg_image)
     parts = [p for p in re.split(r"[,\s]+", cluster_cidrs or "") if p]
     if not parts:
         raise SystemExit("--cluster-cidrs: give the cluster's pod, service and node CIDRs (the fetcher never captures them)")
@@ -241,7 +250,8 @@ def render(namespace, witness_image, fetcher_image, mcp_image, cluster_cidrs, wi
         raise SystemExit(f"--witness-id: {witness_id!r} is not witness:<name>")
     if not re.match(r"^https?://[^\s/]+$", public_url or ""):
         raise SystemExit(f"--public-url: {public_url!r} is not a path-less http(s) URL")
-    items = (postgres(namespace) + backup(namespace) + witness(namespace, witness_image, digest, witness_id, public_url)
+    items = (postgres(namespace, pg_image) + backup(namespace, pg_image)
+             + witness(namespace, witness_image, digest, witness_id, public_url)
              + fetcher(namespace, fetcher_image, ",".join(parts)) + mcp(namespace, mcp_image, public_url))
     return {"apiVersion": "v1", "kind": "List", "items": items}
 
@@ -256,9 +266,11 @@ def main(argv=None):
     ap.add_argument("--witness-id", help="witness:<name> (default witness:<namespace>)")
     ap.add_argument("--public-url", default="http://localhost:8081",
                     help="the URL callers reach the claims MCP at; records link here (default: a port-forward)")
+    ap.add_argument("--pg-image", default=PG_IMAGE, help=f"Postgres with pgvector, pinned by digest (default {PG_IMAGE})")
     ap.add_argument("--only", metavar="KIND", help="print only the objects of this kind, e.g. StatefulSet for a restore")
     a = ap.parse_args(argv)
-    out = render(a.namespace, a.witness_image, a.fetcher_image, a.mcp_image, a.cluster_cidrs, a.witness_id, a.public_url)
+    out = render(a.namespace, a.witness_image, a.fetcher_image, a.mcp_image, a.cluster_cidrs, a.witness_id, a.public_url,
+                 a.pg_image)
     if a.only:
         items = [o for o in out["items"] if o["kind"] == a.only]
         if not items:
