@@ -2519,10 +2519,14 @@ trilix's probes H8 and H9 on PR #9 (optional, not blocking).
      null; Stage 1 cannot close); a Stage 2 or 3 that cannot start is a stage entry with note "deadline", no finding and no
      quotes, the cascade ends with no finding, reason `judge-deadline` (a new reason in `schemas.NULL_REASONS`), and
      `closed_at` stays the last stage that ran. Replayed by `cascade_outputs` {<stage>: `js.DEADLINE`}. Price: no new charge.
-     A call never made costs nothing, and a call the deadline cut short (it ended timeout at a timeout capped below its own)
-     is priced as a call not made: it stays in `judgment.runs` / `judgment.models` but is left out of the priced calls, so a
-     claim whose only call was cut costs the run fee only (2, no `judgment` line). This last point is the RED's
-     (`FallThroughStops`: run fee only); a call that ran to its own timeout keeps decision 242's `judgment` 0 line. The vectors
+     A call never made costs nothing. A call the deadline cut short (it ended timeout at a timeout capped below its own) has
+     no usage.cost and is priced as any call that did not answer (decision 242): it stays in `judgment.runs` /
+     `judgment.models` and among the priced calls, plain runs, the exception check and cascade stages alike, so a claim on
+     which no model answered has one shape whatever ended its calls: a `judgment` line of 0 credits plus the run fee (2)
+     (trilix's review of #19, (a) and (b); the first cut of this decision left a cut call out of the priced calls, which gave
+     a claim whose only call was cut no `judgment` line). A deadline under `DEADLINE_MIN_START_S` is accepted but leaves
+     room for the first batch only (no fall-through, no exception check): the start-up says so in one line
+     (`judge.deadline_line`, printed after the check model's line; review (c)). The vectors
      replay one plain check that could not start (`check_deadline: true`) and one cascade whose Stage 3 could not start
      (`deadline_cascade_outputs` = the outputs of the stages that ran, `deadline_stages: ["stage3"]`), both turned back into
      the sentinels on replay. The cascade case does not use the key `cascade_outputs`: a 1.4.0 reader replays those as they
