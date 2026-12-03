@@ -21,13 +21,21 @@ def main(argv):
     except (OSError, ET.ParseError) as e:
         print("cannot read the report %s: %s" % (argv[0], e))
         return 1
+    # The suite attributes are a summary the report writer computed; the testcase elements are what it saw. Count both
+    # and take the larger, so a report whose summary disagrees with its own testcases can never pass.
     suites = [root] if root.tag == "testsuite" else root.findall("testsuite")
-    totals = {"tests": 0, "skipped": 0, "failures": 0, "errors": 0}
+    attrs = {"tests": 0, "skipped": 0, "failures": 0, "errors": 0}
     for s in suites:
-        for k in totals:
-            totals[k] += int(s.get(k, 0))
+        for k in attrs:
+            attrs[k] += int(s.get(k, 0))
+    cases = list(root.iter("testcase"))
+    elements = {"tests": len(cases),
+                "skipped": sum(len(c.findall("skipped")) for c in cases),
+                "failures": sum(len(c.findall("failure")) for c in cases),
+                "errors": sum(len(c.findall("error")) for c in cases)}
+    totals = {k: max(attrs[k], elements[k]) for k in attrs}
     print("tests %(tests)d skipped %(skipped)d failures %(failures)d errors %(errors)d" % totals)
-    for case in root.iter("testcase"):
+    for case in cases:
         for sk in case.findall("skipped"):
             print("SKIPPED %s::%s: %s" % (case.get("classname"), case.get("name"), sk.get("message", "")))
     if totals["tests"] == 0:
