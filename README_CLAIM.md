@@ -2499,3 +2499,67 @@ trilix's probes H8 and H9 on PR #9 (optional, not blocking).
      (`check_skipped: true`). Versions: judge.supports 1.5.0 (it changes what a record can conclude, and 1.4.0 records exist
      on dev), library 1.18.0; the six 1.4.0 prompt files are renamed to 1.5.0 byte for byte (same hashes). Tests:
      `tests_claim/test_d122_plain_check_skip.py` (RED bd5370e).
+
+### Builder decision, an S3 blob store and the move command (246; branch feat/blobs-s3, merged with main 91d77df)
+
+Source: trilix d607e595 (corr witness-blobs-homelab-2026-12-02); Michal, Slack C0C2V4LADEK 1796245326.455919: the homelab
+cluster holds blob storage until Azure Poland roles are granted. The store itself (armarium-lab, its CA, the bucket, the
+Secret) is loom-armarium's.
+
+246. **An S3 blob store, the fourth BlobStore (`S3BlobStore`): an S3-compatible bucket, path-style, AWS SigV4 over urllib, no SDK; selected by an
+     `s3+https://host:port/bucket` WITNESS_BLOB_URL; and `python -m claim_witness blobs move --to URL` to move every blob to
+     another store later (homelab to Azure).** (1) Same contract as AzureBlobStore: `put`, `get` (absent -> None), `delete`
+     (absent is not an error), `list`, `list_modified` (ListObjectsV2, paged by continuation token, LastModified as epoch);
+     a store that is down or refuses (any status but the expected ones, a TLS failure, a timeout) is `BlobError`, so every
+     P3 rule of decision 232 (503 `evidence-store-unavailable`, a failed move keeps the files in the database, the sweep
+     retries) holds unchanged. (2) Selection by scheme, not a second setting: `s3+https://` cannot be mistaken for an Azure
+     container URL, and `s3+http://`, `s3://` and anything else stop the start naming WITNESS_BLOB_URL (the credentials never
+     travel in clear). The URL holds exactly one bucket and no credentials, query or fragment. Settings:
+     `WITNESS_BLOB_S3_ACCESS_KEY_ID_FILE` and `WITNESS_BLOB_S3_SECRET_ACCESS_KEY_FILE` (one key each, printable ASCII without
+     spaces), `WITNESS_BLOB_S3_CA_FILE` (PEM; unset = the system's trust), `WITNESS_BLOB_S3_REGION` (default `us-east-1`,
+     signed into the credential scope). (3) Keys: read from their files on every request (a rotated Secret is used without a
+     restart), never an attribute, never in a repr (`S3BlobStore(https://host:port/bucket, region r)`), an exception or a log
+     line; an S3 error body (which can name the access key id) is never repeated; a bad key file stops the start naming the
+     variable, never its content. (4) TLS is always verified (`ssl.create_default_context`, CERT_REQUIRED and hostname
+     check, asserted at construction); there is no option to turn it off, and an `http://` endpoint is refused. (5) Both key
+     files absent = the optional Secret is not mounted yet: no store, one start-up line says so, and the start-up guard of
+     decision 232 (`require_store`) still refuses to start once any file lives only in the store (see (8)); one file
+     without the other, or a CA file that does not load, stops the start. (6) The move command reads the source from WITNESS_BLOB_URL and builds the target
+     from `--to` with the same URL rules and settings; it copies only the keys the target lacks (a target blob that exists is
+     never overwritten, even when it differs), then reads every source blob on both sides and compares sha256, and prints one
+     line of counts (`source target copied already verified mismatched missing target_only`), never a key. Exit 0 only when
+     every source blob is in the target with the same bytes; a mismatch or a store failure is exit 1 and a re-run is safe.
+     (7) `k8s/claim-dev.yaml` (store facts from loom-armarium, names checked by trilix 7193884f): the S3 settings on the
+     api container only; `WITNESS_BLOB_URL` `s3+https://witness-blobs.armarium-lab.svc.cluster.local:9000/witness-dev`
+     (Versity S3 Gateway v1.11.0, plain SigV4, path-style, bucket `witness-dev`), region `us-east-1`; the key files from
+     the optional Secret `witness-blobs-s3` (keys `access-key-id`, `secret-access-key`; defaultMode 0440 with the pod's
+     fsGroup, so the non-root container reads them); the CA from ConfigMap `armarium-ca` key `ca.crt` (the homelab CA
+     already mounted for the notary); `WITNESS_BLOB_KEEP_DB_COPY` `1`. Nothing applied to a cluster; dev rolls only after
+     trilix's holdout passes on the PR head. (8) The ADDENDUM (trilix 7193884f): **`WITNESS_BLOB_KEEP_DB_COPY=1` keeps the
+     database copy** while the store is homelab (one 20 GiB disk, one node, no replica, no backup; Postgres has the
+     `pg-backup` CronJob, so the database copy is the backed-up one). A move then puts, reads back and checks sha256 as
+     before, and marks the row in_blob with sha256 and size but keeps `data` (the migration 011 CHECK allows it). Reads try
+     the store first; when it does not give the recorded bytes back (down, missing, altered, or no store) and the row still
+     holds a database copy with the same sha256, that copy answers (one log line, no key, the observation id's first 12
+     characters); both bad is still 503 `evidence-store-unavailable`. The sweep never moves a kept copy twice. Unset, 0,
+     false, no or off is decision 232's drop after a verified move; any other value stops the start naming the variable.
+     The start-up guard counts only the files that live in the store alone (`count_blob_only_files`: in_blob and no
+     database copy), so it is right in both modes: in drop mode every moved file counts as before, in keep mode the pod
+     starts without the store and reads from the database. The start line names the store and the mode
+     (`blobs.mode_line`: "database copy kept" or "database copy dropped after a verified move"). (9) **`python -m
+     claim_witness blobs drop-db-copies`**, the separate step after the move to Azure (`blobs move --to <azure url>`, then
+     WITNESS_BLOB_URL set to Azure): refused (exit 2) unless WITNESS_BLOB_URL is an Azure store (`AzureBlobStore`), since a
+     homelab file must keep its copy; needs WITNESS_DATABASE_URL. It lists every row in_blob with a database copy, checks
+     each against the store (the key is listed and the blob's sha256 is the recorded one), and drops nothing unless every
+     one verified (a mismatch or a missing blob is exit 1; a store failure is exit 1 with nothing dropped). The drop clears
+     only rows whose sha256 still matches, in one transaction; a re-run finds no copy and drops nothing. One line of
+     counts (`db_copies store_blobs verified mismatched missing dropped`), never a key. (10) **No NetworkPolicy is relied
+     on**: prov-poland-aks runs with networkPolicy none, so nothing in the code, the manifest or this decision assumes the
+     store is reachable only from the witness; the bucket-scoped key in `witness-blobs-s3` is the only guard (accepted for
+     dev), and the files a private observation keeps are sealed boxes either way. No signed format, method, vector or
+     methods tarball changes; `claim_witness/methods/` untouched. Tests: `tests_claim/test_blob_store_s3.py` (RED first):
+     the module's signer and the test's own step-by-step signer both reproduce AWS's documented S3 SigV4 examples (GET
+     Object `f0e8bdb8...`, GET Bucket Lifecycle `fea454ca...`, List Objects `34b48302...`; access key AKIAIOSFODNN7EXAMPLE,
+     2013-05-24), and a local HTTPS fake S3 (throwaway CA from `fake_seal.make_tls`) checks every request's signature with
+     the test's signer at a fixed clock; `tests_claim/test_blob_store_keep_db_copy.py` and its Postgres twin
+     `test_blob_store_keep_db_copy_pg.py` (RED first) for (7)-(10).
