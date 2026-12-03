@@ -221,6 +221,22 @@ class Refusals(unittest.TestCase):
         self.assertEqual(rc, 0)
         self.assertEqual(json.loads(buf.getvalue())["kind"], "List")
 
+    def test_only_prints_the_objects_of_one_kind(self):
+        # the restore recreates claim-pg alone (trilix's guide run, 3 Dec: the guide gave no command for it)
+        import contextlib
+        import io
+        base = ["--namespace", NS, "--witness-image", W, "--fetcher-image", F, "--mcp-image", M, "--cluster-cidrs", CIDRS]
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            rc = pr.main(base + ["--only", "StatefulSet"])
+        self.assertEqual(rc, 0)
+        out = json.loads(buf.getvalue())
+        self.assertEqual(out["kind"], "List")
+        self.assertEqual([(o["kind"], o["metadata"]["name"]) for o in out["items"]], [("StatefulSet", "claim-pg")])
+        with self.assertRaises(SystemExit):
+            with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+                pr.main(base + ["--only", "Ingress"])  # a kind the list does not hold is an error, never an empty list
+
 
 if __name__ == "__main__":
     unittest.main()
