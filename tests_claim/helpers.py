@@ -144,7 +144,8 @@ class Stack:
                 data = resp.read()
                 return resp.status, (json.loads(data) if data else None), dict(resp.headers)
         except urllib.error.HTTPError as e:
-            data = e.read()
+            with e:  # close the error's body here (Python 3.14 warns when the collector has to)
+                data = e.read()
             try:
                 parsed = json.loads(data) if data else None
             except ValueError:

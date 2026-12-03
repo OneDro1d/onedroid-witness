@@ -215,6 +215,17 @@ class WorkloadIdentityToken:
             return self._token
 
 
+def _drain_error(e):
+    """Read and close an HTTPError's body. The status is what counts; a connection that breaks while the body is read
+    (reset, short read) is ignored here, so the caller acts on the status and never sees a bare OSError or http.client
+    exception (get_observation_files and the sweep catch only BlobError)."""
+    with e:  # closes the error's open response body (Python 3.14 warns when the collector has to)
+        try:
+            e.read()
+        except (OSError, http.client.HTTPException):
+            pass
+
+
 class AzureBlobStore(BlobStore):
     """One private container, by its URL (https://<account>.blob.core.windows.net/<container>). token() gives a bearer
     token with Storage Blob Data Contributor on the container."""
@@ -235,10 +246,9 @@ class AzureBlobStore(BlobStore):
             with urllib.request.urlopen(req, timeout=self.timeout) as r:
                 return r.status, r.read()
         except urllib.error.HTTPError as e:
-            with e:  # closes the error's open response body (Python 3.14 warns when the collector has to)
-                e.read()
+            _drain_error(e)
             return e.code, b""
-        except (urllib.error.URLError, OSError) as e:
+        except (urllib.error.URLError, OSError, http.client.HTTPException) as e:
             raise BlobError(f"{method} failed ({type(e).__name__})") from None
 
     def put(self, key, data):
@@ -380,8 +390,7 @@ class S3BlobStore(BlobStore):
             with urllib.request.urlopen(req, timeout=self.timeout, context=self.tls) as r:
                 return r.status, r.read()
         except urllib.error.HTTPError as e:
-            with e:  # closes the error's open response body (Python 3.14 warns when the collector has to)
-                e.read()  # an S3 error body can name the access key id (SignatureDoesNotMatch): never repeated
+            _drain_error(e)  # an S3 error body can name the access key id (SignatureDoesNotMatch): never repeated
             code = e.code
         except (urllib.error.URLError, OSError, http.client.HTTPException) as e:
             raise BlobError(f"{method} failed ({type(e).__name__})") from None
