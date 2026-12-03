@@ -50,8 +50,8 @@ so catalogue search is keyword only.
 - The three images in a registry the cluster can pull from, **each pinned by `@sha256:`** (the render refuses a tag
   alone):
   - `claim-witness`, built from this repo's `Dockerfile.claim`.
-  - `claim-fetcher`, built from `Dockerfile.fetcher`. ⚠️ Today the fetcher's code is on branch `v1/claim-fetcher`, not on
-    main: build it from that branch until it is merged (tracked as an issue on this repo).
+  - `claim-fetcher`, built from this repo's `Dockerfile.fetcher` (the fetcher's code is `claim_fetcher/`; README_FETCHER.md
+    describes it).
   - `onedroid-claims-mcp`, built from the claims MCP repo's `Dockerfile` (main, which has direct mode). ⚠️ That repo is
     private today: ask OneDroid for access or for a built image.
   - Postgres: `pgvector/pgvector:pg16`, pinned by default to the digest in `tools/private_render.py` (`PG_IMAGE`). Pass
