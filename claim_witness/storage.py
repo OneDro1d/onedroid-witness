@@ -82,7 +82,7 @@ class Storage:
     # P3 (migration 011): each file row is {data: bytes | None, sha256, size, in_blob}. A kept observation's files move to the
     # blob store (self.blobs, set by the Witness; None = no store, files stay here as before). The four methods below are the
     # backend primitives; get_observation_files, delete_observation and the moves are written once, here.
-    # keep_db_copy (WITNESS_BLOB_KEEP_DB_COPY, set by the Witness; README_CLAIM decision 245): a move keeps the database copy
+    # keep_db_copy (WITNESS_BLOB_KEEP_DB_COPY, set by the Witness; README_CLAIM decision 246): a move keeps the database copy
     # (in_blob true AND data), reads try the store first and fall back to it; `blobs drop-db-copies` drops it later.
     blobs = None
     keep_db_copy = False
@@ -100,7 +100,7 @@ class Storage:
     def get_observation_files(self, obs_id, names=None):
         """{name: stored bytes} (sealed boxes for a private observation). A file in the blob store is read from there and
         checked against the sha256 recorded when it moved. When the store does not give those bytes back (down, missing,
-        altered, or no store) and the row still holds its database copy (decision 245, keep-db-copy) with the same sha256,
+        altered, or no store) and the row still holds its database copy (decision 246, keep-db-copy) with the same sha256,
         the database copy answers. Anything else raises EvidenceStoreUnavailable naming the file."""
         import hashlib
         from .blobs import BlobError, obs_key
@@ -130,7 +130,7 @@ class Storage:
 
     def move_observation_files_to_blobs(self, obs_id):
         """Put each file still held here, read it back, compare sha256, then mark the rows in one write: the bytes here are
-        dropped, or kept when keep_db_copy is on (decision 245). True when something moved. BlobError propagates (the
+        dropped, or kept when keep_db_copy is on (decision 246). True when something moved. BlobError propagates (the
         caller keeps going: the files stay here and the sweep retries)."""
         import hashlib
         from .blobs import BlobError, obs_key

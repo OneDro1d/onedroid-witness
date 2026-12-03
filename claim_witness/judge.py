@@ -858,7 +858,7 @@ class Judge:
         return estimate_credits(spec.pricing, tokens, self.max_tokens_for(second_question), min_run=floor, run_fee=fee)
 
     def run(self, statement, assertion, objects, count, require, api_key=None, selection=None, max_credits=CAP_DEFAULT,
-            pl=None, second_question=False, fallback=()):
+            pl=None, second_question=False, fallback=(), skip_check=False):
         """One judgment over evidence entries, each an object (bytes, media_type) or an observation as method evidence
         ({"kind": "observation", "files": {...}}: its text.canonical.txt and hidden-nodes.json, SPEC §5.2):
         {finding, reason, detail, vars, judgment, raw, model_runs, key_rejected, over_cap}. `raw` holds each run's (spec,
@@ -874,7 +874,10 @@ class Judge:
         count-shaped selection only, never for options.models.ids): while fewer than `count` runs have answered, each run that
         ended model-unavailable or timeout (on an own key, not one the key itself was refused with) is followed by the next
         model of `fallback`, until `count` have answered or `fallback` runs out. judgment.runs then lists every attempted run
-        and judgment.fallthrough {answered: [ids], failed: [{model, note}]} says which answered."""
+        and judgment.fallthrough {answered: [ids], failed: [{model, note}]} says which answered. `skip_check` (judge.supports
+        1.5.0, D122 option 2; the service sets it when the check model's maker is the writer's): where the exception check
+        applies and a check model is configured, no check call is made; judgment.exception_check is {"state": "skipped",
+        "model": <the check model id>}, the finding is None with reason exception-check-skipped, and nothing is charged."""
         vars_ = {"statement": statement}
         pl = pl if pl is not None else price_list()
         selection = list(selection) if selection is not None else select_models(self.models, count)
@@ -988,6 +991,9 @@ class Judge:
         if js.exception_check_applies(finding, assertion):
             if self.check_model is None:
                 judgment["exception_check"] = {"state": "not-configured"}
+            elif skip_check:  # 1.5.0 (D122 option 2): the check model's maker is the writer's: no call, nothing charged
+                judgment["exception_check"] = {"state": "skipped", "model": self.check_model.id}
+                finding, reason = js.apply_exception_check(finding, reason, {"state": "skipped", "verified": [], "rejected": 0})
             else:
                 finding, reason, ec, spec = self._exception_check(prep, finding, reason, api_key)
                 judgment["exception_check"] = ec

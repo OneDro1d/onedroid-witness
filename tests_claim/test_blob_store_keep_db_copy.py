@@ -342,8 +342,8 @@ class Wiring(unittest.TestCase):
     def test_k9_no_network_policy_is_relied_on_and_the_readme_says_so(self):
         self.assertNotIn("kind: NetworkPolicy", self.text)
         readme = (h.ROOT / "README_CLAIM.md").read_text()
-        m = re.search(r"(?ms)^245\. \*\*.*?(?=^\d+\. \*\*|^#|\Z)", readme)
-        self.assertIsNotNone(m, "no decision 245")
+        m = re.search(r"(?ms)^246\. \*\*.*?(?=^\d+\. \*\*|^#|\Z)", readme)
+        self.assertIsNotNone(m, "no decision 246")
         d = m.group(0)
         self.assertIn("S3 blob store", d)
         for word in ("WITNESS_BLOB_KEEP_DB_COPY", "blobs drop-db-copies", "NetworkPolicy", "witness-blobs-s3",

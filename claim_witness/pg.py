@@ -388,7 +388,7 @@ class PostgresStorage(Storage):
 
     def mark_observation_files_in_blob(self, obs_id, marks, keep_data=False):
         sql = ("UPDATE observation_files SET in_blob = true, sha256 = %s, size = %s WHERE observation_id = %s AND name = %s"
-               if keep_data else  # decision 245: the database copy stays (the CHECK holds: in_blob)
+               if keep_data else  # decision 246: the database copy stays (the CHECK holds: in_blob)
                "UPDATE observation_files SET in_blob = true, data = NULL, sha256 = %s, size = %s "
                "WHERE observation_id = %s AND name = %s")
         with self.lock:

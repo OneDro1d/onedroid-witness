@@ -158,7 +158,7 @@ spec:
             - {name: NDIM_STORE_EVIDENCE, value: "0"}
             - {name: WITNESS_LINK_BASE, value: "https://evidence.onedroid.ai"}
             # P3 kept observation files on the homelab S3 store (loom-armarium's Versity S3 Gateway on armarium-lab, reached
-            # through the AKS notary bridge) until Azure Poland roles exist (README_CLAIM.md decision 245). Path-style,
+            # through the AKS notary bridge) until Azure Poland roles exist (README_CLAIM.md decision 246). Path-style,
             # bucket witness-dev. Keys: Secret witness-blobs-s3 (keys `access-key-id` and `secret-access-key`, scoped to
             # that one bucket: the only guard, as this cluster enforces no NetworkPolicy); CA: ConfigMap armarium-ca key
             # ca.crt (the homelab CA, the notary's). The volume is optional: without the Secret the key files are absent and
@@ -294,7 +294,7 @@ spec:
             optional: true
             items:
               - {key: ca.crt, path: ca.crt}
-        # P3 (decision 245): the homelab S3 store's one-bucket access key, optional (the pod starts without it); 0440 with
+        # P3 (decision 246): the homelab S3 store's one-bucket access key, optional (the pod starts without it); 0440 with
         # the pod's fsGroup so the non-root api container can read it
         - name: blobs-s3
           secret:

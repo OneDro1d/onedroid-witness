@@ -163,7 +163,7 @@ class Config:
         self.image_digest, self.tesseract_bin = ocr.parse_digest(image_digest), tesseract_bin
         self.host_fetches_per_minute, self.observation_ttl = int(host_fetches_per_minute), int(observation_ttl)
         self.blobs = blobs  # P3: a blobs.BlobStore for kept observation files, or None (they stay in the database)
-        # decision 245 (WITNESS_BLOB_KEEP_DB_COPY): a move keeps the database copy; reads try the store, then the database
+        # decision 246 (WITNESS_BLOB_KEEP_DB_COPY): a move keeps the database copy; reads try the store, then the database
         self.blob_keep_db_copy = bool(blob_keep_db_copy)
         # the store's soft-delete window (the infrastructure sets it; the delete answer states it, trilix's change C)
         self.blob_recovery_days = int(blob_recovery_days)
@@ -303,7 +303,7 @@ class Witness:
     def __init__(self, storage, signer, config):
         self.storage, self.signer, self.cfg = storage, signer, config
         storage.blobs = config.blobs  # P3: the storage reads and moves kept files through it
-        storage.keep_db_copy = config.blob_keep_db_copy  # decision 245
+        storage.keep_db_copy = config.blob_keep_db_copy  # decision 246
         self.last_blob_sweep, self.blob_sweep_lock = None, threading.Lock()
         self.screener = screen.Screener(config.redact_bin)
         self.rate = RateLimit(config.rate_per_minute)
@@ -989,6 +989,10 @@ class Witness:
         count, require = len(selection), p.models["require"]
         cap = p.models.get("max_credits_per_run", judge_mod.CAP_DEFAULT)
         sq ={"second_question": True} if p.options["second_question"] else {}  # 1.2.0; a plain check calls run as before
+        # 1.5.0 (D122 option 2): the check model of the writer's maker is not asked (the cascade's maker test, _cascade_checks)
+        chk, w = getattr(self.cfg.judge, "check_model", None), p.options["writer"]
+        skip = {"skip_check": True} if w is not None and chk is not None and \
+            {_canon_maker(chk.vendor), _canon_maker(chk.id.split("/", 1)[0])} & set(w["excluded"]) else {}
         try:
             for e in p.evidence:
                 if e["kind"] == "observation":
@@ -1004,12 +1008,12 @@ class Witness:
         elif j is None:
             if p.model_key is not None:  # own model key (C1): the user's key for every model call, never the witness's
                 j = self.cfg.judge.run(statement, assertion, entries, count, require, api_key=p.model_key, selection=selection,
-                                       max_credits=cap, pl=self.cfg.price, fallback=p.fallback, **sq)
+                                       max_credits=cap, pl=self.cfg.price, fallback=p.fallback, **sq, **skip)
                 if j.get("key_rejected") is not None:  # the router refused the key on every run: no record, nothing signed
                     raise WitnessError(422, "model-key-rejected", judge_mod.key_rejected_detail(j["key_rejected"]))
             else:
                 j = self.cfg.judge.run(statement, assertion, entries, count, require, selection=selection, max_credits=cap,
-                                       pl=self.cfg.price, fallback=p.fallback, **sq)
+                                       pl=self.cfg.price, fallback=p.fallback, **sq, **skip)
             if j.get("over_cap"):  # WM-4: refused before any model was called; nothing signed, nothing charged
                 oc = j["over_cap"]
                 raise WitnessError(422, "model-over-cap", f"{oc['model']}: the estimate of one run is {oc['estimate']} credits "

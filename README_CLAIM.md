@@ -2481,14 +2481,32 @@ trilix's probes H8 and H9 on PR #9 (optional, not blocking).
      cascade-failed, a broken check). The price texts already say "every model call made for the claim"; LISTED_RULE's
      parenthesis names the cascade's calls too. Tests: `tests_claim/test_d122_cascade.py` (RED d7df877 + 144a4cc),
      `tests_claim/test_d122_cascade_ops.py` (the manifest's env and optional mount, and the cascade file it names).
+244. **A plain call does not ask a check model of the writer's maker (judge.supports 1.5.0, library 1.18.0, D122 option 2;
+     trilix 336814f4, design note claims-verification notepad `designs/2026-12-02-d122-plain-check-writer-note.md`).** A
+     checker of the writer's maker never decides whether the writer's green stands (W1b); decision 243 did the same for the
+     cascade. Rule: on a plain judge.supports call (no `options.cascade`) with `options.writer`, when the exception check
+     would apply (an agreed judged-supports on an assertion-true claim) and the check model's maker is among the writer's
+     excluded makers (the cascade's maker test: `_canon_maker(vendor)` or `_canon_maker` of the id's prefix against
+     `writer.excluded`), the check is not asked: no finding, reason `exception-check-skipped` (a new reason in
+     `schemas.NULL_REASONS`), outcome CANNOT_WITNESS. Record: `judgment.exception_check` = `{"state": "skipped", "model": <the
+     check model id>}` and nothing else. Price: the check is not charged (nothing is added to the model runs); the call's price
+     is otherwise unchanged (decision 241 over the calls made). Where the check would not apply (judged-silent,
+     judged-contradicted, or an assertion-false claim) nothing changes and there is no `exception_check`; a writer of another
+     maker still gets the check once; with no check model configured the `not-configured` path is unchanged; the cascade
+     path is unchanged. The rule is pure, in the tarball: `js.apply_exception_check` with state "skipped" gives (None,
+     `exception-check-skipped`), and `js.decide(..., check_output=js.CHECK_SKIPPED)` replays it (`exception_check`
+     {"state": "skipped"}); the witness calls `Judge.run(..., skip_check=True)`. The vectors replay one skipped check
+     (`check_skipped: true`). Versions: judge.supports 1.5.0 (it changes what a record can conclude, and 1.4.0 records exist
+     on dev), library 1.18.0; the six 1.4.0 prompt files are renamed to 1.5.0 byte for byte (same hashes). Tests:
+     `tests_claim/test_d122_plain_check_skip.py` (RED bd5370e).
 
-### Builder decision, an S3 blob store and the move command (245; branch feat/blobs-s3, merged with main cd3dc45)
+### Builder decision, an S3 blob store and the move command (246; branch feat/blobs-s3, merged with main 91d77df)
 
 Source: trilix d607e595 (corr witness-blobs-homelab-2026-12-02); Michal, Slack C0C2V4LADEK 1796245326.455919: the homelab
 cluster holds blob storage until Azure Poland roles are granted. The store itself (armarium-lab, its CA, the bucket, the
 Secret) is loom-armarium's.
 
-245. **An S3 blob store, the fourth BlobStore (`S3BlobStore`): an S3-compatible bucket, path-style, AWS SigV4 over urllib, no SDK; selected by an
+246. **An S3 blob store, the fourth BlobStore (`S3BlobStore`): an S3-compatible bucket, path-style, AWS SigV4 over urllib, no SDK; selected by an
      `s3+https://host:port/bucket` WITNESS_BLOB_URL; and `python -m claim_witness blobs move --to URL` to move every blob to
      another store later (homelab to Azure).** (1) Same contract as AzureBlobStore: `put`, `get` (absent -> None), `delete`
      (absent is not an error), `list`, `list_modified` (ListObjectsV2, paged by continuation token, LastModified as epoch);

@@ -7,7 +7,7 @@ a public one, so custody (BD1) does not change. Key: obs/<observation id>/<file 
 Four implementations of one contract: MemoryBlobStore (tests), DirBlobStore (a laptop), AzureBlobStore (deployed: the Blob
 REST API over urllib with an Entra ID bearer token from the pod's workload identity; no SDK, no account key), S3BlobStore
 (an S3-compatible store, path-style, AWS SigV4 over urllib, no SDK; the homelab store until Azure roles exist, README_CLAIM
-decision 245). move() copies one store into another (`python -m claim_witness blobs move --to URL`); with
+decision 246). move() copies one store into another (`python -m claim_witness blobs move --to URL`); with
 WITNESS_BLOB_KEEP_DB_COPY=1 a moved file keeps its database copy, and drop_db_copies() (`blobs drop-db-copies`) drops those
 copies once the store is Azure and every one is verified."""
 import datetime
@@ -57,7 +57,7 @@ class BlobStore:
 def require_store(storage, store):
     """trilix's change A: once any kept file lives ONLY in the blob store, starting without one would turn every kept bundle
     into 503. Refuse to start instead, naming the count. A file whose database copy was kept (WITNESS_BLOB_KEEP_DB_COPY,
-    decision 245) reads from the database without a store, so it does not count; in drop mode every moved file counts."""
+    decision 246) reads from the database without a store, so it does not count; in drop mode every moved file counts."""
     if store is None:
         n = storage.count_blob_only_files()
         if n:
@@ -70,7 +70,7 @@ KEEP_DB_COPY_ENV = "WITNESS_BLOB_KEEP_DB_COPY"
 
 
 def keep_db_copy_from_env(env=os.environ):
-    """WITNESS_BLOB_KEEP_DB_COPY: 1/true/yes/on keeps the database copy of every moved file (decision 245); unset, 0,
+    """WITNESS_BLOB_KEEP_DB_COPY: 1/true/yes/on keeps the database copy of every moved file (decision 246); unset, 0,
     false, no, off drops it after a verified move (decision 232). Anything else stops the start."""
     v = (env.get(KEEP_DB_COPY_ENV) or "").strip().lower()
     if v in ("", "0", "false", "no", "off"):
@@ -465,7 +465,7 @@ DROP_COUNTS = ("db_copies", "store_blobs", "verified", "mismatched", "missing", 
 
 
 def drop_db_copies(storage, store):
-    """`blobs drop-db-copies` (decision 245): after the move to Azure, drop the database copies that WITNESS_BLOB_KEEP_DB_COPY
+    """`blobs drop-db-copies` (decision 246): after the move to Azure, drop the database copies that WITNESS_BLOB_KEEP_DB_COPY
     kept. Only when the store is Azure (ValueError otherwise: the homelab store has no replica and no backup, so its
     files keep their database copy). Every database copy is checked first: its blob is listed in the store and its bytes
     have the sha256 the row recorded. One mismatch or missing blob and nothing is dropped; a store failure (BlobError)

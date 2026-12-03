@@ -26,9 +26,9 @@
            with the workload identity; s3+https://host:port/bucket with WITNESS_BLOB_S3_ACCESS_KEY_ID_FILE,
            WITNESS_BLOB_S3_SECRET_ACCESS_KEY_FILE, WITNESS_BLOB_S3_CA_FILE, WITNESS_BLOB_S3_REGION (us-east-1); file:///path),
            WITNESS_BLOB_RECOVERY_DAYS (7), WITNESS_BLOB_KEEP_DB_COPY (0; 1 keeps the database copy of every moved file
-           and reads try the store first, then that copy). README_CLAIM decisions 232 and 245.
+           and reads try the store first, then that copy). README_CLAIM decisions 232 and 246.
   blobs    `blobs move --to URL [--prefix P]`: copy the WITNESS_BLOB_URL store into another (every blob the target lacks),
-           verify count and sha256 of every blob on both sides, print counts only; safe to re-run (decision 245).
+           verify count and sha256 of every blob on both sides, print counts only; safe to re-run (decision 246).
            `blobs drop-db-copies`: only when WITNESS_BLOB_URL is the Azure store; checks every kept database copy against
            it (listed, same sha256) and drops them only when all match (WITNESS_DATABASE_URL); counts only, safe to re-run.
   signer   the signer sidecar (`signer serve`) and the operator key-list commands (`signer keylist init|rotate|show`); see
@@ -114,7 +114,7 @@ def run_api(env, signer_client, storage, attempt_key, master_key):
     if cfg.judge is not None:  # D122 (trilix e13bc97e): say whether judge.supports runs its exception check
         print(judge.check_model_line(cfg.judge.check_model), flush=True)
     blobs.require_store(storage, cfg.blobs)  # trilix's change A: files only in the store and no store = refuse to start
-    print(blobs.mode_line(cfg.blobs, cfg.blob_keep_db_copy), flush=True)  # decision 245: the store and the mode
+    print(blobs.mode_line(cfg.blobs, cfg.blob_keep_db_copy), flush=True)  # decision 246: the store and the mode
     if cfg.blobs is not None:
         try:  # P3: kept files still in the database (kept before this version, or a failed move) go now; never fatal
             out = witness.blob_sweep()
@@ -176,7 +176,7 @@ def run_blobs(argv, env):
 
 
 def run_drop_db_copies(env):
-    """`blobs drop-db-copies` (decision 245): the store is WITNESS_BLOB_URL and must be Azure (the store the API reads from
+    """`blobs drop-db-copies` (decision 246): the store is WITNESS_BLOB_URL and must be Azure (the store the API reads from
     once the homelab files have moved there); the database is WITNESS_DATABASE_URL. Every kept database copy is checked
     against the store (listed, same sha256) before any is dropped. Exit 0 when every copy verified (and was dropped, or
     there was none), 1 when one did not or the store failed (nothing dropped), 2 on bad input or a store that is not Azure."""

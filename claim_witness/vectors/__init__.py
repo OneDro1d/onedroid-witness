@@ -307,6 +307,7 @@ def _exc_ans(*passages):
 # (statement, assertion, items, outputs, require, check_output); check_output None is a check that gave no answer, and the
 # key is left out of a case that has no check configured (NO_CHECK)
 _NO = object()
+_SKIP = object()  # 1.5.0: a skipped check (js.CHECK_SKIPPED)
 JUDGE_A_CASES = [
     # the evidence is the claim: masked, nothing left, no model asked (reason self-reference)
     (JUDGE_STATEMENT, True, [{"visible": JUDGE_STATEMENT, "hidden": []}], [_ans("judged-supports")], 1, _NO),
@@ -328,6 +329,10 @@ JUDGE_A_CASES = [
      [_ans("judged-supports", [_q(JUDGE_PAGE, "two-year warranty")])], 1, None),
     (JUDGE_STATEMENT, True, [{"visible": JUDGE_PAGE, "hidden": []}],
      [_ans("judged-supports", [_q(JUDGE_PAGE, "two-year warranty")])], 1, "no json here"),
+    # 1.5.0 (D122 option 2): the check model's maker is the writer's, the check is not asked -> no finding
+    # (exception-check-skipped); the case carries check_skipped: true and is replayed with js.CHECK_SKIPPED
+    (JUDGE_STATEMENT, True, [{"visible": JUDGE_PAGE, "hidden": []}],
+     [_ans("judged-supports", [_q(JUDGE_PAGE, "two-year warranty")])], 1, _SKIP),
 ]
 
 
@@ -387,7 +392,9 @@ def _judge_vectors():
     for sq, case, chk in [(False, c, _NO) for c in JUDGE_CASES] + [(True, c, _NO) for c in JUDGE_SQ_CASES] + table_a:
         st, a, items, outputs, require = case
         kw = {"second_question": True} if sq else {}
-        if chk is not _NO:
+        if chk is _SKIP:  # 1.5.0
+            kw["check_output"] = js.CHECK_SKIPPED
+        elif chk is not _NO:
             kw["check_output"] = chk
         d = js.decide(st, a, items, outputs, require, **kw)
         c = {"statement": st, "assertion": a, "items": items, "outputs": outputs, "require": require,
@@ -396,7 +403,9 @@ def _judge_vectors():
              "outcome": record.outcome_for(methods.finding_class("judge.supports", d["finding"]), a)}
         if sq:
             c.update(second_question=True, uncovered=d["uncovered"])
-        if chk is not _NO:
+        if chk is _SKIP:
+            c["check_skipped"] = True
+        elif chk is not _NO:
             c["check_output"] = chk
         if "exception_check" in d:  # 1.3.0: only when the check applies (a supports on an assertion-true claim)
             c["exception_check"] = d["exception_check"]
@@ -442,6 +451,8 @@ def _check_judge(doc, lib, expect, outcome_for_verify):
             sq = {"second_question": True} if c.get("second_question") else {}
             if "check_output" in c:  # 1.3.0: the exception check's raw answer
                 sq["check_output"] = c["check_output"]
+            if c.get("check_skipped"):  # 1.5.0: a check that was not asked (the writer's maker)
+                sq["check_output"] = mod.CHECK_SKIPPED
             if "cascade_outputs" in c:  # 1.4.0: the cascade's fixed outputs
                 sq["cascade_outputs"] = c["cascade_outputs"]
             d = mod.decide(c["statement"], c["assertion"], c["items"], c["outputs"], c["require"], **sq)
