@@ -308,6 +308,7 @@ def _exc_ans(*passages):
 # key is left out of a case that has no check configured (NO_CHECK)
 _NO = object()
 _SKIP = object()  # 1.5.0: a skipped check (js.CHECK_SKIPPED)
+_DEADLINE = object()  # 1.6.0: a check that could not start before the deadline (js.CHECK_DEADLINE)
 JUDGE_A_CASES = [
     # the evidence is the claim: masked, nothing left, no model asked (reason self-reference)
     (JUDGE_STATEMENT, True, [{"visible": JUDGE_STATEMENT, "hidden": []}], [_ans("judged-supports")], 1, _NO),
@@ -333,6 +334,10 @@ JUDGE_A_CASES = [
     # (exception-check-skipped); the case carries check_skipped: true and is replayed with js.CHECK_SKIPPED
     (JUDGE_STATEMENT, True, [{"visible": JUDGE_PAGE, "hidden": []}],
      [_ans("judged-supports", [_q(JUDGE_PAGE, "two-year warranty")])], 1, _SKIP),
+    # 1.6.0 (the deadline): the check could not start before the call's deadline -> no finding (exception-check-failed);
+    # the case carries check_deadline: true and is replayed with js.CHECK_DEADLINE
+    (JUDGE_STATEMENT, True, [{"visible": JUDGE_PAGE, "hidden": []}],
+     [_ans("judged-supports", [_q(JUDGE_PAGE, "two-year warranty")])], 1, _DEADLINE),
 ]
 
 
@@ -380,6 +385,16 @@ JUDGE_CASCADE_CASES = [
      {"stage1": [_dec("supports"), _dec("contradicts"), _dec("silent")], "check": json.dumps({"exceptions": []}),
       "stage2": "no json here", "stage3": None}),
 ]
+# judge.supports 1.6.0 (library 1.19.0): the deadline, replayed. (statement, items, outputs of the stages that ran,
+# deadline_stages): each stage named in deadline_stages could not start before the call's deadline (js.DEADLINE on replay;
+# the JSON holds the names). Written as deadline_cascade_outputs, never cascade_outputs (see _judge_vectors)
+JUDGE_CASCADE_DEADLINE_CASES = [
+    # Stage 1 disagrees, Stage 2 disagrees with the supported majority, Stage 3 could not start -> no finding,
+    # judge-deadline, closed_at stage2
+    (JUDGE_STATEMENT, [{"visible": JUDGE_PAGE, "hidden": []}],
+     {"stage1": [_dec("supports"), _dec("supports"), _dec("contradicts")], "check": json.dumps({"exceptions": []}),
+      "stage2": _stage_ans("contradicts", ["Prices start at 40 EUR."])}, ["stage3"]),
+]
 
 
 def _judge_vectors():
@@ -394,6 +409,8 @@ def _judge_vectors():
         kw = {"second_question": True} if sq else {}
         if chk is _SKIP:  # 1.5.0
             kw["check_output"] = js.CHECK_SKIPPED
+        elif chk is _DEADLINE:  # 1.6.0
+            kw["check_output"] = js.CHECK_DEADLINE
         elif chk is not _NO:
             kw["check_output"] = chk
         d = js.decide(st, a, items, outputs, require, **kw)
@@ -405,6 +422,8 @@ def _judge_vectors():
             c.update(second_question=True, uncovered=d["uncovered"])
         if chk is _SKIP:
             c["check_skipped"] = True
+        elif chk is _DEADLINE:
+            c["check_deadline"] = True
         elif chk is not _NO:
             c["check_output"] = chk
         if "exception_check" in d:  # 1.3.0: only when the check applies (a supports on an assertion-true claim)
@@ -413,6 +432,15 @@ def _judge_vectors():
     for st, items, co in JUDGE_CASCADE_CASES:  # 1.4.0: the cascade, replayed from fixed outputs
         d = js.decide(st, True, items, [], 1, cascade_outputs=co)
         cases.append({"statement": st, "assertion": True, "items": items, "outputs": [], "require": 1, "cascade_outputs": co,
+                      "finding": d["finding"], "reason": d["reason"], "detail": d["detail"], "runs": d["runs"],
+                      "injection_flags": d["injection_flags"], "input_sha256": d["input_sha256"], "cascade": d["cascade"],
+                      "outcome": record.outcome_for(methods.finding_class("judge.supports", d["finding"]), True)})
+    for st, items, co, dstages in JUDGE_CASCADE_DEADLINE_CASES:  # 1.6.0: stages that could not start, replayed
+        d = js.decide(st, True, items, [], 1, cascade_outputs=dict(co, **{s: js.DEADLINE for s in dstages}))
+        # own key, not cascade_outputs: a 1.4.0 reader replays cascade_outputs as they stand, and without the sentinels
+        # this case would end cascade-failed; deadline_cascade_outputs holds the stages that ran
+        cases.append({"statement": st, "assertion": True, "items": items, "outputs": [], "require": 1,
+                      "deadline_cascade_outputs": co, "deadline_stages": list(dstages),
                       "finding": d["finding"], "reason": d["reason"], "detail": d["detail"], "runs": d["runs"],
                       "injection_flags": d["injection_flags"], "input_sha256": d["input_sha256"], "cascade": d["cascade"],
                       "outcome": record.outcome_for(methods.finding_class("judge.supports", d["finding"]), True)})
@@ -453,8 +481,12 @@ def _check_judge(doc, lib, expect, outcome_for_verify):
                 sq["check_output"] = c["check_output"]
             if c.get("check_skipped"):  # 1.5.0: a check that was not asked (the writer's maker)
                 sq["check_output"] = mod.CHECK_SKIPPED
+            if c.get("check_deadline"):  # 1.6.0: a check that could not start before the deadline
+                sq["check_output"] = mod.CHECK_DEADLINE
             if "cascade_outputs" in c:  # 1.4.0: the cascade's fixed outputs
                 sq["cascade_outputs"] = c["cascade_outputs"]
+            if "deadline_cascade_outputs" in c:  # 1.6.0: the stages that ran, plus those that could not start (js.DEADLINE)
+                sq["cascade_outputs"] = dict(c["deadline_cascade_outputs"], **{s: mod.DEADLINE for s in c["deadline_stages"]})
             d = mod.decide(c["statement"], c["assertion"], c["items"], c["outputs"], c["require"], **sq)
             fclass = (methods if side == "witness" else lib).finding_class("judge.supports", d["finding"])
             got = {"finding": d["finding"], "reason": d["reason"], "detail": d["detail"], "runs": d["runs"],

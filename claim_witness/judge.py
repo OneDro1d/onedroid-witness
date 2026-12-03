@@ -15,6 +15,10 @@
                                 ids], "stage2": chat id, "stage3": chat id}, plain OpenRouter ids. Unset or absent (an
                                 optional mount) = options.cascade answers 503 cascade-not-configured (also without
                                 WITNESS_JUDGE_CHECK_MODEL); present but invalid stops the process.
+    WITNESS_JUDGE_DEADLINE_S    optional (judge.supports 1.6.0): the seconds one judge.supports call may take from its first
+                                model call to its last answer, a number above 0 and at most 3600 (default 120); anything
+                                else stops the process. Each call gets min(its timeout, the time left); no call or batch
+                                starts with less than DEADLINE_MIN_START_S (10) left.
 
 A request carries the model id, the two messages (the fixed prompt, the datamarked input), temperature 0 and max_tokens:
 no tools, no functions, no user field, nothing about the account, the agent, the options or the label. A timeout, an HTTP
@@ -469,6 +473,12 @@ def _fell(res, api_key=None):
     return not (api_key is not None and res.get("status") in KEY_REJECTED)
 
 
+def _cut(spec, res, cap):
+    """judge.supports 1.6.0: True when a call was cut short by the deadline: it ended timeout with its timeout capped below its
+    own. Such a call is priced as a call not made (it is left out of model_runs; its run stays in the record)."""
+    return res.get("note") == "timeout" and cap < spec.timeout
+
+
 def key_rejected_detail(status):
     return f"OpenRouter answered {status}: {KEY_REJECTED[status]}"
 
@@ -545,15 +555,16 @@ class Backend:
             ans = _scrub(ans, api_key)
         return ans, out
 
-    def _call(self, spec, system, user, api_key=None, max_tokens=None):
+    def _call(self, spec, system, user, api_key=None, max_tokens=None, timeout=None):
         """One chat call. `api_key` (own model key, C1) replaces the configured key for this call only; it goes into the
         Authorization header and nowhere else, and every string taken from the provider's answer is scrubbed of it.
-        `max_tokens` replaces the configured max_tokens for this call (the second question, judge.supports 1.2.0)."""
+        `max_tokens` replaces the configured max_tokens for this call (the second question, judge.supports 1.2.0).
+        `timeout` (judge.supports 1.6.0: min(spec.timeout, the time left before the call's deadline)) replaces spec.timeout."""
         body = {"model": spec.id, "messages": [{"role": "system", "content": system}, {"role": "user", "content": user}],
                 "temperature": 0, "max_tokens": max_tokens or self.max_tokens}
         if getattr(spec, "reasoning", None) is False:  # BRIEF-W3: listed with "reasoning": false; added last, nothing else
             body["reasoning"] = dict(REASONING_OFF)
-        ans, st = self._post(self.url, body, spec.timeout, api_key)
+        ans, st = self._post(self.url, body, spec.timeout if timeout is None else timeout, api_key)
         out = {"text": None, "served_model": None, "provider": None, "note": st["note"], "status": st["status"], "cost": None}
         if ans is None:
             return out
@@ -575,11 +586,11 @@ class Backend:
             out["text"] = content
         return out
 
-    def _decide_call(self, spec, state, questions, api_key=None):
+    def _decide_call(self, spec, state, questions, api_key=None, timeout=None):
         """One Decisions API call (WM-2), the shape trilix's decision_probe.py used: body {model, state, questions} and
-        nothing else; read answers, model (the dated id that answered), provider and usage.cost."""
+        nothing else; read answers, model (the dated id that answered), provider and usage.cost. `timeout` as _call's."""
         body = {"model": spec.id, "state": state, "questions": questions}
-        ans, st = self._post(self.decisions_url, body, spec.timeout, api_key)
+        ans, st = self._post(self.decisions_url, body, spec.timeout if timeout is None else timeout, api_key)
         out = {"answer": None, "served_model": None, "provider": None, "note": st["note"], "status": st["status"], "cost": None}
         if ans is None:
             return out
@@ -594,7 +605,7 @@ class Backend:
         out["answer"] = ans["answers"]
         return out
 
-    def _timed(self, spec, fn, empty):
+    def _timed(self, spec, fn, empty, timeout=None):
         box = {}
         t0 = time.monotonic()
 
@@ -603,24 +614,25 @@ class Backend:
 
         th = threading.Thread(target=work, daemon=True, name=f"judge-{spec.id[:24]}")
         th.start()
-        th.join(spec.timeout + 0.5)
+        th.join((spec.timeout if timeout is None else timeout) + 0.5)
         out = box.get("out") or dict(empty, note="timeout", status=None)
         out["ms"] = int((time.monotonic() - t0) * 1000)
         return out
 
-    def chat(self, spec, system, user, api_key=None, max_tokens=None):
+    def chat(self, spec, system, user, api_key=None, max_tokens=None, timeout=None):
         """{text, served_model, provider, note, status, cost, ms}: note is None, timeout, model-unavailable, wrong-shape or
         no-content; status is the HTTP status of an error answer (else None); cost is usage.cost (US$) when the answer
-        carries it. The whole call, connect to last byte, is held to spec.timeout. `api_key`: the own model key for this
-        call (C1), else the configured key. `max_tokens`: this call's, else the configured one."""
-        return self._timed(spec, lambda: self._call(spec, system, user, api_key, max_tokens),
-                           {"text": None, "served_model": None, "provider": None, "cost": None})
+        carries it. The whole call, connect to last byte, is held to spec.timeout (or `timeout`, judge.supports 1.6.0: the
+        call's share of the deadline). `api_key`: the own model key for this call (C1), else the configured key.
+        `max_tokens`: this call's, else the configured one."""
+        return self._timed(spec, lambda: self._call(spec, system, user, api_key, max_tokens, timeout),
+                           {"text": None, "served_model": None, "provider": None, "cost": None}, timeout)
 
-    def decide(self, spec, state, questions, api_key=None):
+    def decide(self, spec, state, questions, api_key=None, timeout=None):
         """A decision model's answer (WM-2): {answer (the `answers` object), served_model, provider, note, status, cost, ms},
-        notes as chat()."""
-        return self._timed(spec, lambda: self._decide_call(spec, state, questions, api_key),
-                           {"answer": None, "served_model": None, "provider": None, "cost": None})
+        notes and `timeout` as chat()."""
+        return self._timed(spec, lambda: self._decide_call(spec, state, questions, api_key, timeout),
+                           {"answer": None, "served_model": None, "provider": None, "cost": None}, timeout)
 
     def catalogue(self):
         """OpenRouter's public model catalogue (GET <base>/models, no key sent), as {id: {"pricing", "decisions"}}, cached
@@ -649,6 +661,49 @@ class Backend:
             return cat
 
 
+# judge.supports 1.6.0 (D122 follow-up, trilix's option A): one time limit for a whole judge.supports call
+DEADLINE_DEFAULT_S = 120  # WITNESS_JUDGE_DEADLINE_S unset
+DEADLINE_MAX_S = 3600
+DEADLINE_MIN_START_S = 10  # no call or batch starts with less left; read at call time (module global)
+
+
+class Deadline:
+    """One call's deadline: `seconds` from its first model call (start()). left() is the time left (the whole limit before
+    start()); can_start() is True while at least DEADLINE_MIN_START_S is left; cap(t) is min(t, the time left), the HTTP
+    timeout and thread join of one model call."""
+
+    def __init__(self, seconds):
+        self.seconds, self.t0 = seconds, None
+
+    def start(self):
+        if self.t0 is None:
+            self.t0 = time.monotonic()
+
+    def left(self):
+        return float(self.seconds) if self.t0 is None else self.seconds - (time.monotonic() - self.t0)
+
+    def can_start(self):
+        return self.left() >= DEADLINE_MIN_START_S
+
+    def cap(self, timeout):
+        return max(0.001, min(float(timeout), self.left()))
+
+
+def deadline_from_env(env):
+    """WITNESS_JUDGE_DEADLINE_S (judge.supports 1.6.0): seconds, a number above 0 and at most DEADLINE_MAX_S; unset = the
+    default (120). Anything else (empty, not a number, out of range) stops the process, as an invalid models file does."""
+    raw = env.get("WITNESS_JUDGE_DEADLINE_S")
+    if raw is None:
+        return DEADLINE_DEFAULT_S
+    try:
+        v = float(str(raw).strip())
+    except ValueError:
+        v = None
+    if v is None or not math.isfinite(v) or not 0 < v <= DEADLINE_MAX_S:
+        raise SystemExit(f"WITNESS_JUDGE_DEADLINE_S: seconds, a number above 0 and at most {DEADLINE_MAX_S} (got {raw!r})")
+    return int(v) if v == int(v) else v
+
+
 def item_of(entry):
     """{"visible", "hidden"} of one evidence entry: an object (bytes, media_type), or an observation as the witness hands it
     to a method ({"kind": "observation", "files": {name: bytes}}). ValueError when the text is not UTF-8."""
@@ -660,8 +715,10 @@ def item_of(entry):
 
 
 class Judge:
-    def __init__(self, backend, models, check_model=None, cascade=None):
+    def __init__(self, backend, models, check_model=None, cascade=None, deadline_s=DEADLINE_DEFAULT_S):
         self.backend, self.models = backend, list(models)
+        # judge.supports 1.6.0: the seconds one judge.supports call may take from its first model call (Deadline)
+        self.deadline_s = deadline_s
         # judge.supports 1.3.0 (D122, option A): the exception check's model, an unlisted chat ModelSpec, or None (no check:
         # every supports record says exception_check {"state": "not-configured"})
         self.check_model = check_model
@@ -692,7 +749,9 @@ class Judge:
         {finding, reason, detail, vars, judgment, raw, model_runs, key_rejected, over_cap}: `raw` is always empty (Q4: no
         cascade or check output is kept in the 24 h judge-output store; the record keeps their sha256 only), `model_runs` is
         every call made (each spec carries its usage.cost for the per-claim price), judgment.cascade the stages, the check
-        and the prompt hashes: offsets and hashes only, never a model's prose."""
+        and the prompt hashes: offsets and hashes only, never a model's prose. 1.6.0: one Deadline (self.deadline_s) from
+        Stage 1's start across every stage; each call is capped at the time left, and a check or stage with less than
+        DEADLINE_MIN_START_S left is never sent (`ask` answers (None, "deadline") to js.run_cascade, nothing is charged)."""
         vars_ = {"statement": statement}
         skip = set(skip)
         try:
@@ -709,33 +768,44 @@ class Judge:
         calls = []  # (stage, spec, result) in call order
         kw = {"api_key": api_key} if api_key is not None else {}
         stage1 = {}
+        dl = Deadline(self.deadline_s)  # 1.6.0: one limit across Stage 1, the check, Stage 2 and Stage 3
+        cut = set()  # 1.6.0: id() of each call spec the deadline cut short
         if prep["stop"] is None:
             questions = js.decision_questions()
 
-            def one(i, spec):
-                stage1[i] = self.backend.decide(spec, prep["input"], questions, **kw)
+            def one(i, spec, to):
+                stage1[i] = self.backend.decide(spec, prep["input"], questions, timeout=to, **kw)
 
             todo = [(i, m.for_run()) for i, m in enumerate(self.cascade["stage1"]) if ("stage1", i) not in skipped]
-            threads = [threading.Thread(target=one, args=(i, m), daemon=True) for i, m in todo]
+            dl.start()
+            caps = [dl.cap(m.timeout) for _, m in todo]
+            threads = [threading.Thread(target=one, args=(i, m, to), daemon=True) for (i, m), to in zip(todo, caps)]
             for t in threads:
                 t.start()
-            for t, (i, m) in zip(threads, todo):
-                t.join(m.timeout + 2)
-            for i, m in todo:
+            for t, to in zip(threads, caps):
+                t.join(to + 2)
+            for (i, m), to in zip(todo, caps):
                 stage1[i] = stage1.get(i) or {"answer": None, "served_model": None, "provider": None, "note": "timeout",
                                               "status": None, "cost": None}
                 calls.append(("stage1", m, stage1[i]))
+                if _cut(m, stage1[i], to):
+                    cut.add(id(m))
 
         def ask(stage, i, system):
             if stage == "stage1":
                 res = stage1[i]
                 return res.get("answer"), res["note"]
+            if not dl.can_start():  # 1.6.0: too little time left: never sent, nothing charged
+                return None, "deadline"
             if stage == "check":
                 spec, mt = self.check_model.for_run(), None
             else:
                 spec, mt = self.cascade[stage].for_run(), max(self.backend.max_tokens, js.CASCADE_MAX_TOKENS)
-            res = self.backend.chat(spec, system, prep["input"], **kw, **({"max_tokens": mt} if mt else {}))
+            to = dl.cap(spec.timeout)
+            res = self.backend.chat(spec, system, prep["input"], timeout=to, **kw, **({"max_tokens": mt} if mt else {}))
             calls.append((stage, spec, res))
+            if _cut(spec, res, to):
+                cut.add(id(spec))
             return res.get("text"), res["note"]
 
         if prep["stop"] is None:
@@ -749,7 +819,8 @@ class Judge:
             # D122 PR 1b (decision 242) applies to the cascade too: a call that ended model-unavailable or timeout never
             # answered and adds no judgment; any answer, whatever it said, keeps the claim's floor. No caller cap, no estimate.
             spec.answered = res.get("note") not in ("model-unavailable", "timeout")
-            model_runs.append(spec)
+            if id(spec) not in cut:  # 1.6.0: a call the deadline cut short is priced as a call not made
+                model_runs.append(spec)
             rec = {"id": spec.id, "provider": res.get("provider") or spec.vendor, "version": res.get("served_model")}
             if spec.kind == "decision":
                 rec["kind"] = "decision"
@@ -877,8 +948,15 @@ class Judge:
         and judgment.fallthrough {answered: [ids], failed: [{model, note}]} says which answered. `skip_check` (judge.supports
         1.5.0, D122 option 2; the service sets it when the check model's maker is the writer's): where the exception check
         applies and a check model is configured, no check call is made; judgment.exception_check is {"state": "skipped",
-        "model": <the check model id>}, the finding is None with reason exception-check-skipped, and nothing is charged."""
+        "model": <the check model id>}, the finding is None with reason exception-check-skipped, and nothing is charged.
+        Deadline (judge.supports 1.6.0): one Deadline (self.deadline_s) from the first model call; every call (decision,
+        chat, the exception check) gets min(its timeout, the time left) as its HTTP timeout and thread join. A fall-through
+        batch starts only with at least DEADLINE_MIN_START_S left; stopped for that reason, judgment.fallthrough gains
+        "stopped": "deadline". The exception check starts only with at least DEADLINE_MIN_START_S left; else
+        judgment.exception_check is {"state": "not-run-deadline", "model": <id>}, finding None, reason
+        exception-check-failed, nothing charged."""
         vars_ = {"statement": statement}
+        dl = Deadline(self.deadline_s)
         pl = pl if pl is not None else price_list()
         selection = list(selection) if selection is not None else select_models(self.models, count)
         selection = [m.for_run() if m.listed else m for m in selection]
@@ -889,7 +967,8 @@ class Judge:
             return self.no_run(statement, "unreadable", len(objects), count, require, second_question)
         prep = js.prepare(statement, assertion, items)
         items = prep["items"]  # 1.3.0: the claim's own text masked; models see these and quotes are verified against them
-        selected, results, fell_through = [], [], False
+        selected, results, fell_through, stopped = [], [], False, False
+        all_caps = []  # 1.6.0: each selected run's capped timeout, in call order
         if prep["stop"] is None:
             for spec in selection:
                 if not spec.listed:
@@ -902,21 +981,24 @@ class Judge:
 
             def batch(specs):
                 out = [None] * len(specs)
+                dl.start()  # 1.6.0: the deadline runs from the first model call
+                caps = [dl.cap(m.timeout) for m in specs]
+                all_caps.extend(caps)
 
                 def one(i, spec):
                     kw = {"api_key": api_key} if api_key is not None else {}
                     if spec.kind == "decision":
-                        out[i] = self.backend.decide(spec, prep["input"], questions, **kw)
+                        out[i] = self.backend.decide(spec, prep["input"], questions, timeout=caps[i], **kw)
                     else:
                         if second_question:  # 1.2.0: the facts list needs room; a plain call is sent exactly as before
                             kw["max_tokens"] = self.max_tokens_for(True)
-                        out[i] = self.backend.chat(spec, system, prep["input"], **kw)
+                        out[i] = self.backend.chat(spec, system, prep["input"], timeout=caps[i], **kw)
 
                 threads = [threading.Thread(target=one, args=(i, m), daemon=True) for i, m in enumerate(specs)]
                 for t in threads:
                     t.start()
-                for t, m in zip(threads, specs):
-                    t.join(m.timeout + 2)
+                for t, to in zip(threads, caps):
+                    t.join(to + 2)
                 return [r or {"text": None, "answer": None, "served_model": None, "provider": None, "note": "timeout"}
                         for r in out]
 
@@ -928,6 +1010,9 @@ class Judge:
             while pool:
                 need = count - sum(1 for r in results if not _fell(r, api_key))
                 if need <= 0:
+                    break
+                if not dl.can_start():  # 1.6.0: too little time left for another batch; the rest is never asked
+                    stopped = True
                     break
                 more, pool = pool[:need], pool[need:]
                 selected += more
@@ -983,32 +1068,41 @@ class Judge:
                                   c["uncovered"])
         if any_decision:
             judgment["questions_sha256"] = js.decision_questions_sha256()
-        if fell_through:  # D122 PR 1b: which models answered, and which failed (ids and notes only); runs lists them all
+        if fell_through or stopped:  # D122 PR 1b: which models answered, and which failed (ids and notes only); runs lists them all
             judgment["fallthrough"] = {
                 "answered": [s.id for s, r in zip(selected, results) if not _fell(r, api_key)],
                 "failed": [{"model": s.id, "note": r["note"]} for s, r in zip(selected, results) if _fell(r, api_key)]}
-        finding, reason, model_runs = c["finding"], c["reason"], list(selected)
+            if stopped:  # 1.6.0: the ranking was cut at the deadline
+                judgment["fallthrough"]["stopped"] = "deadline"
+        # 1.6.0: a run the deadline cut short is priced as a call not made (its run stays in judgment.runs)
+        finding, reason = c["finding"], c["reason"]
+        model_runs = [s for s, r, to in zip(selected, results, all_caps) if not _cut(s, r, to)]
         if js.exception_check_applies(finding, assertion):
             if self.check_model is None:
                 judgment["exception_check"] = {"state": "not-configured"}
             elif skip_check:  # 1.5.0 (D122 option 2): the check model's maker is the writer's: no call, nothing charged
                 judgment["exception_check"] = {"state": "skipped", "model": self.check_model.id}
                 finding, reason = js.apply_exception_check(finding, reason, {"state": "skipped", "verified": [], "rejected": 0})
+            elif not dl.can_start():  # 1.6.0: too little time left: no check call, nothing charged
+                judgment["exception_check"] = {"state": js.NOT_RUN_DEADLINE, "model": self.check_model.id}
+                finding, reason = js.apply_exception_check(finding, reason,
+                                                           {"state": js.NOT_RUN_DEADLINE, "verified": [], "rejected": 0})
             else:
-                finding, reason, ec, spec = self._exception_check(prep, finding, reason, api_key)
+                finding, reason, ec, spec = self._exception_check(prep, finding, reason, api_key,
+                                                                  timeout=dl.cap(self.check_model.timeout))
                 judgment["exception_check"] = ec
                 model_runs.append(spec)
         return {"finding": finding, "reason": reason, "detail": c["detail"], "vars": vars_, "model_runs": model_runs,
                 "raw": raw, "judgment": judgment, "key_rejected": None, "over_cap": None}
 
-    def _exception_check(self, prep, finding, reason, api_key=None):
+    def _exception_check(self, prep, finding, reason, api_key=None, timeout=None):
         """Option A (judge.supports 1.3.0, D122): ONE chat call to the check model, system = the exception prompt, user = the
         same masked, datamarked input. (finding, reason, judgment.exception_check, the run's spec with its usage.cost). The
         answer's raw text is hashed and never kept (not in `raw`, so never in the 24 h judge-output store); only offsets are
         recorded, never the model's prose."""
         spec = self.check_model.for_run()
         kw = {"api_key": api_key} if api_key is not None else {}
-        res = self.backend.chat(spec, js.exception_prompt_text(), prep["input"], **kw)
+        res = self.backend.chat(spec, js.exception_prompt_text(), prep["input"], timeout=timeout, **kw)
         text = res.get("text") if res.get("note") is None else None
         chk = js.exception_check(text, prep["items"])
         finding, reason = js.apply_exception_check(finding, reason, chk)
@@ -1061,7 +1155,8 @@ def from_env(env, log=None):
                           catalogue_url=(env.get("WITNESS_JUDGE_CATALOGUE_URL") or "").strip() or None)
     except ValueError as e:
         raise SystemExit(str(e)) from None
-    return Judge(backend, models, check_model=check_model_from_env(env), cascade=cascade_from_env(env))
+    return Judge(backend, models, check_model=check_model_from_env(env), cascade=cascade_from_env(env),
+                 deadline_s=deadline_from_env(env))
 
 
 CASCADE_KEYS = {"stage1", "stage2", "stage3"}
