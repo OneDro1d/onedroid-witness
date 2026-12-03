@@ -14,6 +14,7 @@ import json
 import re
 import threading
 import time
+import urllib.error
 import urllib.request
 
 from . import crypto
@@ -99,8 +100,12 @@ class CallerKeys:
 
     def _http_fetch(self):
         req = urllib.request.Request(self.url, headers={"accept": "application/json"})
-        with urllib.request.urlopen(req, timeout=self.FETCH_TIMEOUT) as resp:
-            data = resp.read(self.MAX_LIST + 1)
+        try:
+            with urllib.request.urlopen(req, timeout=self.FETCH_TIMEOUT) as resp:
+                data = resp.read(self.MAX_LIST + 1)
+        except urllib.error.HTTPError as e:
+            e.close()  # its body is an open response: closed here, never left to the garbage collector
+            raise
         if len(data) > self.MAX_LIST:
             raise ValueError("list too large")
         return data

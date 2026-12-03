@@ -205,7 +205,7 @@ class WorkloadIdentityToken:
                 try:
                     with urllib.request.urlopen(req, timeout=self.timeout) as r:
                         out = json.loads(r.read())
-                except (urllib.error.URLError, OSError, ValueError) as e:
+                except (urllib.error.URLError, OSError, ValueError, http.client.HTTPException) as e:
                     if isinstance(e, urllib.error.HTTPError):
                         e.close()  # its body is an open response: closed here, never left to the garbage collector
                     raise BlobError(f"token exchange failed ({type(e).__name__})") from None
