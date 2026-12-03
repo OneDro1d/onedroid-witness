@@ -268,9 +268,9 @@ class ListedAtCost(Base):
         body = judge_request(models={"ids": ["acme/judge-1"]})
         body["options"]["billing"] = "own-key"
         _, out = self.pred(body, headers={"X-Witness-Model-Key": OWN_KEY})
-        # D122: the judgment line stays 0 with no cost shown; the claim's run fee stays
-        self.assertEqual(out["price"], {"credits": 2, "billing": "own-key", "lines": [
-            {"item": "judgment", "credits": 0, "paid_by": "own-key"}, {"item": "run-fee", "credits": 2}]})
+        # the judgment line stays 0 with no cost shown; listed models only: no run fee (trilix ruling 3 Dec)
+        self.assertEqual(out["price"], {"credits": 0, "billing": "own-key", "lines": [
+            {"item": "judgment", "credits": 0, "paid_by": "own-key"}]})
 
 
 class UnlistedAtCost(Base):

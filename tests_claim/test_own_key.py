@@ -141,9 +141,18 @@ class OwnKeyJudged(JudgeBase):
     def test_the_own_key_price_shape(self):
         code, out, _ = self.s.witness_call(judge_request(models={"count": 2, "require": 2}), headers=HDR)
         self.assertEqual(code, 200, out)
-        # D122 per claim: the judgment on the caller's key is 0 credits; the claim's run fee stays
-        self.assertEqual(out["price"], {"credits": 2, "billing": "own-key", "lines": [
-            {"item": "judgment", "credits": 0, "paid_by": "own-key"}, {"item": "run-fee", "credits": 2}]})
+        # own key, listed models only (trilix ruling 3 Dec; the BFF holds and charges nothing for listed runs, onedroid-bus
+        # modelkeys.go:476-479): the judgment on the caller's key is 0 credits and there is no run fee
+        self.assertEqual(out["price"], {"credits": 0, "billing": "own-key", "lines": [
+            {"item": "judgment", "credits": 0, "paid_by": "own-key"}]})
+
+    def test_the_price_list_says_listed_models_on_an_own_key_cost_0(self):
+        code, out, _ = self.s.call("GET", "/v1/price", key=None)
+        self.assertEqual(code, 200, out)
+        rule = out["unlisted_models"]["own_key"]
+        self.assertNotIn("listed models or not", rule)
+        self.assertIn("listed models only costs 0 credits", rule)
+        self.assertIn("run fee (2 credits) when you name models that are not on the list", rule)
 
     def test_answer_job_and_record_view_say_anchoring_own(self):
         code, out, _ = self.s.witness_call(judge_request(wait=0), headers=HDR)
