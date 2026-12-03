@@ -185,7 +185,9 @@ class FallThroughStops(_Stack, unittest.TestCase):
         self.assertEqual([(r["model"], r["note"]) for r in j["runs"]], [(R1, "timeout")])
         self.assertEqual(j["fallthrough"], {"answered": [], "failed": [{"model": R1, "note": "timeout"}], "stopped": "deadline"})
         self.assertIsNone(p["finding"])
-        self.assertEqual(out["price"], {"credits": 2, "lines": [{"item": "run-fee", "credits": 2}]})
+        # trilix's review of #19 (a): one shape for "no model answered", decision 242's judgment 0 line plus the run fee
+        self.assertEqual(out["price"], {"credits": 2, "lines": [{"item": "judgment", "credits": 0},
+                                                                {"item": "run-fee", "credits": 2}]})
 
 
 class FallThroughWithinTheDeadline(_Stack, unittest.TestCase):
