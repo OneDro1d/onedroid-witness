@@ -2524,6 +2524,9 @@ trilix's probes H8 and H9 on PR #9 (optional, not blocking).
      claim whose only call was cut costs the run fee only (2, no `judgment` line). This last point is the RED's
      (`FallThroughStops`: run fee only); a call that ran to its own timeout keeps decision 242's `judgment` 0 line. The vectors
      replay one plain check that could not start (`check_deadline: true`) and one cascade whose Stage 3 could not start
-     (`deadline_stages: ["stage3"]`), both turned back into the sentinels on replay. Versions: judge.supports 1.6.0 (it
+     (`deadline_cascade_outputs` = the outputs of the stages that ran, `deadline_stages: ["stage3"]`), both turned back into
+     the sentinels on replay. The cascade case does not use the key `cascade_outputs`: a 1.4.0 reader replays those as they
+     stand (as `test_d122_cascade` test_27 does), and without the sentinel the case would end `cascade-failed`, so it gets
+     its own key that an older reader skips. Versions: judge.supports 1.6.0 (it
      changes what a record can say: `stopped`, `not-run-deadline`, `judge-deadline`), library 1.19.0; the six 1.5.0 prompt
      files are renamed to 1.6.0 byte for byte (same hashes). Tests: `tests_claim/test_d122_deadline.py` (RED ef8fd0d).
