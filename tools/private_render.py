@@ -256,9 +256,15 @@ def main(argv=None):
     ap.add_argument("--witness-id", help="witness:<name> (default witness:<namespace>)")
     ap.add_argument("--public-url", default="http://localhost:8081",
                     help="the URL callers reach the claims MCP at; records link here (default: a port-forward)")
+    ap.add_argument("--only", metavar="KIND", help="print only the objects of this kind, e.g. StatefulSet for a restore")
     a = ap.parse_args(argv)
-    print(json.dumps(render(a.namespace, a.witness_image, a.fetcher_image, a.mcp_image, a.cluster_cidrs, a.witness_id,
-                            a.public_url), indent=1))
+    out = render(a.namespace, a.witness_image, a.fetcher_image, a.mcp_image, a.cluster_cidrs, a.witness_id, a.public_url)
+    if a.only:
+        items = [o for o in out["items"] if o["kind"] == a.only]
+        if not items:
+            ap.error(f"--only {a.only}: the list holds no object of that kind")
+        out = dict(out, items=items)
+    print(json.dumps(out, indent=1))
     return 0
 
 
