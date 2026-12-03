@@ -28,8 +28,9 @@ from .result import Result
 # never own-chain-only (trilix H8/H9), 1.16.0: judge.supports 1.3.0, the claim's own text masked (self-reference), the
 # same-document note and the exception check after a supports (D122, option A), 1.17.0: judge.supports 1.4.0, the cascade
 # option (D122 PR 2: run_cascade, decide(cascade_outputs=...), the -stage, -others and -shows prompts), 1.18.0: judge.supports
-# 1.5.0, a plain call's exception check is skipped when its model's maker is the writer's (D122 option 2: exception-check-skipped)
-LIBRARY_VERSION = "1.18.0"
+# 1.5.0, a plain call's exception check is skipped when its model's maker is the writer's (D122 option 2: exception-check-skipped),
+# 1.19.0: judge.supports 1.6.0, one time limit for a whole call (not-run-deadline, judge-deadline, CHECK_DEADLINE, DEADLINE)
+LIBRARY_VERSION = "1.19.0"
 POSITIVE, NEGATIVE, NEUTRAL = "positive", "negative", "neutral"
 HEX_COMMIT = re.compile(r"^[0-9a-f]{7,40}$")
 MAX_QUOTE = 4000

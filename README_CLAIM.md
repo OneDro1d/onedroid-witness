@@ -2499,3 +2499,31 @@ trilix's probes H8 and H9 on PR #9 (optional, not blocking).
      (`check_skipped: true`). Versions: judge.supports 1.5.0 (it changes what a record can conclude, and 1.4.0 records exist
      on dev), library 1.18.0; the six 1.4.0 prompt files are renamed to 1.5.0 byte for byte (same hashes). Tests:
      `tests_claim/test_d122_plain_check_skip.py` (RED bd5370e).
+245. **One time limit for a whole judge.supports call (judge.supports 1.6.0, library 1.19.0, D122 follow-up; trilix chose
+     option A, corr d122-judge-2026-12-02, message 928bc15c; design note claims-verification notepad
+     `designs/2026-12-02-d122-total-deadline-note.md`).** Each model call had its own timeout and nothing bounded the whole
+     call: since PR 1b fall-through, the check and the cascade's stages could hold one of the 8 job slots for minutes. Rule:
+     `WITNESS_JUDGE_DEADLINE_S` is the seconds a judge.supports call may take from its first model call to its last answer,
+     default 120, a number above 0 and at most 3600; anything else (empty, not a number, out of range) stops the process
+     (SystemExit), as an invalid models file does. `Judge.deadline_s` holds it and GET /v1/methods shows it as judge.supports
+     `deadline_s`; `k8s/claim-dev.yaml` sets "120". Each model call (decision, chat, the exception check, every cascade call)
+     gets min(its own timeout, the time left) as its HTTP timeout and thread join. No new call or batch starts with less than
+     `judge.DEADLINE_MIN_START_S` (10) left; the first batch (or Stage 1) always starts. Record shapes: (1) fall-through stops
+     at the deadline: a model not asked is not in `judgment.runs`, and `judgment.fallthrough` (made when needed, answered and
+     failed as before) gains `"stopped": "deadline"`; the finding is what the runs that answered give. (2) The plain exception
+     check that cannot start: `judgment.exception_check` = `{"state": "not-run-deadline", "model": <the check model id>}`, no
+     finding, reason `exception-check-failed`, outcome CANNOT_WITNESS (`js.apply_exception_check` with state
+     "not-run-deadline"; replayed by `js.decide(..., check_output=js.CHECK_DEADLINE)`). (3) The cascade: the same deadline
+     across Stage 1, the check, Stage 2 and Stage 3; a call that cannot start is never sent and `ask` answers (None,
+     "deadline") to `js.run_cascade`. The Stage 1 check that cannot start is state `not-run-deadline` (prompt and output hashes
+     null; Stage 1 cannot close); a Stage 2 or 3 that cannot start is a stage entry with note "deadline", no finding and no
+     quotes, the cascade ends with no finding, reason `judge-deadline` (a new reason in `schemas.NULL_REASONS`), and
+     `closed_at` stays the last stage that ran. Replayed by `cascade_outputs` {<stage>: `js.DEADLINE`}. Price: no new charge.
+     A call never made costs nothing, and a call the deadline cut short (it ended timeout at a timeout capped below its own)
+     is priced as a call not made: it stays in `judgment.runs` / `judgment.models` but is left out of the priced calls, so a
+     claim whose only call was cut costs the run fee only (2, no `judgment` line). This last point is the RED's
+     (`FallThroughStops`: run fee only); a call that ran to its own timeout keeps decision 242's `judgment` 0 line. The vectors
+     replay one plain check that could not start (`check_deadline: true`) and one cascade whose Stage 3 could not start
+     (`deadline_stages: ["stage3"]`), both turned back into the sentinels on replay. Versions: judge.supports 1.6.0 (it
+     changes what a record can say: `stopped`, `not-run-deadline`, `judge-deadline`), library 1.19.0; the six 1.5.0 prompt
+     files are renamed to 1.6.0 byte for byte (same hashes). Tests: `tests_claim/test_d122_deadline.py` (RED ef8fd0d).

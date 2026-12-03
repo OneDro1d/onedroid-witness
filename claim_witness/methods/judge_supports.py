@@ -66,6 +66,14 @@ The witness's model backend (claim_witness/judge.py) calls the models; everythin
      check model's maker is the writer's, the check is not asked: no finding (reason exception-check-skipped), exception_check
      {"state": "skipped"} (the witness adds the check model's id). decide(..., check_output=CHECK_SKIPPED) replays it. The
      prompts are 1.4.0's byte for byte, renamed.
+ 15. the deadline (method 1.6.0, library 1.19.0, D122 follow-up, trilix's option A): the witness holds a whole call to one
+     time limit (WITNESS_JUDGE_DEADLINE_S); a call that cannot start before it is never sent. The plain exception check that
+     could not start: exception_check {"state": "not-run-deadline"} (the witness adds the check model's id), no finding,
+     reason exception-check-failed; decide(..., check_output=CHECK_DEADLINE) replays it. In the cascade `ask` may answer note
+     "deadline": the Stage 1 check is then state not-run-deadline (Stage 1 cannot close); a Stage 2 or 3 that could not start
+     is a stage entry with note "deadline" and no finding, the cascade ends with reason judge-deadline, and closed_at stays the
+     last stage that ran; decide(..., cascade_outputs={<stage>: DEADLINE}) replays it. The prompts are 1.5.0's byte for byte,
+     renamed.
 """
 import hashlib
 import html.parser
@@ -76,7 +84,7 @@ import re
 
 from . import canon
 
-VERSION = "1.5.0"
+VERSION = "1.6.0"
 PROMPT_FILE = pathlib.Path(__file__).resolve().parent / "prompts" / f"judge.supports-{VERSION}.txt"
 SECOND_QUESTION_FILE = pathlib.Path(__file__).resolve().parent / "prompts" / f"judge.supports-{VERSION}-second-question.txt"
 EXCEPTION_PROMPT_FILE = pathlib.Path(__file__).resolve().parent / "prompts" / f"judge.supports-{VERSION}-exceptions.txt"
@@ -930,6 +938,8 @@ def prepare(statement, assertion, items):
 
 EXCEPTION_FAILED = "exception-check-failed"
 EXCEPTION_SKIPPED = "exception-check-skipped"  # 1.5.0: the check model's maker is the writer's, the check is not asked
+NOT_RUN_DEADLINE = "not-run-deadline"  # 1.6.0: the check could not start before the call's deadline
+JUDGE_DEADLINE = "judge-deadline"  # 1.6.0: a cascade stage could not start before the call's deadline
 
 
 def exception_check_applies(finding, assertion):
@@ -952,10 +962,12 @@ def exception_check(text, items):
 
 
 def apply_exception_check(finding, reason, check):
-    """(finding, reason) after the check: skipped (1.5.0) -> (None, exception-check-skipped); failed -> (None,
-    exception-check-failed); a verified passage -> PARTLY; else unchanged."""
+    """(finding, reason) after the check: skipped (1.5.0) -> (None, exception-check-skipped); failed, or not run before the
+    deadline (1.6.0, not-run-deadline) -> (None, exception-check-failed); a verified passage -> PARTLY; else unchanged."""
     if check["state"] == "skipped":
         return None, EXCEPTION_SKIPPED
+    if check["state"] == NOT_RUN_DEADLINE:
+        return None, EXCEPTION_FAILED
     if check["state"] != "ok":
         return None, EXCEPTION_FAILED
     if check["verified"]:
@@ -1084,7 +1096,9 @@ def run_cascade(prep, ask, names=None, skipped=()):
     models' ids (Stage 3's prompt names them); `skipped` holds ("stage1", i), ("check", 0), ("stage2", 0), ("stage3", 0) for
     models not asked (writer exclusion; a skipped check is recorded state "skipped" and, like a broken one, never lets Stage 1
     close). Returns {finding, reason, cascade: {closed_at, stages, check, prompt_sha256, questions_sha256}}:
-    offsets and hashes only."""
+    offsets and hashes only. 1.6.0: note "deadline" from `ask` is a call that could not start before the call's deadline
+    (never sent): the check is then state not-run-deadline (Stage 1 cannot close); Stage 2 or 3 is a stage entry with note
+    "deadline" and the cascade ends with no finding, reason judge-deadline, closed_at the last stage that ran."""
     names = names or DEFAULT_NAMES
     items = prep["items"]
     skipped = set(skipped)
@@ -1107,11 +1121,16 @@ def run_cascade(prep, ask, names=None, skipped=()):
     else:
         system = shows_prompt_text() if direction == "shows" else exception_prompt_text()
         text, note = ask("check", 0, system)
-        text = text if note is None else None
-        chk = cascade_check(text, items, direction)
-        check = {"direction": direction, "state": chk["state"], "verified": chk["verified"], "rejected": chk["rejected"],
-                 "prompt_sha256": shows_prompt_sha256() if direction == "shows" else exception_prompt_sha256(),
-                 "raw_output_sha256": _sha(text)}
+        if note == "deadline":  # 1.6.0: the check could not start before the call's deadline: never sent, Stage 1 cannot close
+            chk = {"state": NOT_RUN_DEADLINE, "verified": [], "rejected": 0}
+            check = {"direction": direction, "state": NOT_RUN_DEADLINE, "verified": [], "rejected": 0,
+                     "prompt_sha256": None, "raw_output_sha256": None}
+        else:
+            text = text if note is None else None
+            chk = cascade_check(text, items, direction)
+            check = {"direction": direction, "state": chk["state"], "verified": chk["verified"], "rejected": chk["rejected"],
+                     "prompt_sha256": shows_prompt_sha256() if direction == "shows" else exception_prompt_sha256(),
+                     "raw_output_sha256": _sha(text)}
     cascade = {"closed_at": "stage1", "stages": stages, "check": check,
                "prompt_sha256": {"stage": stage_prompt_sha256(), "others": others_prompt_sha256()},
                "questions_sha256": decision_questions_sha256()}
@@ -1132,8 +1151,11 @@ def run_cascade(prep, ask, names=None, skipped=()):
         stages.append(_stage_entry("stage2", None, "skipped", [], 0, None, skipped=True))
         s2 = {"skipped": True}
     else:
-        cascade["closed_at"] = "stage2"
         text, note = ask("stage2", 0, stage)
+        if note == "deadline":  # 1.6.0: Stage 2 could not start; closed_at stays the last stage that ran
+            stages.append(_stage_entry("stage2", None, "deadline", [], 0, None))
+            return done(None, JUDGE_DEADLINE)
+        cascade["closed_at"] = "stage2"
         text = text if note is None else None
         v2, ok2, rej2 = stage_judge(text, items)
         stages.append(_stage_entry("stage2", VERDICTS.get(v2), "ok" if v2 else (note or "no-verdict"), ok2, rej2, _sha(text)))
@@ -1144,8 +1166,11 @@ def run_cascade(prep, ask, names=None, skipped=()):
     if ("stage3", 0) in skipped:
         stages.append(_stage_entry("stage3", None, "skipped", [], 0, None, skipped=True))
         return done(None, CASCADE_NO_READER)
-    cascade["closed_at"] = "stage3"
     text, note = ask("stage3", 0, stage + others_prompt_text() + stage3_said(names, s1, s2, items))
+    if note == "deadline":  # 1.6.0: Stage 3 could not start; closed_at stays the last stage that ran
+        stages.append(_stage_entry("stage3", None, "deadline", [], 0, None))
+        return done(None, JUDGE_DEADLINE)
+    cascade["closed_at"] = "stage3"
     text = text if note is None else None
     v3, ok3, rej3 = stage_judge(text, items)
     stages.append(_stage_entry("stage3", VERDICTS.get(v3), "ok" if v3 else (note or "no-verdict"), ok3, rej3, _sha(text)))
@@ -1158,11 +1183,14 @@ def run_cascade(prep, ask, names=None, skipped=()):
 
 NO_CHECK = object()  # decide(): no exception check configured
 CHECK_SKIPPED = object()  # decide(): the check was not asked (1.5.0: the check model's maker is the writer's)
+CHECK_DEADLINE = object()  # decide(): the check could not start before the call's deadline (1.6.0)
+DEADLINE = object()  # decide(cascade_outputs=...): a check or stage that could not start before the call's deadline (1.6.0)
 
 
 def _decide_cascade(statement, assertion, items, cascade_outputs):
     """decide() of a cascade over fixed outputs (1.4.0): cascade_outputs {"stage1": [3 answers or None], "check": text or
-    None, "stage2": text or None, "stage3": text or None}; a stage key is read only when the cascade reaches it."""
+    None, "stage2": text or None, "stage3": text or None}; a stage key is read only when the cascade reaches it. 1.6.0: a
+    check or stage value DEADLINE is a call that could not start before the deadline (`ask` answers (None, "deadline"))."""
     prep = prepare(statement, assertion, items)
     co = cascade_outputs if isinstance(cascade_outputs, dict) else {}
 
@@ -1172,6 +1200,8 @@ def _decide_cascade(statement, assertion, items, cascade_outputs):
             v = lst[i] if i < len(lst) else None
         else:
             v = co.get(stage)
+        if v is DEADLINE:
+            return None, "deadline"
         return v, (None if v is not None else "model-unavailable")
 
     if prep["stop"] is not None:
@@ -1194,7 +1224,10 @@ def decide(statement, assertion, items, outputs, require, second_question=False,
     1.4.0: with `cascade_outputs` the cascade is replayed instead (_decide_cascade; `outputs`, `require`, the second question
     and `check_output` are not read), and the answer carries `cascade`.
     1.5.0: `check_output` CHECK_SKIPPED replays a check that was not asked (the writer's maker): where the check applies,
-    exception_check is {"state": "skipped"} and the finding is apply_exception_check's (None, exception-check-skipped)."""
+    exception_check is {"state": "skipped"} and the finding is apply_exception_check's (None, exception-check-skipped).
+    1.6.0: `check_output` CHECK_DEADLINE replays a check that could not start before the call's deadline: where the check
+    applies, exception_check is {"state": "not-run-deadline"} and the finding is apply_exception_check's (None,
+    exception-check-failed)."""
     if cascade_outputs is not None:
         return _decide_cascade(statement, assertion, items, cascade_outputs)
     prep = prepare(statement, assertion, items)
@@ -1219,6 +1252,9 @@ def decide(statement, assertion, items, outputs, require, second_question=False,
         elif check_output is CHECK_SKIPPED:
             ec = {"state": "skipped"}
             finding, reason = apply_exception_check(finding, reason, {"state": "skipped", "verified": [], "rejected": 0})
+        elif check_output is CHECK_DEADLINE:  # 1.6.0
+            ec = {"state": NOT_RUN_DEADLINE}
+            finding, reason = apply_exception_check(finding, reason, {"state": NOT_RUN_DEADLINE, "verified": [], "rejected": 0})
         else:
             chk = exception_check(check_output, items)
             finding, reason = apply_exception_check(finding, reason, chk)

@@ -359,7 +359,9 @@ class Witness:
                              cascade=self.cfg.judge.cascade_ids() if self.cfg.judge is not None else None,
                              stage_prompt_sha256=judge_supports.stage_prompt_sha256(),
                              others_prompt_sha256=judge_supports.others_prompt_sha256(),
-                             shows_prompt_sha256=judge_supports.shows_prompt_sha256())
+                             shows_prompt_sha256=judge_supports.shows_prompt_sha256(),
+                             # 1.6.0: the time limit of one call (WITNESS_JUDGE_DEADLINE_S; null when not configured)
+                             deadline_s=getattr(self.cfg.judge, "deadline_s", None) if self.cfg.judge is not None else None)
             if m.id == "match.image-text":
                 entry.update(prompt_sha256=match_image_text.PROMPT_SHA256, rule=match_image_text.RULE,
                              models=self._image_text_models(), served=self.cfg.image_text is not None,
