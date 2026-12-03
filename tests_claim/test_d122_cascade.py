@@ -840,8 +840,9 @@ class Price(CascadeBase):
         self.fake.costs = {S1[0]: 0.001, S1[1]: 0.001, S1[2]: 0.001, CHECK: 0.0005, S2: 0.002, S3: 0.004}
         code, out = self.cascade_call(headers={"X-Witness-Model-Key": OWN}, billing="own-key")
         self.assertEqual(code, 200, out)
-        self.assertEqual(out["price"], {"credits": 2, "billing": "own-key", "lines": [
-            {"item": "judgment", "credits": 0, "paid_by": "own-key"}, {"item": "run-fee", "credits": 2}]})
+        # the cascade's models are the witness's choice, not models the caller named: no run fee on an own key
+        self.assertEqual(out["price"], {"credits": 0, "billing": "own-key", "lines": [
+            {"item": "judgment", "credits": 0, "paid_by": "own-key"}]})
         reqs = self.fake.model_requests()
         self.assertEqual(len(reqs), 6)  # Stage 1 x3, the check, Stage 2, Stage 3
         self.assertEqual({r["authorization"] for r in reqs}, {"Bearer " + OWN})

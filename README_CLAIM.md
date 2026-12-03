@@ -468,8 +468,8 @@ price: {credits, lines: [{item, credits, model?}, ...], fresh_observations?, reu
   - The estimate, made before any unlisted model is called, is prompt tokens + max_tokens at the model's OpenRouter prices,
     `max(MIN_RUN, ceil(US$ × 1.055 × 2 / 0.001)) + 2`; above the cap the request is refused (422 `model-over-cap`, no
     charge). A listed model without catalogue pricing estimates `MIN_RUN`.
-  - With billing own-key a listed run is 0 and an unlisted run is the run fee only,
-    `{item: model-run, model, credits: 2, unlisted: true, paid_by: own-key}`.
+  - With billing own-key a judge.supports claim's judgment line is 0 credits; it pays the run fee (2, one per claim) only
+    when the caller named an unlisted model in `options.models.ids`, so listed models only cost 0 (decision 248).
 - Sealing costs 0 credits while records are anchored on Base Sepolia (a test network). On Base mainnet a seal will cost 3x
   the anchor's exact gas fee, shared over the batch's records, at least 1 credit. (A stated rule: no charge is coded.)
 - An answer from the object-only idempotency rule (item 5 under the order of checks) is a replay: `"replayed": true` beside
@@ -680,8 +680,9 @@ does what it is told in the body the BFF signs. Name in code and APIs: **own key
   `model-key-rejected`, detail `OpenRouter answered 401: the key is not valid` / `402: the key's OpenRouter account is out of
   credit` / `403: the key is disabled or not allowed to use this model`. Nothing is signed, nothing is counted.
 - **Price**: `{"credits": 0, "billing": "own-key", "lines": [...]}`, every line `credits: 0`, model-run lines with
-  `"paid_by": "own-key"`; an unlisted model's run (WM-4, decision 187) costs the run fee only, 2 credits, so `credits` is
-  2 per unlisted run. Fresh observations stay free within the daily allowance (`WITNESS_FREE_OBSERVATIONS_PER_DAY`, 50);
+  `"paid_by": "own-key"`; a judge.supports claim is `[{judgment, credits 0, paid_by own-key}]` with listed models only (0
+  credits), plus `{run-fee, credits 2}` (one per claim) when the caller named an unlisted model in `options.models.ids`
+  (decision 248). The exception check and a cascade's stages are the witness's choice and add no run fee. Fresh observations stay free within the daily allowance (`WITNESS_FREE_OBSERVATIONS_PER_DAY`, 50);
   past it an own-key request is 402 `own-key-observation-limit` ("own-key checks include 50 fresh page observations a day"),
   refused before anything is fetched or signed.
 - **Anchoring**: answers (`POST /v1/witness`, `GET /v1/jobs/{id}`, `POST /v1/observe`) and the record view (`GET
@@ -2421,7 +2422,8 @@ trilix's probes H8 and H9 on PR #9 (optional, not blocking).
      call without usage.cost adds 0, and a claim whose only calls were such failed unlisted ones has a 0-credit judgment line
      (R4: the run fee only). model-over-cap still refuses before any call. The exception check has no caller cap (the witness
      chooses it). A claim that called no model (self-reference, injection, unreadable, untrusted evidence, too few models)
-     costs the run fee only. Own key: the judgment line is 0 credits, paid_by own-key, the run fee stays. The price factor of
+     costs the run fee only. Own key: the judgment line is 0 credits, paid_by own-key, the run fee stays (since decision 248: only when the
+     caller named an unlisted model). The price factor of
      a listed model no longer sets a per-run floor for judge.supports (one floor per claim). Mechanical methods and
      observation lines are priced as before. Existing price tests moved from per-run lines to the judgment + run-fee lines
      (test_witness_pricing, test_witness_models, test_judge_api, test_integration, test_own_key, test_witness_reasoning,
@@ -2626,3 +2628,21 @@ Secret) is loom-armarium's.
      vector or methods tarball changes; `claim_witness/methods/` untouched. Tests: `tests_claim/test_search_matched_by.py`
      (RED first; `NoisyEmbedder` adds one shared axis to `FakeEmbedder`, the shape of a real embedding space) and its Postgres
      run in `test_graph_search_pg.py`.
+
+### Builder decision, own key and the run fee (248; branch fix/own-key-listed-no-run-fee on main 00c9d2e)
+
+248. **An own-key claim pays the run fee only when the caller named an unlisted model.** The BFF bills an own-key check
+     nothing for listed runs and holds a run fee only for the unlisted ids the caller names (onedroid-bus
+     `internal/bff/modelkeys.go:476-502`, `ownKeyCall` and `ownKeyRunFeeHold`), settling to this witness's price, never above
+     the hold; Michal's word of 26 Nov ("use the service with zero credits", Slack C0CDYK0D6KW 1795683870.646739) and the BYOK
+     design's rule 3 ("Own-key mode: 0 credits charged, no hold"); ruled by trilix on 3 Dec. This witness's own-key answers said
+     `run-fee 2` on every claim ("listed models or not"), so a listed-only answer showed 2 credits the account was never
+     charged. Now `judge.claim_lines(own_key=True)` gives `[{judgment, 0, paid_by own-key}]` (no judgment line when no model
+     was called) plus `{run-fee, 2}` once per claim when any run is an unlisted model the caller named
+     (`ModelSpec.named`, set in `Judge.resolve` for an `options.models.ids` entry that is not listed). The exception
+     check and a cascade's stages are unlisted ModelSpecs the witness chooses (`named` False): they add no run fee on an own
+     key. Paid claims are unchanged. `unlisted_models.own_key` on GET /v1/price says so. No signed format, method, vector or
+     methods tarball changes. Tests (RED first): `test_own_key` (price shape, price-list text), `test_witness_pricing`
+     (listed own-key 0), `test_d122_cascade` 25 (cascade own-key 0), `test_d122_fallthrough`
+     `test_own_key_run_fee_only_for_a_model_the_caller_named_that_is_not_listed`; the unlisted own-key tests in
+     `test_witness_pricing` and `test_witness_models` keep the run fee of 2.

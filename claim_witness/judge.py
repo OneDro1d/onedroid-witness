@@ -104,7 +104,7 @@ class ModelSpec:
     """One model: a listed one (from the ranked list; `rank` 1..5) or an unlisted one (any plain OpenRouter model id, made per
     request, with its catalogue `pricing`). `charged` and `cost_usd` are set on an unlisted spec by the run that used it."""
     __slots__ = ("id", "vendor", "price_factor", "timeout", "kind", "rank", "rank_note", "listed", "pricing", "charged",
-                 "cost_usd", "estimate", "reasoning", "cap", "answered")
+                 "cost_usd", "estimate", "reasoning", "cap", "answered", "named")
 
     def __init__(self, id, vendor, price_factor, timeout, kind="chat", rank=None, rank_note=None, listed=True, pricing=None,
                  reasoning=None):
@@ -114,6 +114,9 @@ class ModelSpec:
         # judge.supports 1.3.0 (D122): an unlisted run's max_credits_per_run (its share of the claim's price is never above
         # it; None = no cap) and whether the call answered (an unlisted answer without usage.cost is priced at its estimate)
         self.cap, self.answered = None, False
+        # an unlisted id the caller named in options.models.ids (resolve); the exception check and a cascade's stages are the
+        # witness's choice. On an own key only a named unlisted model pays the run fee (claim_lines)
+        self.named = False
         # BRIEF-W3: False = every chat call adds {"reasoning": {"enabled": false}}; None (the default, and every unlisted
         # spec) = the request as before, byte for byte
         self.reasoning = reasoning
@@ -128,7 +131,7 @@ class ModelSpec:
                       rank_note=self.rank_note, listed=self.listed,
                       pricing=dict(self.pricing) if isinstance(self.pricing, dict) else self.pricing, reasoning=self.reasoning)
         m.charged, m.cost_usd, m.estimate = self.charged, self.cost_usd, self.estimate
-        m.cap, m.answered = self.cap, self.answered
+        m.cap, m.answered, m.named = self.cap, self.answered, self.named
         return m
 
 
@@ -360,23 +363,28 @@ def claim_lines(model_runs, pl, own_key=False):
     usage.cost (left out when no call reported one, R4), and the run fee (2). No call made (a stop before any model): the run
     fee only. Calls made but none answered (D122 PR 1b: every run ended model-unavailable or timeout, ModelSpec.answered
     False, and none reported usage.cost; R4's failed unlisted run likewise): the judgment line is 0 credits, so the claim
-    costs the run fee only. Own key (C1): the judgment line is 0 credits, paid_by own-key, no cost_usd; the run fee
-    stays. Decimal arithmetic."""
+    costs the run fee only. Own key (C1): the judgment line is 0 credits, paid_by own-key, no cost_usd, and the run fee
+    is charged only when the caller named an unlisted model (ModelSpec.named) - listed models only, or only the witness's
+    own choices (the exception check, a cascade), cost 0 credits, as the BFF bills them (trilix ruling 3 Dec, onedroid-bus
+    modelkeys.go:476-502). Decimal arithmetic."""
     runs = list(model_runs)
     lines = []
-    if runs:
-        if own_key:
+    if own_key:
+        if runs:
             lines.append({"item": "judgment", "credits": 0, "paid_by": "own-key"})
-        else:
-            costs = [_usd(m.cost_usd) for m in runs if getattr(m, "cost_usd", None) is not None]
-            # D122 PR 1b: a run that never answered (model-unavailable or timeout, no usage.cost) adds no judgment, listed or not
-            billable = costs or any(getattr(m, "answered", False) for m in runs)
-            shares = sum((_claim_share(m) for m in runs), decimal.Decimal(0))
-            credits = max(int(pl["model_run"]), int(shares.to_integral_value(decimal.ROUND_CEILING))) if billable else 0
-            line = {"item": "judgment", "credits": credits}
-            if costs:
-                line["cost_usd"] = float(sum(costs, decimal.Decimal(0)))
-            lines.append(line)
+        if any(getattr(m, "named", False) and not getattr(m, "listed", True) for m in runs):
+            lines.append({"item": "run-fee", "credits": RUN_FEE})
+        return lines
+    if runs:
+        costs = [_usd(m.cost_usd) for m in runs if getattr(m, "cost_usd", None) is not None]
+        # D122 PR 1b: a run that never answered (model-unavailable or timeout, no usage.cost) adds no judgment, listed or not
+        billable = costs or any(getattr(m, "answered", False) for m in runs)
+        shares = sum((_claim_share(m) for m in runs), decimal.Decimal(0))
+        credits = max(int(pl["model_run"]), int(shares.to_integral_value(decimal.ROUND_CEILING))) if billable else 0
+        line = {"item": "judgment", "credits": credits}
+        if costs:
+            line["cost_usd"] = float(sum(costs, decimal.Decimal(0)))
+        lines.append(line)
     lines.append({"item": "run-fee", "credits": RUN_FEE})
     return lines
 
@@ -418,8 +426,9 @@ UNLISTED_RULE = ("Any other plain OpenRouter model id may be named in options.mo
                  "is refused (422 model-over-cap, no charge). An unlisted answer without usage.cost adds that estimate less the "
                  "run fee, never more than the cap. A model OpenRouter does not list is 422 unknown-model. A failed unlisted "
                  "run adds nothing; a claim whose only calls were failed unlisted runs costs the run fee only.")
-OWN_KEY_RULE = ("With your own key (billing own-key) every model call goes on your OpenRouter key: the judgment costs 0 credits "
-                "and the claim pays the run fee (2 credits), listed models or not.")
+OWN_KEY_RULE = ("With your own key (billing own-key) every model call goes on your OpenRouter key and the judgment costs 0 "
+                "credits: a claim with listed models only costs 0 credits, and a claim pays the run fee (2 credits) when you name "
+                "models that are not on the list in options.models.ids (one run fee per claim, however many you name).")
 SEAL_RULE = ("Sealing costs 0 credits while records are anchored on Base Sepolia (a test network). On Base mainnet a seal will "
              "cost 3x the anchor's exact gas fee, shared over the batch's records, at least 1 credit.")
 
@@ -901,6 +910,9 @@ class Judge:
             out = [m if isinstance(m, ModelSpec) else
                    ModelSpec(m, m.split("/", 1)[0], None, UNLISTED_TIMEOUT, kind="decision" if cat[m]["decisions"] else "chat",
                              listed=False, pricing=dict(cat[m]["pricing"])) for m in out]
+            for m in out:
+                if not m.listed:
+                    m.named = True
         return out
 
     def estimate(self, spec, prep, pl=None, second_question=False):

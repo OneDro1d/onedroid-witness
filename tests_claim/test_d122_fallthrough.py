@@ -193,9 +193,19 @@ class ClaimLines(unittest.TestCase):
         self.assertEqual(judge.claim_lines([self.spec(False), self.spec(True, 0.006)], pl),
                          [{"item": "judgment", "credits": 13, "cost_usd": 0.006}, {"item": "run-fee", "credits": 2}])
 
-    def test_own_key_unchanged(self):
-        self.assertEqual(judge.claim_lines([self.spec(False)], judge.price_list(), own_key=True),
-                         [{"item": "judgment", "credits": 0, "paid_by": "own-key"}, {"item": "run-fee", "credits": 2}])
+    def test_own_key_run_fee_only_for_a_model_the_caller_named_that_is_not_listed(self):
+        # trilix ruling 3 Dec: the BFF holds and charges an own-key check nothing for listed runs and holds a run fee only for
+        # the unlisted ids the caller names (onedroid-bus modelkeys.go:476-502); the witness's own unlisted runs (the exception
+        # check, a cascade's stages) are not the caller's choice
+        pl, judged = judge.price_list(), [{"item": "judgment", "credits": 0, "paid_by": "own-key"}]
+        self.assertEqual(judge.claim_lines([self.spec(False)], pl, own_key=True), judged)
+        self.assertEqual(judge.claim_lines([self.spec(True, listed=False)], pl, own_key=True), judged)  # the witness's choice
+        named = self.spec(True, listed=False)
+        named.named = True
+        self.assertEqual(judge.claim_lines([self.spec(True), named], pl, own_key=True),
+                         judged + [{"item": "run-fee", "credits": 2}])
+        self.assertEqual(judge.claim_lines([], pl, own_key=True), [])  # stopped before any model: nothing on an own key
+        self.assertEqual(judge.claim_lines([], pl), [{"item": "run-fee", "credits": 2}])  # paid: unchanged
 
 
 class Texts(unittest.TestCase):
