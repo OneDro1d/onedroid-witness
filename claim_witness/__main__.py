@@ -113,6 +113,9 @@ def run_api(env, signer_client, storage, attempt_key, master_key):
         print(f"claim-witness: browse backfill failed ({type(e).__name__}); the API still starts", flush=True)
     if cfg.judge is not None:  # D122 (trilix e13bc97e): say whether judge.supports runs its exception check
         print(judge.check_model_line(cfg.judge.check_model), flush=True)
+        dl_line = judge.deadline_line(cfg.judge.deadline_s)  # trilix's review of #19 (c): a deadline under the start floor
+        if dl_line:
+            print(dl_line, flush=True)
     blobs.require_store(storage, cfg.blobs)  # trilix's change A: files only in the store and no store = refuse to start
     print(blobs.mode_line(cfg.blobs, cfg.blob_keep_db_copy), flush=True)  # decision 246: the store and the mode
     if cfg.blobs is not None:

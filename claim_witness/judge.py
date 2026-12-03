@@ -473,12 +473,6 @@ def _fell(res, api_key=None):
     return not (api_key is not None and res.get("status") in KEY_REJECTED)
 
 
-def _cut(spec, res, cap):
-    """judge.supports 1.6.0: True when a call was cut short by the deadline: it ended timeout with its timeout capped below its
-    own. Such a call is priced as a call not made (it is left out of model_runs; its run stays in the record)."""
-    return res.get("note") == "timeout" and cap < spec.timeout
-
-
 def key_rejected_detail(status):
     return f"OpenRouter answered {status}: {KEY_REJECTED[status]}"
 
@@ -771,7 +765,6 @@ class Judge:
         kw = {"api_key": api_key} if api_key is not None else {}
         stage1 = {}
         dl = Deadline(self.deadline_s)  # 1.6.0: one limit across Stage 1, the check, Stage 2 and Stage 3
-        cut = set()  # 1.6.0: id() of each call spec the deadline cut short
         if prep["stop"] is None:
             questions = js.decision_questions()
 
@@ -790,8 +783,6 @@ class Judge:
                 stage1[i] = stage1.get(i) or {"answer": None, "served_model": None, "provider": None, "note": "timeout",
                                               "status": None, "cost": None}
                 calls.append(("stage1", m, stage1[i]))
-                if _cut(m, stage1[i], to):
-                    cut.add(id(m))
 
         def ask(stage, i, system):
             if stage == "stage1":
@@ -806,8 +797,6 @@ class Judge:
             to = dl.cap(spec.timeout)
             res = self.backend.chat(spec, system, prep["input"], timeout=to, **kw, **({"max_tokens": mt} if mt else {}))
             calls.append((stage, spec, res))
-            if _cut(spec, res, to):
-                cut.add(id(spec))
             return res.get("text"), res["note"]
 
         if prep["stop"] is None:
@@ -821,8 +810,9 @@ class Judge:
             # D122 PR 1b (decision 242) applies to the cascade too: a call that ended model-unavailable or timeout never
             # answered and adds no judgment; any answer, whatever it said, keeps the claim's floor. No caller cap, no estimate.
             spec.answered = res.get("note") not in ("model-unavailable", "timeout")
-            if id(spec) not in cut:  # 1.6.0: a call the deadline cut short is priced as a call not made
-                model_runs.append(spec)
+            # a call the deadline cut short ended timeout without usage.cost: priced as any call that did not answer
+            # (decision 242, a judgment line of 0 credits when no call answered; trilix's review of #19)
+            model_runs.append(spec)
             rec = {"id": spec.id, "provider": res.get("provider") or spec.vendor, "version": res.get("served_model")}
             if spec.kind == "decision":
                 rec["kind"] = "decision"
@@ -970,7 +960,6 @@ class Judge:
         prep = js.prepare(statement, assertion, items)
         items = prep["items"]  # 1.3.0: the claim's own text masked; models see these and quotes are verified against them
         selected, results, fell_through, stopped = [], [], False, False
-        all_caps = []  # 1.6.0: each selected run's capped timeout, in call order
         if prep["stop"] is None:
             for spec in selection:
                 if not spec.listed:
@@ -985,7 +974,6 @@ class Judge:
                 out = [None] * len(specs)
                 dl.start()  # 1.6.0: the deadline runs from the first model call
                 caps = [dl.cap(m.timeout) for m in specs]
-                all_caps.extend(caps)
 
                 def one(i, spec):
                     kw = {"api_key": api_key} if api_key is not None else {}
@@ -1076,9 +1064,10 @@ class Judge:
                 "failed": [{"model": s.id, "note": r["note"]} for s, r in zip(selected, results) if _fell(r, api_key)]}
             if stopped:  # 1.6.0: the ranking was cut at the deadline
                 judgment["fallthrough"]["stopped"] = "deadline"
-        # 1.6.0: a run the deadline cut short is priced as a call not made (its run stays in judgment.runs)
+        # a run the deadline cut short ended timeout without usage.cost: priced as any run that did not answer (decision 242:
+        # a judgment line of 0 credits when no run answered), one shape whatever ended the runs (trilix's review of #19)
         finding, reason = c["finding"], c["reason"]
-        model_runs = [s for s, r, to in zip(selected, results, all_caps) if not _cut(s, r, to)]
+        model_runs = list(selected)
         if js.exception_check_applies(finding, assertion):
             if self.check_model is None:
                 judgment["exception_check"] = {"state": "not-configured"}
@@ -1208,6 +1197,16 @@ def check_model_from_env(env):
     except ValueError as e:
         raise SystemExit(f"WITNESS_JUDGE_CHECK_MODEL: {e}") from None
     return ModelSpec(mid, mid.split("/", 1)[0], None, UNLISTED_TIMEOUT, kind="chat", listed=False)
+
+
+def deadline_line(deadline_s):
+    """The start-up line for a deadline under DEADLINE_MIN_START_S (trilix's review of #19, (c)): with less than the floor
+    left after the first batch, no fall-through and no exception check can ever start. None when the deadline is at or above
+    the floor (nothing to say)."""
+    if deadline_s is None or deadline_s >= DEADLINE_MIN_START_S:
+        return None
+    return (f"claim-witness: judge.supports: deadline {deadline_s:g} s is under the {DEADLINE_MIN_START_S:g} s start floor: "
+            "only the first batch runs, no fall-through and no exception check")
 
 
 def check_model_line(spec):
