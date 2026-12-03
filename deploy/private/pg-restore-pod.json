@@ -1,0 +1,27 @@
+{
+  "apiVersion": "v1",
+  "kind": "Pod",
+  "metadata": {"name": "pg-restore", "labels": {"app": "pg-restore"}},
+  "spec": {
+    "restartPolicy": "Never",
+    "automountServiceAccountToken": false,
+    "enableServiceLinks": false,
+    "securityContext": {"runAsNonRoot": true, "runAsUser": 999, "runAsGroup": 999, "fsGroup": 999},
+    "containers": [{
+      "name": "restore",
+      "image": "pgvector/pgvector:pg16",
+      "command": ["bash", "-c", "set -o pipefail\nf=$(ls -1 /backups/claim-pg-*.sql.gz | tail -n 1)\necho \"restoring $f\"\ngunzip -c \"$f\" | psql -h claim-pg -U \"$PGUSER\" -d postgres\n"],
+      "env": [
+        {"name": "PGUSER", "valueFrom": {"secretKeyRef": {"name": "claim-pg-credentials", "key": "username"}}},
+        {"name": "PGPASSWORD", "valueFrom": {"secretKeyRef": {"name": "claim-pg-credentials", "key": "password"}}}
+      ],
+      "securityContext": {"allowPrivilegeEscalation": false, "readOnlyRootFilesystem": true, "capabilities": {"drop": ["ALL"]}},
+      "resources": {"requests": {"cpu": "50m", "memory": "64Mi"}, "limits": {"cpu": "500m", "memory": "512Mi"}},
+      "volumeMounts": [{"name": "backups", "mountPath": "/backups", "readOnly": true}, {"name": "tmp", "mountPath": "/tmp"}]
+    }],
+    "volumes": [
+      {"name": "backups", "persistentVolumeClaim": {"claimName": "pg-backups", "readOnly": true}},
+      {"name": "tmp", "emptyDir": {"sizeLimit": "64Mi"}}
+    ]
+  }
+}
