@@ -117,7 +117,10 @@ kubectl --context <ctx> -n <ns> port-forward svc/claim-witness 8082:80
 2. Make one check: an MCP `tools/call` of `claim_check` on `http://localhost:8081/mcp` with `Authorization: Bearer <key from
    the keys file>`, e.g. method `page.live`, params `{"url": "https://example.com/"}`, evidence
    `[{"slot": "page", "kind": "url", "url": "https://example.com/"}]`, options `{"wait": 120}`. It answers `record_id`,
-   `envelope` (signed by `witness:<ns>:1`), `seal`, `disclosure` and `price` (0 credits: nothing is billed here).
+   `envelope` (signed by `witness:<ns>:1`), `seal`, `disclosure` and `price`. Nothing is billed here: there are no credits
+   on a private instance. ⚠️ The `price` block still shows the public price list's figure for the check (0 for this
+   `page.live` within the free observations, 1 for a `quote.in-source`), and the answer says `"anchoring": "public"`
+   although nothing is anchored (issue #25).
 3. Verify the record yourself, with no call to the instance: save the answer's `envelope`, `seal` and `disclosure` as JSON
    files, and the `key_list` field of step 1's `witness.json` as `keylist.json`:
    `curl -s http://localhost:8082/.well-known/witness.json | python3 -c 'import json,sys; json.dump(json.load(sys.stdin)["key_list"], sys.stdout)' > keylist.json`.
@@ -131,8 +134,36 @@ kubectl --context <ctx> -n <ns> port-forward svc/claim-witness 8082:80
    not anchor) and `RESULT: PASS`. A record with one changed byte gives `FAIL signature`; the same record against another
    witness's key list gives `FAIL signature: key ... is not in the key list` and `FAIL key-list`. Do not use the witness's
    `record.valid` method for this: it answers "undecided, seal pending" for every record of an unanchored instance.
-4. Indie: `onedroid claims remote show --url http://localhost:8081` shows the remote and asks for consent with `--yes`.
-   ⚠️ Its consent text names credits and onedroid.ai's price list whatever the URL; a private instance bills nothing.
+4. Indie (0.6.2 or later) can send its turn-end claims here. Two details matter:
+   - **The address names `/mcp`.** Indie posts to the address exactly as given: `http://localhost:8081/mcp`, not
+     `http://localhost:8081`. `http://` is accepted for this machine only (the port-forward); anything else needs `https://`.
+   - **The key goes in the environment.** `onedroid claims remote key` stores only keys that start with `odk_`, and this
+     instance's keys do not. Set `ONEDROID_WITNESS_KEY` to a key from the keys file in the environment Claude Code starts
+     from; Indie sends it as the Bearer header and never writes it to disk.
+
+   ```
+   export ONEDROID_WITNESS_KEY='<a key from the keys file>'
+   onedroid claims remote show --url http://localhost:8081/mcp --yes
+   onedroid claims remote    # address: http://localhost:8081/mcp, key: set (environment), consent: given ...
+   onedroid egress           # names the claim witness at http://localhost:8081/mcp
+   ```
+
+   At the end of a turn with a claims block, Indie shows the instance's answer beside its own mark, e.g.
+   `witness: SUPPORTED (quote-found, quote.in-source)`. What reaches this instance without a model:
+   - a claim with a `quote` and a command it cites (checked as `quote.in-source`), and a test-run claim with a log
+     `tests.pass` reads, get a signed answer;
+   - any other claim is a judged check: with no judge configured (the default here) the answer is
+     `not checked: claim witness refused (HTTP 503, judge-not-configured)` and nothing is signed. Add the judge (Secret
+     `claim-witness-openrouter`, see "What runs") only if the evidence may go to an outside model provider.
+
+   ⚠️ Indie's consent text and its turn-end line name credits and onedroid.ai's price list whatever the address
+   ("Claim witness: 1 SUPPORTED; 1 credit"); a private instance bills nothing.
+   ⚠️ On a machine where several people or sessions share one Claude Code configuration, do not run
+   `onedroid init --claude` to try this: it rewrites the shared settings file's recording hooks for everyone. Use the
+   hooks already installed and point one project at its own Indie store instead.
+
+   Proven 3 Dec 2026 on prov-poland-aks in namespaces `evidence-raptor` and `evidence-chairside` (both deleted): Indie 0.6.2,
+   one turn per instance, answer `SUPPORTED (quote-found, quote.in-source)`; a plain file-line claim got the 503 above.
 
 ## Operating it
 
