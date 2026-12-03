@@ -27,7 +27,8 @@ NULL_REASONS = ("unreachable", "blocked", "robots-disallowed", "unreadable", "to
                 "judges-disagree", "possible-injection", "method-not-applicable", "evidence-untrusted", "model-unavailable",
                 "self-reference", "exception-check-failed",  # these two: judge.supports 1.3.0 (D122)
                 "exception-check-skipped",  # judge.supports 1.5.0: the check model's maker is the writer's (D122 option 2)
-                "cascade-failed", "cascade-no-reader")  # judge.supports 1.4.0, the cascade (D122 PR 2)
+                "cascade-failed", "cascade-no-reader",  # judge.supports 1.4.0, the cascade (D122 PR 2)
+                "judge-deadline")  # judge.supports 1.6.0: a cascade stage could not start before the call's deadline
 OBS_PUBLIC_KEYS = ("requested_url", "final_url", "redirects", "fetched_at", "fetch_ms", "status", "resolved_ips", "tls", "robots",
                    "fetcher", "files", "canonicaliser", "platform", "visibility")
 BATCH_KEYS = ("witness", "batch_id", "root", "size", "opened_at", "closed_at", "interval_s", "key_id")
