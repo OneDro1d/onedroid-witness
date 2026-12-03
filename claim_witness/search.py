@@ -23,6 +23,11 @@ name), hybrid answers the keyword results with mode_used "keyword", degraded tru
 time: semantic 503 embedder-unavailable, hybrid degraded the same way. hybrid fuses the keyword and semantic rankings by
 reciprocal rank (k = 60). Every answer says mode (asked) and mode_used (done).
 
+How each hit matched (README_CLAIM decision 247). With words in q, every record says matched_by ("keyword", "meaning" or both),
+keyword and hybrid answers say keyword_hits (a yes or no, never a count), and in hybrid every record holding the words comes
+before every record found by meaning only. A real embedding space puts every text a little near every other, so the meaning
+ranking always has something to answer; the labels let a reader say so instead of calling it a match.
+
 The vector index (README_CLAIM decision 224). When the database offers pgvector, the API ensures at every start a column
 search_docs.embedding_vec vector(D) with an HNSW cosine index, D = WITNESS_EMBEDDER_DIM (default 1536), and fills it beside the
 real[] embedding (the source and the fallback). The semantic candidates then come from the index (nearest POOL, iterative scan)
@@ -263,22 +268,42 @@ class Search:
                     note = "the embedder did not answer: these are keyword results"
         elif mode == "semantic":
             raise WitnessError(422, "invalid-request", "q: semantic search needs a query")
+        kw_set, sem_set, keyword_hits = set(), set(), None
         if (has_text and not toks and used == "keyword") or only == set():
             ids = []
             next_offset = None
+            if has_text and used in ("keyword", "hybrid"):  # keyword and hybrid answers say keyword_hits, an empty filter too
+                keyword_hits = False
         elif used == "keyword":
             ids = self.st.search_records(toks, method, outcome, since, account, limit + 1, offset, only=only)
             next_offset = offset + limit if len(ids) > limit else None
             ids = ids[:limit]
+            if has_text:  # decision 247: every hit holds every word; keyword_hits is a yes or no over all pages
+                kw_set = set(ids)
+                keyword_hits = bool(ids) if offset == 0 else bool(
+                    self.st.search_records(toks, method, outcome, since, None, 1, 0, only=only))
         else:
-            ranked = self._rank(used, toks, qvec, method, outcome, since)
+            ranked, kw_set, sem_set = self._rank(used, toks, qvec, method, outcome, since)
             if only is not None:
                 ranked = [r for r in ranked if r in only]
+                kw_set, sem_set = kw_set & only, sem_set & only
+            if used == "hybrid":
+                keyword_hits = bool(kw_set)
             ids = ranked[offset:offset + limit]
             next_offset = offset + limit if len(ranked) > offset + limit else None
         snap = self.w.browse.snapshot()  # NS-4A: each hit's type and subjects (V32)
+        items = []
+        for r in ids:
+            x = self._item(r, snap)
+            if x is None:
+                continue
+            if has_text:  # decision 247: how this hit matched, "keyword" before "meaning"
+                x["matched_by"] = [m for m, s in (("keyword", kw_set), ("meaning", sem_set)) if r in s]
+            items.append(x)
         out = {"query": q, "mode": mode, "mode_used": used, "degraded": note is not None,
-               "records": [x for x in (self._item(r, snap) for r in ids) if x is not None], "next_offset": next_offset}
+               "records": items, "next_offset": next_offset}
+        if keyword_hits is not None:
+            out["keyword_hits"] = keyword_hits
         if note:
             out["note"] = note
         if account is not None and has_text:
@@ -307,13 +332,17 @@ class Search:
                 sem.append((-c, rid))
         sem = [rid for _c, rid in sorted(sem)]
         if used == "semantic":
-            return sem
+            return sem, set(), set(sem)
         kw = self.st.search_records(toks, method, outcome, since, None, POOL, 0) if toks else []
         score = {}
         for lst in (kw, sem):
             for i, rid in enumerate(lst):
                 score[rid] = score.get(rid, 0.0) + 1.0 / (RRF_K + i + 1)
-        return [rid for rid, _s in sorted(score.items(), key=lambda kv: (-kv[1], kv[0]))]
+        kw_set = set(kw)
+        # Decision 247: every record that holds the words comes before every record found by meaning only; within each
+        # group the reciprocal-rank order (ties by record id) stands.
+        ranked = [rid for rid, _s in sorted(score.items(), key=lambda kv: (kv[0] not in kw_set, -kv[1], kv[0]))]
+        return ranked, kw_set, set(sem)
 
     def _browse_filter(self, params):
         """NS-4A (V28, V31): the record ids the subject, keyword and type filters allow (listed records only), or None when

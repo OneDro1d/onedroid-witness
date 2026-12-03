@@ -1313,6 +1313,12 @@ records, `mode=hybrid` (the default) answers the keyword results with `mode_used
 kept and by `embed_missing`; `hybrid` fuses the keyword and cosine rankings by reciprocal rank; if the embedder does not answer
 at query time, semantic is `503 embedder-unavailable` and hybrid is degraded as above.
 
+**How each hit matched** (decision 247). With words in `q`, every record carries `matched_by`: `["keyword"]`, `["meaning"]` or
+`["keyword", "meaning"]` (keyword: it holds every word; meaning: the embedding ranking found it). `keyword_hits` (keyword and
+hybrid modes, with words) is `true` when at least one record holds every word, over all pages, never a count. In hybrid, every
+record that holds the words comes before every record found by meaning only. A listing with no `q` carries neither field. So a
+reader can say "no record contains these words; the closest by meaning:" instead of calling a meaning-only list "matching".
+
 **The vector index** (decision 224). When the database offers the `vector` extension (pgvector; claim-pg on dev and prod does),
 the API ensures at every start the extension, a column `search_docs.embedding_vec vector(D)` and an HNSW index
 `search_docs_embedding_hnsw` (`vector_cosine_ops`), with D = `WITNESS_EMBEDDER_DIM` (default 1536, the length of
@@ -2605,6 +2611,23 @@ Secret) is loom-armarium's.
      2013-05-24), and a local HTTPS fake S3 (throwaway CA from `fake_seal.make_tls`) checks every request's signature with
      the test's signer at a fixed clock; `tests_claim/test_blob_store_keep_db_copy.py` and its Postgres twin
      `test_blob_store_keep_db_copy_pg.py` (RED first) for (7)-(10).
+
+### Builder decision, search says how each hit matched (247; branch feat/search-matched-by from main 00c9d2e)
+
+247. **Label the hits, do not hide the meaning ranking.** A real embedder gives every text a small positive cosine to every
+     other, so `_rank` (which keeps every candidate with cosine > 0) made hybrid answer a full page for any query: on production
+     `https://onedroid.ai/evidence/search/zqxjvwkplm.md` answered 20 records titled "matching" (3 Dec 2026). A similarity floor
+     cannot fix it: on dev, with `openai/text-embedding-3-small`, the made-up word had the highest top cosine of ten queries
+     (0.368, against 0.345 for "page is live" and 0.158 for "banana smoothie recipe"; 43 embedded records), so any floor that
+     drops it drops real queries too. Instead each hit says `matched_by` (`keyword`, `meaning`, or both, in that order) and the
+     answer says `keyword_hits` (a yes or no over all pages: on a later page of keyword mode it is one extra one-row query,
+     never a count, so it cannot include what the reader may not see). In hybrid, every record that holds the words comes
+     before every record found by meaning only; within each group the reciprocal-rank order stands (so a record with no
+     embedding that holds the words no longer falls below a meaning-only one). Semantic mode labels every hit `meaning` and has
+     no `keyword_hits` (it runs no full-text match). A listing with no words carries neither field. No signed format, method,
+     vector or methods tarball changes; `claim_witness/methods/` untouched. Tests: `tests_claim/test_search_matched_by.py`
+     (RED first; `NoisyEmbedder` adds one shared axis to `FakeEmbedder`, the shape of a real embedding space) and its Postgres
+     run in `test_graph_search_pg.py`.
 
 ### Builder decision, own key and the run fee (248; branch fix/own-key-listed-no-run-fee on main 00c9d2e)
 
