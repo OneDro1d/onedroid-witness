@@ -30,7 +30,10 @@ CRD, no ClusterRole, **no Ingress**. You reach the instance by `kubectl port-for
 | Deployment + Service `claim-fetcher` | fetches the pages a claim cites; refuses your cluster's own addresses | 250m / 2, 512Mi / 2Gi |
 | Deployment + Service `claims-mcp` | the MCP endpoint Indie and agents call (direct mode: straight to the witness, no BFF) | 50m / 1, 128Mi / 512Mi |
 
-Every container runs non-root, read-only root filesystem, all capabilities dropped. The long-running pods request 0.55 CPU and
+Every container, Postgres included, runs non-root with a read-only root filesystem, no privilege escalation and all
+capabilities dropped (Postgres as the image's own `postgres` user, uid 999, writing only its volume, `/var/run/postgresql`
+and `/tmp`). Every pod but the fetcher has the `RuntimeDefault` seccomp profile; the fetcher has none on purpose, because
+the browser it runs isolates itself with `unshare`, which that profile refuses. The long-running pods request 0.55 CPU and
 1.1Gi in total, with limits of 5.5 CPU and 4.25Gi; the backup job adds 50m / 0.5 CPU and 64Mi / 512Mi while it runs. Disk:
 the 10Gi database volume plus the backup volume.
 
@@ -51,6 +54,9 @@ so catalogue search is keyword only.
     main: build it from that branch until it is merged (tracked as an issue on this repo).
   - `onedroid-claims-mcp`, built from the claims MCP repo's `Dockerfile` (main, which has direct mode). ⚠️ That repo is
     private today: ask OneDroid for access or for a built image.
+  - Postgres: `pgvector/pgvector:pg16`, pinned by default to the digest in `tools/private_render.py` (`PG_IMAGE`). Pass
+    `--pg-image REGISTRY/NAME:TAG@sha256:...` to use your own mirror; a tag alone is refused here too. The restore pod
+    (`deploy/private/pg-restore-pod.json`) names the same digest.
 - Your cluster's CIDRs, all three: pods, services and nodes.
   - Pods: look at a pod's address, `kubectl get pods -A -o wide`. With an overlay network (Azure CNI Overlay, most kubenet and
     Calico setups) pods live in their own range that `kubectl get nodes -o wide` does not show, e.g. `10.244.0.0/16`.
@@ -180,8 +186,10 @@ Delete your keys file too. To keep it: leave the namespace; it costs the request
 - No public endpoint, TLS or sign-in comes with it. If you expose it, put it behind your own ingress with TLS, and remember
   the keys file is the only access control.
 - Texts written for onedroid.ai still show here: a check's answer says `"anchoring": "public"` and its seal stays `pending`
-  (nothing anchors); `claim_methods` shows a credit price list; the MCP tool descriptions say "through the BFF" and name
-  credits. None of it is billed or sent anywhere.
+  (nothing anchors), and `claim_methods` shows a credit price list (both tracked as witness issue #25). None of it is
+  billed or sent anywhere. The claims MCP's tool descriptions are fixed from its main `fb591f3` on: on a private instance
+  they name this instance's witness, never the BFF, and say it bills no credits. An MCP image built before that still
+  shows the hosted texts.
 
 ## Proven on
 
@@ -192,3 +200,9 @@ against the instance's key list and failed with one changed byte and against ano
 into a fresh volume, and a new check after it. Then followed again by someone who did not write it, in a second fresh
 namespace (`evidence-private-trilix`, same images): every step gave the same results. Their four notes (the pod range, the
 StatefulSet command for a restore, where the key list comes from, restarting the port-forwards) are folded in above.
+
+Then, with Postgres hardened and pinned (their review), a third fresh namespace (`evidence-private-test2`): witness
+`claim-witness:dev-6dfc9ec`, claims MCP `onedroid-claims-mcp:dev-fb591f3`, Postgres `pgvector/pgvector:pg16@sha256:484e8380...`.
+Postgres started as uid 999 with a read-only root, all capabilities dropped and the `RuntimeDefault` seccomp profile, 0
+restarts; a `page.live` check was SUPPORTED and kept; a backup and a restore with `pg-restore-pod.json` kept that record
+(listed by `claim_records` afterwards) and the key list byte for byte, and a new check after it was SUPPORTED with the same key.
