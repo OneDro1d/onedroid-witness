@@ -194,7 +194,7 @@ def fetcher(ns, image, cidrs):
     # Chromium isolates itself in an unprivileged user + network namespace, which needs a seccomp profile that allows
     # unshare(CLONE_NEWUSER): seccompProfile is deliberately not set (README_FETCHER.md); a RuntimeDefault cluster refuses it
     pod = {"automountServiceAccountToken": False, "enableServiceLinks": False,
-           "securityContext": {"runAsNonRoot": True, "runAsUser": 10001, "runAsGroup": 10001}, "containers": [c],
+           "securityContext": NON_ROOT, "containers": [c],
            "volumes": [_secret_vol("secret", "claim-fetcher-secret", ["secret"]),
                        {"name": "tmp", "emptyDir": {"sizeLimit": "1Gi"}},
                        {"name": "shm", "emptyDir": {"medium": "Memory", "sizeLimit": "256Mi"}}]}
