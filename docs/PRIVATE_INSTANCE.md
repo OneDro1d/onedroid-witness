@@ -51,9 +51,17 @@ so catalogue search is keyword only.
     main: build it from that branch until it is merged (tracked as an issue on this repo).
   - `onedroid-claims-mcp`, built from the claims MCP repo's `Dockerfile` (main, which has direct mode). ⚠️ That repo is
     private today: ask OneDroid for access or for a built image.
-- Your cluster's CIDRs. Pod and node ranges: `kubectl get nodes -o wide` and your CNI's settings (on AKS:
-  `az aks show -g <rg> -n <cluster> --query networkProfile`). Service range: the `kubernetes` Service's ClusterIP falls in it
-  (`kubectl get svc kubernetes -n default`). One wide range that covers several is fine (e.g. `10.4.0.0/16`).
+- Your cluster's CIDRs, all three: pods, services and nodes.
+  - Pods: look at a pod's address, `kubectl get pods -A -o wide`. With an overlay network (Azure CNI Overlay, most kubenet and
+    Calico setups) pods live in their own range that `kubectl get nodes -o wide` does not show, e.g. `10.244.0.0/16`.
+  - Nodes: `kubectl get nodes -o wide`. Services: the `kubernetes` Service's ClusterIP falls in that range
+    (`kubectl get svc kubernetes -n default`). On AKS, `az aks show -g <rg> -n <cluster> --query networkProfile` lists them.
+  - One wide range may cover several (on the proof cluster nodes and services are both in `10.4.0.0/16`), but the pod range
+    is separate: that cluster needs `10.244.0.0/16,10.4.0.0/16`.
+  - Why: the fetcher already refuses every private and reserved address by itself (`10.0.0.0/8`, `172.16.0.0/12`,
+    `192.168.0.0/16`, `100.64.0.0/10`, link-local, loopback and others), so a cluster inside those ranges is refused either
+    way. `--cluster-cidrs` matters when a cluster range is outside them; it is required so a cluster that uses public
+    ranges is never left open.
 
 ## 1. Namespace and keys
 
@@ -104,8 +112,10 @@ kubectl --context <ctx> -n <ns> port-forward svc/claim-witness 8082:80
    the keys file>`, e.g. method `page.live`, params `{"url": "https://example.com/"}`, evidence
    `[{"slot": "page", "kind": "url", "url": "https://example.com/"}]`, options `{"wait": 120}`. It answers `record_id`,
    `envelope` (signed by `witness:<ns>:1`), `seal`, `disclosure` and `price` (0 credits: nothing is billed here).
-3. Verify the record yourself, with no call to the instance: save the answer's `envelope`, `seal` and `disclosure`, and the
-   `key_list` from step 1, as JSON files, then
+3. Verify the record yourself, with no call to the instance: save the answer's `envelope`, `seal` and `disclosure` as JSON
+   files, and the `key_list` field of step 1's `witness.json` as `keylist.json`:
+   `curl -s http://localhost:8082/.well-known/witness.json | python3 -c 'import json,sys; json.dump(json.load(sys.stdin)["key_list"], sys.stdout)' > keylist.json`.
+   Then
 
    ```
    python3 -I claim_witness/verify.py --envelope envelope.json --keys keylist.json --seal seal.json --disclosure disclosure.json
@@ -145,7 +155,8 @@ database, and loads every table). `deploy/private/pg-restore-pod.json` loads the
 kubectl -n <ns> scale deploy/claim-witness deploy/claims-mcp --replicas=0
 kubectl -n <ns> delete statefulset claim-pg
 kubectl -n <ns> delete pvc pgdata-claim-pg-0
-# recreate the StatefulSet alone from your rendered <ns>.json (the same --namespace and images), then:
+python3 tools/private_render.py <the same arguments as in step 2> --only StatefulSet > claim-pg.json
+kubectl -n <ns> create -f claim-pg.json
 kubectl -n <ns> rollout status statefulset/claim-pg
 kubectl -n <ns> create -f deploy/private/pg-restore-pod.json
 kubectl -n <ns> wait --for=jsonpath='{.status.phase}'=Succeeded pod/pg-restore --timeout=300s
@@ -155,7 +166,7 @@ kubectl -n <ns> scale deploy/claim-witness deploy/claims-mcp --replicas=1
 ```
 
 The log names the dump it loaded; "already exists" errors for the role and the database are expected (the fresh Postgres
-made them). Afterwards `GET /v1/records/<id>/seal` answers for the records made before the backup, `/.well-known/witness.json`
+made them). Scaling down replaced the pods, so restart both port-forwards from step 3 before you check. Afterwards `GET /v1/records/<id>/seal` answers for the records made before the backup, `/.well-known/witness.json`
 is unchanged, and new checks sign with the same key. Records made after the backup are lost.
 
 **Delete or keep.** To delete everything: `kubectl delete namespace <ns>` removes every object, both PVCs and the keys; the
@@ -178,4 +189,6 @@ Delete your keys file too. To keep it: leave the namespace; it costs the request
 fetcher `claim-fetcher:dev-6bc4ac2`, claims MCP `onedroid-claims-mcp:dev-cb2f3f1` (all pinned by digest); `page.live`
 checks SUPPORTED and signed by `witness:evidence-private-test:1`, 0 credits; the record passed `claim_witness/verify.py`
 against the instance's key list and failed with one changed byte and against another witness's list; a backup, a restore
-into a fresh volume, and a new check after it.
+into a fresh volume, and a new check after it. Then followed again by someone who did not write it, in a second fresh
+namespace (`evidence-private-trilix`, same images): every step gave the same results. Their four notes (the pod range, the
+StatefulSet command for a restore, where the key list comes from, restarting the port-forwards) are folded in above.
