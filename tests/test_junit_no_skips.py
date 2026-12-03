@@ -61,6 +61,23 @@ class NoSkips(unittest.TestCase):
         self.assertEqual(self.check(report([CASE_OK % 1], wrapped=False))[0], 0)
         self.assertEqual(self.check(report([CASE_SKIP], wrapped=False, skipped=1))[0], 1)
 
+    def test_a_skipped_element_fails_even_when_the_suite_says_0_skipped(self):
+        # trilix holdout on #29: the guard trusted the suite's counts, so it printed "SKIPPED" and exited 0
+        code, out = self.check(report([CASE_OK % 1, CASE_SKIP]))
+        self.assertEqual(code, 1, out)
+        self.assertIn("skipped 1", out)
+
+    def test_a_failure_or_error_element_fails_even_when_the_suite_says_0(self):
+        failed = '<testcase classname="t" name="f" time="0"><failure message="boom">x</failure></testcase>'
+        errored = '<testcase classname="t" name="e" time="0"><error message="boom">x</error></testcase>'
+        self.assertEqual(self.check(report([failed]))[0], 1)
+        self.assertEqual(self.check(report([errored]))[0], 1)
+
+    def test_tests_count_is_the_larger_of_the_attribute_and_the_testcases(self):
+        code, out = self.check(report([CASE_OK % i for i in range(3)], tests=0))
+        self.assertEqual(code, 0, out)
+        self.assertIn("tests 3 ", out)
+
     def test_a_missing_report_is_1_not_a_pass(self):
         out = io.StringIO()
         with redirect_stdout(out):
