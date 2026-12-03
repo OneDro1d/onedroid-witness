@@ -82,16 +82,26 @@ class Storage:
     # P3 (migration 011): each file row is {data: bytes | None, sha256, size, in_blob}. A kept observation's files move to the
     # blob store (self.blobs, set by the Witness; None = no store, files stay here as before). The four methods below are the
     # backend primitives; get_observation_files, delete_observation and the moves are written once, here.
+    # keep_db_copy (WITNESS_BLOB_KEEP_DB_COPY, set by the Witness; README_CLAIM decision 246): a move keeps the database copy
+    # (in_blob true AND data), reads try the store first and fall back to it; `blobs drop-db-copies` drops it later.
     blobs = None
+    keep_db_copy = False
     def observation_file_rows(self, obs_id): raise NotImplementedError  # {name: row}, {} when none
-    def mark_observation_files_in_blob(self, obs_id, marks): raise NotImplementedError  # {name: (sha256, size)}: data -> NULL
-    def kept_observations_with_data(self, limit): raise NotImplementedError  # ids of kept observations with a file still here
+    # {name: (sha256, size)}: in_blob true; data -> NULL unless keep_data
+    def mark_observation_files_in_blob(self, obs_id, marks, keep_data=False): raise NotImplementedError
+    def kept_observations_with_data(self, limit): raise NotImplementedError  # ids of kept observations with a file not moved
     def delete_observation_row(self, obs_id): raise NotImplementedError  # the row and its file rows
-    def count_blob_files(self): raise NotImplementedError  # file rows with in_blob true (blobs.require_store)
+    def count_blob_files(self): raise NotImplementedError  # file rows with in_blob true
+    def count_blob_only_files(self): raise NotImplementedError  # in_blob and no database copy (blobs.require_store)
+    def blob_files_with_db_copy(self): raise NotImplementedError  # [(obs_id, name, sha256)] in_blob with data, sorted
+    # [(obs_id, name, sha256)]: data -> NULL where in_blob, data is there and sha256 still matches; the count dropped
+    def drop_observation_db_copies(self, items): raise NotImplementedError
 
     def get_observation_files(self, obs_id, names=None):
         """{name: stored bytes} (sealed boxes for a private observation). A file in the blob store is read from there and
-        checked against the sha256 recorded when it moved; anything else raises EvidenceStoreUnavailable naming it."""
+        checked against the sha256 recorded when it moved. When the store does not give those bytes back (down, missing,
+        altered, or no store) and the row still holds its database copy (decision 246, keep-db-copy) with the same sha256,
+        the database copy answers. Anything else raises EvidenceStoreUnavailable naming the file."""
         import hashlib
         from .blobs import BlobError, obs_key
         out = {}
@@ -101,20 +111,27 @@ class Storage:
             if not r["in_blob"]:
                 out[name] = r["data"]
                 continue
-            if self.blobs is None:
-                raise EvidenceStoreUnavailable(name)
-            try:
-                data = self.blobs.get(obs_key(obs_id, name))
-            except BlobError:
-                raise EvidenceStoreUnavailable(name) from None
-            if data is None or hashlib.sha256(data).hexdigest() != r["sha256"]:
-                raise EvidenceStoreUnavailable(name)
-            out[name] = data
+            data = None
+            if self.blobs is not None:
+                try:
+                    data = self.blobs.get(obs_key(obs_id, name))
+                except BlobError:
+                    data = None
+            if data is not None and hashlib.sha256(data).hexdigest() == r["sha256"]:
+                out[name] = data
+                continue
+            if r["data"] is not None and hashlib.sha256(r["data"]).hexdigest() == r["sha256"]:
+                print(f"blobs: {name} of observation {obs_id[:12]} read from its database copy (the store did not give "
+                      "it back)", flush=True)
+                out[name] = r["data"]
+                continue
+            raise EvidenceStoreUnavailable(name)
         return out
 
     def move_observation_files_to_blobs(self, obs_id):
-        """Put each file still held here, read it back, compare sha256, then drop the bytes here in one write. True when
-        something moved. BlobError propagates (the caller keeps going: the files stay here and the sweep retries)."""
+        """Put each file still held here, read it back, compare sha256, then mark the rows in one write: the bytes here are
+        dropped, or kept when keep_db_copy is on (decision 246). True when something moved. BlobError propagates (the
+        caller keeps going: the files stay here and the sweep retries)."""
         import hashlib
         from .blobs import BlobError, obs_key
         if self.blobs is None:
@@ -131,7 +148,7 @@ class Storage:
             if back is None or hashlib.sha256(back).hexdigest() != sha:
                 raise BlobError(f"read-back of {name} differs")
             marks[name] = (sha, len(r["data"]))
-        self.mark_observation_files_in_blob(obs_id, marks)
+        self.mark_observation_files_in_blob(obs_id, marks, keep_data=bool(self.keep_db_copy))
         return True
 
     def delete_observation(self, obs_id):
@@ -466,17 +483,38 @@ class MemoryStorage(Storage):
         with self.lock:
             return {n: dict(r) for n, r in (self.obs_files.get(obs_id) or {}).items()}
 
-    def mark_observation_files_in_blob(self, obs_id, marks):
+    def mark_observation_files_in_blob(self, obs_id, marks, keep_data=False):
         with self.lock:
             rows = self.obs_files.get(obs_id) or {}
             for name, (sha, size) in marks.items():
                 if name in rows:
-                    rows[name] = {"data": None, "sha256": sha, "size": int(size), "in_blob": True}
+                    rows[name] = {"data": rows[name]["data"] if keep_data else None, "sha256": sha, "size": int(size),
+                                  "in_blob": True}
             self._changed()
 
     def count_blob_files(self):
         with self.lock:
             return sum(1 for rows in self.obs_files.values() for r in rows.values() if r["in_blob"])
+
+    def count_blob_only_files(self):
+        with self.lock:
+            return sum(1 for rows in self.obs_files.values() for r in rows.values() if r["in_blob"] and r["data"] is None)
+
+    def blob_files_with_db_copy(self):
+        with self.lock:
+            return sorted((oid, n, r["sha256"]) for oid, rows in self.obs_files.items() for n, r in rows.items()
+                          if r["in_blob"] and r["data"] is not None)
+
+    def drop_observation_db_copies(self, items):
+        n = 0
+        with self.lock:
+            for oid, name, sha in items:
+                r = (self.obs_files.get(oid) or {}).get(name)
+                if r and r["in_blob"] and r["data"] is not None and r["sha256"] == sha:
+                    r["data"] = None
+                    n += 1
+            self._changed()
+        return n
 
     def kept_observations_with_data(self, limit):
         with self.lock:
