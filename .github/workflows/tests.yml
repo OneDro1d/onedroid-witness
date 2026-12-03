@@ -31,4 +31,6 @@ jobs:
           python3 -m pip install -r requirements-fetcher.txt pytest==9.2.0
           python3 -m playwright install --with-deps chromium
       - name: fetcher tests (integration ones skip with their reason if the runner cannot make a namespace)
-        run: python3 -m pytest -q -rs tests_fetcher
+        run: python3 -m pytest -q -rs tests_fetcher --junitxml=fetcher-junit.xml
+      - name: no fetcher test may skip in CI (a runner change must fail here, not turn the integration tests into green skips)
+        run: python3 tools/junit_no_skips.py fetcher-junit.xml
