@@ -272,7 +272,7 @@ class Search:
         if (has_text and not toks and used == "keyword") or only == set():
             ids = []
             next_offset = None
-            if has_text and used == "keyword":
+            if has_text and used in ("keyword", "hybrid"):  # keyword and hybrid answers say keyword_hits, an empty filter too
                 keyword_hits = False
         elif used == "keyword":
             ids = self.st.search_records(toks, method, outcome, since, account, limit + 1, offset, only=only)
