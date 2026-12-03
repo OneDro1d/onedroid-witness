@@ -52,6 +52,11 @@ from tests_claim import test_search_matched_by as mb  # noqa: E402
 
 PostgresSearchMatchedBy = skip(type("PostgresSearchMatchedBy", (OnPostgres, mb.SearchMatchedBy, unittest.TestCase), {}))
 
+# A search for a record's own id finds it first, on Postgres too
+from tests_claim import test_search_record_id as rid  # noqa: E402
+
+PostgresSearchRecordId = skip(type("PostgresSearchRecordId", (OnPostgres, rid.SearchRecordId, unittest.TestCase), {}))
+
 
 @skip
 class PostgresFacts(OnPostgres, g.Base, unittest.TestCase):

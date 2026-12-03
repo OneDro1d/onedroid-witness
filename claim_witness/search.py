@@ -62,6 +62,7 @@ RRF_K = 60
 POOL = 1000  # candidates taken for the fusion and the semantic ranking
 WORD = re.compile(r"[^\W_]+")
 INT = re.compile(r"^[0-9]{1,9}$")
+RECORD_ID = re.compile(r"[0-9a-fA-F]{64}")
 
 
 def words(text):
@@ -269,24 +270,36 @@ class Search:
         elif mode == "semantic":
             raise WitnessError(422, "invalid-request", "q: semantic search needs a query")
         kw_set, sem_set, keyword_hits = set(), set(), None
+        id_hit = self._id_hit(q, used, method, outcome, since, only)
         if (has_text and not toks and used == "keyword") or only == set():
             ids = []
             next_offset = None
             if has_text and used in ("keyword", "hybrid"):  # keyword and hybrid answers say keyword_hits, an empty filter too
                 keyword_hits = False
         elif used == "keyword":
-            ids = self.st.search_records(toks, method, outcome, since, account, limit + 1, offset, only=only)
+            if id_hit:  # the record the query names comes first, once: it holds position 0 of the whole list
+                if offset == 0:
+                    ids = self.st.search_records(toks, method, outcome, since, account, limit + 1, 0, only=only)
+                    ids = [id_hit] + [r for r in ids if r != id_hit]
+                else:
+                    ids = self.st.search_records(toks, method, outcome, since, account, limit + 2, offset - 1, only=only)
+                    ids = [r for r in ids if r != id_hit]
+            else:
+                ids = self.st.search_records(toks, method, outcome, since, account, limit + 1, offset, only=only)
             next_offset = offset + limit if len(ids) > limit else None
             ids = ids[:limit]
             if has_text:  # decision 247: every hit holds every word; keyword_hits is a yes or no over all pages
                 kw_set = set(ids)
-                keyword_hits = bool(ids) if offset == 0 else bool(
-                    self.st.search_records(toks, method, outcome, since, None, 1, 0, only=only))
+                keyword_hits = bool(id_hit) or (bool(ids) if offset == 0 else bool(
+                    self.st.search_records(toks, method, outcome, since, None, 1, 0, only=only)))
         else:
             ranked, kw_set, sem_set = self._rank(used, toks, qvec, method, outcome, since)
             if only is not None:
                 ranked = [r for r in ranked if r in only]
                 kw_set, sem_set = kw_set & only, sem_set & only
+            if id_hit:  # the record the query names comes first, and the query matched it exactly
+                ranked = [id_hit] + [r for r in ranked if r != id_hit]
+                kw_set = kw_set | {id_hit}
             if used == "hybrid":
                 keyword_hits = bool(kw_set)
             ids = ranked[offset:offset + limit]
@@ -310,6 +323,18 @@ class Search:
             out["private"] = {"searched": False, "note": "your private records are not content-searched here (the witness holds no "
                                                          "plaintext index of them); search them with GET /v1/records?q="}
         return out
+
+    def _id_hit(self, q, used, method, outcome, since, only):
+        """The record a query of exactly one record id names (64 hex, either case, spaces around ignored), when it is a public
+        kept record not taken down that passes the filters; else None. Semantic mode runs no full-text match: None there. A
+        private, taken-down or unknown id gives None, so an id reveals nothing search would not show."""
+        s = q.strip()
+        if used == "semantic" or not RECORD_ID.fullmatch(s):
+            return None
+        rid = s.lower()
+        if only is not None and rid not in only:
+            return None
+        return rid if self.st.search_records([], method, outcome, since, None, 1, 0, only={rid}) else None
 
     def _candidates(self, qvec, method, outcome, since):
         """Decision 224: from the vector index when it is on and the query vector has its dimension, else (or when the
