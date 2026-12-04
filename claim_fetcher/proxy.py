@@ -12,6 +12,8 @@
   address is `timeout`; a refused connection, or a mix, is `unreachable`. A plain-HTTP request is refused by closing the connection without a byte: an answer from the proxy would
   look to page script like an answer from the origin (a no-cors fetch would resolve), a closed connection is a network
   error.
+- deny_hosts (empty for a page; the video capture's YouTube hosts): a name equal to one of them, or a subdomain of one, is
+  refused with `denied-host` before it is even resolved, so not one packet goes to it.
 - Caps: a plain-HTTP response over max_response_bytes is cut; all bytes sent back to the browser in one capture are
   capped at max_total_bytes, after which every tunnel is cut. Either sets `too_large`.
 Every request leaves one entry in `log`; `resolved` maps each host to the addresses it was vetted with.
@@ -36,9 +38,12 @@ async def default_connector(ip, port):
 
 class EgressProxy:
     def __init__(self, socket_path, resolver=None, connector=None, extra_cidrs=(), max_response_bytes=10 * 1024 * 1024,
-                 max_total_bytes=30 * 1024 * 1024, connect_timeout=5.0, resolve_timeout=5.0, head_timeout=10.0):
+                 max_total_bytes=30 * 1024 * 1024, connect_timeout=5.0, resolve_timeout=5.0, head_timeout=10.0,
+                 deny_hosts=()):
         self.socket_path = socket_path
         self.extra = tuple(extra_cidrs)
+        # names refused before any lookup: each root and its subdomains (the video capture: YouTube's hosts)
+        self.deny_hosts = tuple(h.lower().rstrip(".") for h in deny_hosts)
         self.resolver = resolver or dnsclient.default_resolver(self.extra)
         self.connector = connector or default_connector
         self.max_response_bytes, self.max_total_bytes = max_response_bytes, max_total_bytes
@@ -84,7 +89,14 @@ class EgressProxy:
             with contextlib.suppress(Exception):
                 w.close()
 
+    def denied(self, host):
+        """True when host is one of deny_hosts or a subdomain of one (whole labels: notyoutube.com is not youtube.com)."""
+        name = (host or "").lower().rstrip(".")
+        return any(name == r or name.endswith("." + r) for r in self.deny_hosts)
+
     async def _vet(self, host, port):
+        if self.denied(host):  # before any lookup: the name is never even resolved
+            raise addr.Refused("denied-host", f"denied-host {host}")
         loop = asyncio.get_running_loop()
         try:
             ips = await asyncio.wait_for(

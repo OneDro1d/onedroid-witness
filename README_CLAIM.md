@@ -2759,7 +2759,9 @@ Secret) is loom-armarium's.
        precedent: X, LinkedIn, TikTok for post.by-author). A URL whose host is not YouTube but that yt-dlp resolves to
        YouTube (a page embedding a YouTube player, a short link redirecting there) is refused by the fetcher after its
        metadata call and before any download (`bad-request`, detail starting with the note), and the witness answers it
-       exactly as a typed YouTube URL (trilix's review of #35);
+       exactly as a typed YouTube URL (trilix's review of #35). The video capture's egress proxy refuses every YouTube
+       host (`youtube.com`, `youtube-nocookie.com`, `youtu.be`, `googlevideo.com`, `ytimg.com` and their subdomains)
+       before any lookup, so even yt-dlp's metadata step sends YouTube no request; that refusal carries the same note;
      - waits for a video capture `FETCHER_VIDEO_TIMEOUT_S` (default 240, the fetcher's own bound) plus 30 s, read from the
        same variable as the fetcher; page and post captures keep `FETCHER_CLIENT_TIMEOUT_S` (45).
      The frames are in the observation for a person and for a later image-reading judge; judge.supports does not send them
