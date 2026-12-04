@@ -328,6 +328,37 @@ def test_a_static_page_settles_just_after_the_floor(site_factory):
 
 
 @pytest.mark.integration
+def test_a_link_prefetch_that_never_answers_does_not_hold_the_capture(site_factory):
+    """D106 run 3's real cause (dev, 4 Dec, the deadline log): the page declares <link rel="prefetch" as="script"> (208 of them).
+    Chromium reports such a prefetch as type Script at priority VeryLow, initiator other, so it counted as a request that can
+    carry the page's data, and the ones that never answered held the capture to its cap. A prefetch is for a later navigation,
+    never this page's data: the page settles as a static page does."""
+    need_sandbox()
+    body = ('<link rel="prefetch" as="script" fetchpriority="low" href="/later.js">'
+            '<h1>Release notes</h1><p>Version 4.2 adds a plotting backend.</p>')
+    site = site_factory({"/": page(body), "/later.js": (200, {"Content-Type": "text/javascript"}, hang(14.0))})
+    res = fixture_capture(site, "/")
+    render = res.manifest["render"]
+    assert render["settled_by"] == "network-idle", render
+    assert render["settle_ms"] < 5000, render
+
+
+def test_a_very_low_priority_request_is_not_counted():
+    """What Chromium gives VeryLow (link prefetch, whatever its `as`) never carries this page's data: not an open request,
+    and its start or end does not reset the network-quiet clock."""
+    rec = sandbox.Recorder(1 << 20)
+    rec.on_request({"requestId": "p", "type": "Script", "request": {"url": "https://a.test/later.js",
+                                                                      "initialPriority": "VeryLow"},
+                    "initiator": {"type": "other"}})
+    assert rec.open_ms(time.monotonic()) == []
+    assert rec.net_at is None
+    assert rec.open_detail(time.monotonic(), "a.test") == []
+    rec.on_request({"requestId": "d", "type": "Fetch", "request": {"url": "https://a.test/api", "initialPriority": "High"},
+                    "initiator": {"type": "script"}})
+    assert [t for _, t in rec.open_ms(time.monotonic())] == ["Fetch"]
+
+
+@pytest.mark.integration
 def test_a_loaded_page_with_a_heartbeat_settles_text_stable(site_factory):
     """D106 run 3's two pages, synthetic: static text and a short request every 200 ms that never ends (a heartbeat). The
     network is never quiet for 500 ms, yet the page has loaded: text-stable once the text has been unchanged for
