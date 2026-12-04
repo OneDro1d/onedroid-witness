@@ -32,7 +32,8 @@ from . import FETCHER_ID, VERSION, addr, dnsclient, nsrun, robots
 
 YOUTUBE_NOTE = "youtube-needs-witness-apify-key"
 # a host is YouTube when it is one of these or ends with "." + one of them (www., m., music., gaming., youtube-nocookie.com)
-YOUTUBE_ROOTS = ("youtube.com", "youtube-nocookie.com", "youtu.be")
+YOUTUBE_ROOTS = ("youtube.com", "youtube-nocookie.com", "youtu.be", "youtubekids.com",
+                 "youtube.googleapis.com")  # the last two: yt-dlp's YouTube extractor takes them too (trilix, #38)
 # the video capture's egress proxy refuses these names (and their subdomains) before any lookup: a page that embeds a YouTube
 # player, or a short link to it, reaches YouTube through yt-dlp's generic extractor, and its metadata step would otherwise
 # send requests to YouTube before the resolved-extractor refusal (trilix, real yt-dlp run, review of #35)

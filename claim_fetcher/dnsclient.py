@@ -7,7 +7,10 @@ sits on a private address the fetcher must not talk to.
   start.
 - For a name it asks the first resolver for A, then AAAA, over UDP (a connected socket, so only that resolver's replies
   are read, a random 16-bit ID and the kernel's random source port), retrying over TCP when the answer is truncated.
-  A resolver that does not answer, or answers SERVFAIL/REFUSED, is passed over for the next one.
+  UDP waits at most udp_try (1 s); no reply (or a socket error) asks the SAME resolver over TCP, and from then on that
+  resolver object (one capture) asks over TCP only, so the UDP wait is paid once (a dev node dropped UDP/53 to every
+  public resolver while TCP answered, 4 Dec 2026). A UDP reply that does not check out is not trusted and is no reason
+  to switch. A resolver that answers over neither, or answers SERVFAIL/REFUSED, is passed over for the next one.
 - An answer is used only when its ID, flags and question match the query; addresses are taken from the CNAME chain that
   starts at the asked name (other records in the answer are ignored). A first, then AAAA.
 - NXDOMAIN is an answer (no second opinion is asked): NXDomain, an OSError, which addr.vet_host turns into
@@ -223,10 +226,13 @@ class PublicResolver:
     """resolver(host) -> [addresses], A first then AAAA, or an OSError (NXDomain, DNSError). Used by addr.vet_host,
     the egress proxy and the capture's pre-check in place of the system resolver."""
 
-    def __init__(self, servers, extra=(), timeout=4.0, per_try=2.0, udp=None, tcp=None):
+    def __init__(self, servers, extra=(), timeout=4.0, per_try=2.0, udp_try=1.0, udp=None, tcp=None):
         self.servers = parse_resolvers(",".join(servers), extra)
-        self.timeout, self.per_try = timeout, per_try
+        self.timeout, self.per_try, self.udp_try = timeout, per_try, udp_try
         self._udp, self._tcp = udp, tcp
+        # True once UDP had no reply (a timeout or a socket error): from then on this resolver (one capture) asks over TCP
+        # only, so a page with many hosts pays the UDP wait once (dev node with UDP/53 dropped, 4 Dec 2026)
+        self.udp_off = False
 
     def __repr__(self):
         return f"PublicResolver({list(self.servers)})"
@@ -234,18 +240,27 @@ class PublicResolver:
     def _query(self, server, name, qtype, deadline):
         qid = secrets.randbits(16)
         packet = encode_query(qid, name, qtype)
+        if not self.udp_off:
+            left = min(self.udp_try, deadline - time.monotonic())
+            if left <= 0:
+                raise DNSError("resolve-timeout")
+            try:
+                reply = (self._udp or udp_exchange)(server, packet, left)
+            except DNSError:
+                raise
+            except OSError:  # no UDP reply (socket.timeout included) or a socket error: the same server over TCP
+                self.udp_off = True
+            else:
+                # a reply that does not check out raises DNSError here: not trusted, and no reason to switch
+                rcode, truncated, ips = parse_response(reply, qid, name, qtype)
+                if not truncated:
+                    return rcode, ips
         left = min(self.per_try, deadline - time.monotonic())
         if left <= 0:
             raise DNSError("resolve-timeout")
-        reply = (self._udp or udp_exchange)(server, packet, left)
-        rcode, truncated, ips = parse_response(reply, qid, name, qtype)
+        rcode, truncated, ips = parse_response((self._tcp or tcp_exchange)(server, packet, left), qid, name, qtype)
         if truncated:
-            left = min(self.per_try, deadline - time.monotonic())
-            if left <= 0:
-                raise DNSError("resolve-timeout")
-            rcode, truncated, ips = parse_response((self._tcp or tcp_exchange)(server, packet, left), qid, name, qtype)
-            if truncated:
-                raise DNSError("truncated over tcp")
+            raise DNSError("truncated over tcp")
         return rcode, ips
 
     def __call__(self, host):

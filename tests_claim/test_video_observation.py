@@ -32,7 +32,9 @@ KEY = "dev-key-a-0123456789abcdef"
 YOUTUBE = ("https://youtube.com/watch?v=abc", "https://www.youtube.com/watch?v=abc", "https://m.youtube.com/watch?v=abc",
            "https://music.youtube.com/watch?v=abc", "https://youtu.be/abc",
            # trilix's review of #35: every host yt-dlp's YouTube extractor takes, by suffix
-           "https://www.youtube-nocookie.com/embed/x", "https://youtube-nocookie.com/embed/x", "https://gaming.youtube.com/watch?v=x")
+           "https://www.youtube-nocookie.com/embed/x", "https://youtube-nocookie.com/embed/x", "https://gaming.youtube.com/watch?v=x",
+           # trilix's review of #38: hosts yt-dlp's YouTube extractor also takes
+           "https://www.youtubekids.com/watch?v=x", "https://youtubekids.com/watch?v=x", "https://youtube.googleapis.com/v/x")
 # a page that embeds a YouTube player: the typed host is not YouTube, the fetcher finds out from yt-dlp's metadata
 EMBED = "https://blog.example/post-with-a-youtube-player"
 RESOLVED_YOUTUBE = "youtube-needs-witness-apify-key: yt-dlp resolved this URL to YouTube (extractor Youtube)"
@@ -132,7 +134,8 @@ class Client(unittest.TestCase):
         for u in YOUTUBE + ("http://WWW.YOUTUBE.COM/shorts/x",):
             self.assertTrue(fetcher.needs_witness_apify_key(u), u)
         for u in (U, "https://notyoutube.com/x", "https://youtube.com.evil.example/x", "https://vimeo.com/1",
-                  "https://evilyoutube.com/x", "https://youtube-nocookie.com.evil.example/x", "https://notyoutu.be/x", EMBED):
+                  "https://evilyoutube.com/x", "https://youtube-nocookie.com.evil.example/x", "https://notyoutu.be/x", EMBED,
+                  "https://notyoutubekids.com/x", "https://storage.googleapis.com/x", "https://googleapis.com/x"):
             self.assertFalse(fetcher.needs_witness_apify_key(u), u)
         self.assertEqual(fetcher.YOUTUBE_NOTE, "youtube-needs-witness-apify-key")
 
