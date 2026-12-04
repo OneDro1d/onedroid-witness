@@ -4,13 +4,16 @@
   the fetcher marked data-witness-hidden is left out with its text (§9.1 step 1). A page with no rendered.html (not HTML)
   takes its text from response.body. hidden-nodes.json is kept exactly as the fetcher wrote it.
 - The manifest is the §2.3 predicate, with exactly its fields; `fetcher` keeps {id, version, browser, viewport} (the fetcher's
-  extra user_agent and isolation fields are not signed). Each file entry keeps the fetcher's name, sha256, size and media type.
+  extra user_agent and isolation fields are not signed), plus `image` (`sha256:<64 hex>`, the fetcher image that made the
+  capture) when the fetcher sent a well-formed one. Each file entry keeps the fetcher's name, sha256, size and media type.
 - Public: subject [{name: final URL, digest: H(canonical manifest)}], predicate = the manifest.
 - Private: the body is the manifest with visibility "private"; the payload holds only {visibility, body_commitment,
-  fetched_at, fetcher: {id, version}}, subject [{name: "observation", digest: body_commitment}]; the owner gets {salt, body}.
+  fetched_at, fetcher: {id, version, image?}}, subject [{name: "observation", digest: body_commitment}]; the owner gets
+  {salt, body}.
 """
 import hashlib
 import os
+import re
 
 from . import canon, ids, jcs
 from .dsse import STATEMENT_TYPE
@@ -109,6 +112,16 @@ def video_of(v):
             "transcriber": {"engine": t["engine"], "model": t["model"], "model_sha256": t["model_sha256"]}}
 
 
+IMAGE_DIGEST = re.compile(r"sha256:[0-9a-f]{64}")
+
+
+def image_of(v):
+    """The fetcher's fetcher.image (brief FBID: the digest of the fetcher image that made the capture, FETCHER_IMAGE_DIGEST),
+    `sha256:<64 lowercase hex>`, or None: a fetcher deployed without the setting sends none, and a malformed one is dropped
+    rather than signed."""
+    return v if isinstance(v, str) and IMAGE_DIGEST.fullmatch(v) else None
+
+
 def from_capture(manifest, files, visibility):
     """(the §2.3 manifest predicate, the files with text.canonical.txt added). A video capture's text is its transcript."""
     out = {k: v for k, v in files.items() if k != TEXT_FILE}
@@ -140,6 +153,9 @@ def from_capture(manifest, files, visibility):
                          "viewport": list(f.get("viewport") or [])},
                 files=entries, canonicaliser=canon.CANON_ID, platform=platform_of(manifest.get("platform")),
                 visibility=visibility)
+    image = image_of(f.get("image"))
+    if image is not None:  # absent when the fetcher sent none: the fetcher block keeps exactly the old shape
+        pred["fetcher"]["image"] = image
     render = render_of(manifest.get("render"))
     if render is not None:  # absent for an older fetcher: the predicate keeps exactly the old shape
         pred["render"] = render
@@ -162,10 +178,13 @@ def statement(pred, salt=None):
     salt = os.urandom(16) if salt is None else salt
     body = dict(pred, visibility="private")
     commitment = ids.body_commitment(salt, body)
+    fetcher = {"id": pred["fetcher"]["id"], "version": pred["fetcher"]["version"]}
+    if "image" in pred["fetcher"]:  # brief FBID: which fetcher image made it, as in the public predicate
+        fetcher["image"] = pred["fetcher"]["image"]
     stmt = {"_type": STATEMENT_TYPE, "subject": [{"name": "observation", "digest": {"sha256": commitment}}],
             "predicateType": OBSERVATION_TYPE,
             "predicate": {"visibility": "private", "body_commitment": commitment, "fetched_at": pred["fetched_at"],
-                          "fetcher": {"id": pred["fetcher"]["id"], "version": pred["fetcher"]["version"]}}}
+                          "fetcher": fetcher}}
     return stmt, {"salt": ids.b64url(salt), "body": body}
 
 
