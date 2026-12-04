@@ -108,6 +108,12 @@ The witness's model backend (claim_witness/judge.py) calls the models; everythin
      {source, second} in judgment.screenshot.items, so the record reproduces it as it reproduces the image bytes;
      judgment.screenshot is item 18's. Same models, same order. The prompts are 1.9.0's byte for byte, renamed; a call
      without the option, or whose evidence has no image, is 1.9.0's in every byte but the version.
+ 20. the exception check leaves out context that keeps the claim true (method 1.11.0, library 1.24.0, trilix's gate on #41):
+     the exception prompt gains ONE sentence, right after its task: a passage that only adds detail, context, a co-actor, a
+     partner, a means or a place, while the STATEMENT stays true as worded, is not such a passage (with an example that is
+     not from the public regression set). The 1.10.0 check fired on "with our partners" beside "the CDC launched the
+     campaign" (record 917e5ad8). Everything else in that prompt, the five other prompts and all code are 1.10.0's; a record
+     shows the change as exception_check.prompt_sha256.
 """
 import hashlib
 import html.parser
@@ -120,7 +126,7 @@ import zlib
 
 from . import canon
 
-VERSION = "1.10.0"
+VERSION = "1.11.0"
 PROMPT_FILE = pathlib.Path(__file__).resolve().parent / "prompts" / f"judge.supports-{VERSION}.txt"
 SECOND_QUESTION_FILE = pathlib.Path(__file__).resolve().parent / "prompts" / f"judge.supports-{VERSION}-second-question.txt"
 EXCEPTION_PROMPT_FILE = pathlib.Path(__file__).resolve().parent / "prompts" / f"judge.supports-{VERSION}-exceptions.txt"
