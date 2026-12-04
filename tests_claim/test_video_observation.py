@@ -30,7 +30,12 @@ from tests_claim.helpers import claim, obj_item, payload_of, request
 U = "https://videos.example/talk.webm"
 KEY = "dev-key-a-0123456789abcdef"
 YOUTUBE = ("https://youtube.com/watch?v=abc", "https://www.youtube.com/watch?v=abc", "https://m.youtube.com/watch?v=abc",
-           "https://music.youtube.com/watch?v=abc", "https://youtu.be/abc")
+           "https://music.youtube.com/watch?v=abc", "https://youtu.be/abc",
+           # trilix's review of #35: every host yt-dlp's YouTube extractor takes, by suffix
+           "https://www.youtube-nocookie.com/embed/x", "https://youtube-nocookie.com/embed/x", "https://gaming.youtube.com/watch?v=x")
+# a page that embeds a YouTube player: the typed host is not YouTube, the fetcher finds out from yt-dlp's metadata
+EMBED = "https://blog.example/post-with-a-youtube-player"
+RESOLVED_YOUTUBE = "youtube-needs-witness-apify-key: yt-dlp resolved this URL to YouTube (extractor Youtube)"
 
 
 def pred_of(spec, visibility="public", clock=None):
@@ -126,7 +131,8 @@ class Client(unittest.TestCase):
     def test_youtube_hosts(self):
         for u in YOUTUBE + ("http://WWW.YOUTUBE.COM/shorts/x",):
             self.assertTrue(fetcher.needs_witness_apify_key(u), u)
-        for u in (U, "https://notyoutube.com/x", "https://youtube.com.evil.example/x", "https://vimeo.com/1"):
+        for u in (U, "https://notyoutube.com/x", "https://youtube.com.evil.example/x", "https://vimeo.com/1",
+                  "https://evilyoutube.com/x", "https://youtube-nocookie.com.evil.example/x", "https://notyoutu.be/x", EMBED):
             self.assertFalse(fetcher.needs_witness_apify_key(u), u)
         self.assertEqual(fetcher.YOUTUBE_NOTE, "youtube-needs-witness-apify-key")
 
@@ -201,6 +207,32 @@ class Api(unittest.TestCase):
             self.assertEqual([e for e in p["evidence"] if e["kind"] == "url"][0]["observations"], [])
             self.assertEqual(out["price"]["fresh_observations"], 0)
         self.assertEqual(self.ff.calls, [])
+
+    def test_observe_a_url_the_fetcher_resolved_to_youtube_is_method_not_applicable(self):
+        # trilix's review of #35: the fetcher refuses after yt-dlp's metadata names YouTube (bad-request, the note first)
+        from tests_claim.fakefetch import error
+        self.ff.set(EMBED, error("bad-request", RESOLVED_YOUTUBE))
+        code, out, _ = self.s.call("POST", "/v1/observe", {"url": EMBED, "capture": "video", "visibility": "public"}, key=KEY)
+        self.assertEqual((code, out["error"], out["detail"]), (422, "method-not-applicable", "youtube-needs-witness-apify-key"))
+
+    def test_url_evidence_the_fetcher_resolved_to_youtube_is_cannot_witness_method_not_applicable(self):
+        from tests_claim.fakefetch import error
+        self.ff.set(EMBED, error("bad-request", RESOLVED_YOUTUBE))
+        body = request(claim("match.text", {}, True), [obj_item("submitted", b"some words"), url_item(EMBED, capture="video")])
+        code, out, _ = self.s.witness_call(body, key=KEY)
+        self.assertEqual(code, 200, out)
+        p = payload_of(out["envelope"])["predicate"]
+        self.assertEqual((p["finding"], p["reason"], p["outcome"]), (None, "method-not-applicable", "CANNOT_WITNESS"))
+        self.assertEqual(p["detail"], {"note": "youtube-needs-witness-apify-key"})
+        self.assertEqual([e for e in p["evidence"] if e["kind"] == "url"][0]["observations"], [])
+
+    def test_another_bad_request_is_still_blocked(self):
+        from tests_claim.fakefetch import error
+        self.ff.set(EMBED, error("bad-request", "capture must be 'page', 'post' or 'video'"))
+        body = request(claim("match.text", {}, True), [obj_item("submitted", b"some words"), url_item(EMBED, capture="video")])
+        code, out, _ = self.s.witness_call(body, key=KEY)
+        self.assertEqual(code, 200, out)
+        self.assertEqual(payload_of(out["envelope"])["predicate"]["reason"], "blocked")
 
     def test_post_by_author_does_not_take_capture_video(self):
         body = request(claim("post.by-author", {"handle": "bsky.app"}),

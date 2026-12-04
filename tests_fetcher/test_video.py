@@ -162,13 +162,17 @@ def test_model_name():
 
 @pytest.mark.parametrize("url", ["https://youtube.com/watch?v=abc", "https://www.youtube.com/watch?v=abc",
                                  "https://m.youtube.com/watch?v=abc", "https://music.youtube.com/watch?v=abc",
-                                 "https://youtu.be/abc", "http://WWW.YouTube.com/shorts/abc"])
+                                 "https://youtu.be/abc", "http://WWW.YouTube.com/shorts/abc",
+                                 # trilix's review of #35: every host yt-dlp's YouTube extractor takes, by suffix
+                                 "https://www.youtube-nocookie.com/embed/x", "https://youtube-nocookie.com/embed/x",
+                                 "https://gaming.youtube.com/watch?v=x"])
 def test_youtube_urls(url):
     assert V.is_youtube(url)
 
 
 @pytest.mark.parametrize("url", ["https://commons.wikimedia.org/wiki/File:x.webm", "https://notyoutube.com/x",
-                                 "https://youtube.com.evil.test/x", "https://vimeo.com/1"])
+                                 "https://youtube.com.evil.test/x", "https://vimeo.com/1", "https://evilyoutube.com/x",
+                                 "https://youtube-nocookie.com.evil.test/x", "https://notyoutu.be/x"])
 def test_not_youtube(url):
     assert not V.is_youtube(url)
 
@@ -537,3 +541,87 @@ def test_video_file_entries_put_the_transcript_first():
     files = {"frame-000010.jpg": b"b", "frame-000000.jpg": b"a", "info.json": b"{}", "transcript.txt": b"t"}
     names = [e["name"] for e in V.file_entries(files)]
     assert names == ["transcript.txt", "info.json", "frame-000000.jpg", "frame-000010.jpg"]
+
+
+# trilix's review of #35 ----------------------------------------------------------------------------------------------------
+
+def _info(stubs, **kw):
+    return dict(json.loads((stubs.dir / "cfg.json").read_text())["info"], **kw)
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize("extractor", [{"extractor_key": "Youtube", "extractor": "youtube"},
+                                       {"extractor_key": "YoutubeTab"}, {"extractor": "youtube:tab"}])
+def test_a_url_that_resolves_to_youtube_is_refused_before_any_media(site_factory, stubs, extractor):
+    """A page that embeds a YouTube player, or a short link that redirects to YouTube, reaches yt-dlp's YouTube extractor
+    through the generic one: the typed host is not YouTube, so only what yt-dlp resolved can tell. It is refused after the
+    metadata call with the same note as a typed YouTube URL, and nothing is downloaded."""
+    need_namespace()
+    stubs.configure(info=_info(stubs, **extractor))
+    site = site_factory(site_routes())
+    with pytest.raises(C.CaptureError) as e:
+        video_capture(site, stubs.settings())
+    assert e.value.code == "bad-request", e.value.code
+    assert e.value.detail.startswith(V.YOUTUBE_NOTE), e.value.detail
+    assert "/media.mp4" not in [p for p, _ in site.hits] and len(stubs.calls("yt-dlp")) == 1
+
+
+def test_youtube_extractor_names():
+    for info in ({"extractor_key": "Youtube"}, {"extractor_key": "YoutubeTab"}, {"extractor": "youtube:tab"},
+                 {"extractor": "YouTube"}, {"extractor_key": "YoutubeClip", "extractor": "generic"}):
+        assert V.resolved_to_youtube(info), info
+    for info in ({}, {"extractor_key": "Generic", "extractor": "generic"}, {"extractor_key": "WikimediaCommons"},
+                 {"extractor_key": 7}, {"extractor": None}):
+        assert not V.resolved_to_youtube(info), info
+
+
+def test_worker_refuses_when_lo_is_not_the_only_interface(monkeypatch, tmp_path):
+    import asyncio
+    from claim_fetcher import sandbox
+    monkeypatch.setattr(sandbox, "hide_paths", lambda paths: [])
+    monkeypatch.setattr(sandbox, "lo_up", lambda: None)
+    monkeypatch.setattr(sandbox, "read_interfaces", lambda: ["eth0", "lo"])
+
+    async def no_bridge(_sock):
+        pytest.fail("no bridge, no binary may start when another interface exists")
+    monkeypatch.setattr(sandbox, "start_bridge", no_bridge)
+    req = {"budget_ms": 5000, "hide_paths": [], "require_hidden": False, "work_dir": str(tmp_path), "out_dir": str(tmp_path),
+           "max_duration_s": 900, "frame_interval_s": 10, "proxy_socket": str(tmp_path / "s"), "url": "http://x.test/v"}
+    res = asyncio.run(V.worker(req))
+    assert res["ok"] is False and res["code"] == "isolation" and "eth0" in res["detail"]
+
+
+@pytest.mark.integration
+def test_a_playlist_is_refused_before_any_media(site_factory, stubs):
+    need_namespace()
+    stubs.configure(info=_info(stubs, _type="playlist"))
+    site = site_factory(site_routes())
+    with pytest.raises(C.CaptureError) as e:
+        video_capture(site, stubs.settings())
+    assert "playlist" in e.value.detail
+    assert "/media.mp4" not in [p for p, _ in site.hits] and len(stubs.calls("yt-dlp")) == 1
+
+
+@pytest.mark.integration
+def test_a_live_stream_is_refused_before_any_media(site_factory, stubs):
+    need_namespace()
+    stubs.configure(info=_info(stubs, is_live=True))
+    site = site_factory(site_routes())
+    with pytest.raises(C.CaptureError) as e:
+        video_capture(site, stubs.settings())
+    assert "live" in e.value.detail
+    assert "/media.mp4" not in [p for p, _ in site.hits] and len(stubs.calls("yt-dlp")) == 1
+
+
+@pytest.mark.integration
+def test_frames_past_the_duration_cap_are_dropped(site_factory, stubs):
+    need_namespace()
+    info = _info(stubs)
+    del info["duration"]
+    stubs.configure(info=info, probe={"format": {"format_name": "webm", "duration": "1200.0"},
+                                      "streams": [{"codec_type": "video"}, {"codec_type": "audio"}]}, frames=6)
+    site = site_factory(site_routes())
+    res = video_capture(site, stubs.settings(video_max_duration_s=30))
+    names = [f["name"] for f in res.manifest["files"] if f["name"].startswith("frame-")]
+    assert names == ["frame-000000.jpg", "frame-000010.jpg", "frame-000020.jpg", "frame-000030.jpg"]
+    assert res.manifest["video"]["frames"] == 4
