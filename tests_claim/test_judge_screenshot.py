@@ -36,6 +36,14 @@ def make_png(width, height, interlace=0, color=6):
     return b"\x89PNG\r\n\x1a\n" + _chunk(b"IHDR", ihdr) + _chunk(b"IDAT", zlib.compress(raw)) + _chunk(b"IEND", b"")
 
 
+def png_of(width, height, depth, color, raw_rows):
+    """A PNG whose IHDR says width x height at `depth` and `color`, holding `raw_rows` RGB-sized rows (trilix's review of #33):
+    the shapes screenshot_for_model must refuse to cut."""
+    raw = b"".join(bytes([0]) + bytes([y % 256]) * (width * 3) for y in range(raw_rows))
+    ihdr = struct.pack(">IIBBBBB", width, height, depth, color, 0, 0, 0)
+    return b"\x89PNG\r\n\x1a\n" + _chunk(b"IHDR", ihdr) + _chunk(b"IDAT", zlib.compress(raw)) + _chunk(b"IEND", b"")
+
+
 def png_rows(png):
     """(width, height, decompressed scanlines) of a PNG made by make_png or cut by screenshot_for_model."""
     pos, idat, w, h = 8, b"", None, None
@@ -82,6 +90,28 @@ class Crop(unittest.TestCase):
     def test_max_rows(self):
         self.assertEqual(js.SCREENSHOT_MAX_ROWS, 2000)
 
+    # trilix's review of #33: mutants S4, S5, S7 and S8 survived the tests above
+
+    def test_a_tall_palette_or_grey_screenshot_is_not_cut(self):
+        # S4: without the colour-type check a palette or greyscale stream would be cut with an RGB stride
+        for color in (0, 3, 4):
+            self.assertIsNone(js.screenshot_for_model(png_of(8, js.SCREENSHOT_MAX_ROWS + 5, 8, color,
+                                                             js.SCREENSHOT_MAX_ROWS + 5)), color)
+
+    def test_a_tall_16_bit_screenshot_is_not_cut(self):
+        # S5: without the depth check a 16-bit stream (twice the bytes per row) would be cut at the wrong row
+        self.assertIsNone(js.screenshot_for_model(png_of(8, js.SCREENSHOT_MAX_ROWS + 5, 16, 2, 2 * js.SCREENSHOT_MAX_ROWS + 10)))
+
+    def test_a_chunk_whose_crc_does_not_match_is_not_sent(self):
+        # S7: a damaged file is not sent, even when its data would decode
+        png = bytearray(make_png(8, js.SCREENSHOT_MAX_ROWS + 5))
+        png[8 + 8 + 13] ^= 0xFF  # the first byte of IHDR's CRC; the data is untouched
+        self.assertIsNone(js.screenshot_for_model(bytes(png)))
+
+    def test_a_stream_shorter_than_its_header_says_is_not_cut(self):
+        # S8: a stream with fewer rows than its IHDR says would give a PNG that claims SCREENSHOT_MAX_ROWS rows
+        self.assertIsNone(js.screenshot_for_model(png_of(8, js.SCREENSHOT_MAX_ROWS + 5, 8, 2, 10)))
+
 
 class ModelsFile(unittest.TestCase):
     def _load(self, entries):
@@ -127,7 +157,8 @@ LOADED = {"settled_by": "network-idle", "settle_ms": 900}
 KEY = "dev-key-a-0123456789abcdef"
 
 
-class Record(unittest.TestCase):
+class _Witness(unittest.TestCase):
+    """A witness over the fake fetcher and fake models, with `models` as its models file (no tests of its own)."""
     models = [{"id": "acme/judge-1", "vendor": "acme", "price_factor": 1, "timeout": 3, "images": True},
               {"id": "beta/judge-2", "vendor": "beta", "price_factor": 1, "timeout": 3}]
 
@@ -162,6 +193,21 @@ class Record(unittest.TestCase):
         content = req["body"]["messages"][1]["content"]
         return [] if isinstance(content, str) else [p["image_url"]["url"] for p in content if p["type"] == "image_url"]
 
+
+class RecordNoImageModel(_Witness):
+    """trilix's review of #33 (mutant S3): a witness whose models file marks no model "images" (the likely first state on dev
+    and prod) sends no screenshot, and the record says nothing was sent: no items, no models."""
+    models = [{"id": "beta/judge-2", "vendor": "beta", "price_factor": 1, "timeout": 3}]
+
+    def test_no_model_marked_images_sends_nothing_and_the_record_says_nothing_was_sent(self):
+        code, out, _ = self.call([self.observe()], screenshot=True)
+        self.assertEqual(code, 200, out)
+        p = payload_of(out["envelope"])["predicate"]
+        self.assertEqual(p["judgment"]["screenshot"], {"items": [], "models": []})
+        self.assertEqual(self.images_in(self.fake.chat_requests()[0]), [])
+
+
+class Record(_Witness):
     def test_the_image_model_sees_the_screenshot_and_the_record_says_so(self):
         code, out, _ = self.call([self.observe()], screenshot=True, models={"count": 2})
         self.assertEqual(code, 200, out)

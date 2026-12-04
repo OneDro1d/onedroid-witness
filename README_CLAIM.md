@@ -2706,3 +2706,17 @@ Secret) is loom-armarium's.
      price (decision 241) includes them; an unlisted model's over-cap estimate does not count them. Without the option
      every request and record is 1.7.0's but the version. The six 1.7.0 prompts are renamed 1.8.0 byte for byte. Tests (RED
      first): `tests_claim/test_judge_screenshot.py`.
+
+     **What a verifier can reproduce, and what a screenshot costs (trilix's review of #33).** The record's
+     `screenshot.items[].sha256` is the sha256 of the PNG bytes sent. For a screenshot of at most 2000 rows that is the
+     observation's own `screenshot.png`, byte for byte, so anyone holding the observation reproduces it. For a taller one
+     the cut is compressed again by the witness's zlib, and another zlib build (zlib-ng, another level) gives other bytes:
+     what anyone can reproduce from the observation's file is the cut's **decompressed scanlines**, the first
+     `rows x (1 + width x 4)` bytes (`x 3` for RGB) of the observation's own scanlines; the sha256 itself is reproduced only
+     with the same zlib. A screenshot raises a run's price: the model's provider bills the image tokens, and they are in
+     the run's `usage.cost` like the text's. How many tokens a 2000-row image costs depends on the model and its
+     provider's image pricing, so the price list cannot give one figure; the record's per-run credits show what each run
+     cost. Without `options.screenshot` nothing changes.
+     Mutant-killing tests added after the review: a palette, greyscale or 16-bit tall PNG is not cut, a chunk with a wrong
+     CRC is not sent, a stream shorter than its IHDR is not cut, and a witness whose models file marks no model `"images"`
+     records `{"items": [], "models": []}`.
