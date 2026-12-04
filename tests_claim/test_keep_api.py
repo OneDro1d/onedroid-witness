@@ -109,9 +109,45 @@ class Base:
         return [{"sha256": h.sha(data), "content_b64": h.b64(data)}]
 
     def assert_wording(self, obj):
-        text = json.dumps(obj).lower()
+        """No forbidden word in what a person reads: every string value with a space in it (a sentence) or made of letters
+        only (one word). Signatures, hashes, ids, base64 and times are neither, and a fresh test key can put any letters in
+        them (CI run 47404547677)."""
+        def prose(x):
+            if isinstance(x, dict):
+                for v in x.values():
+                    yield from prose(v)
+            elif isinstance(x, list):
+                for v in x:
+                    yield from prose(v)
+            elif isinstance(x, str) and (" " in x or x.isascii() and x.isalpha()):
+                yield x  # a sentence, or one word of letters only ("erased"); never base64, hex or an id
+        text = "\n".join(prose(obj)).lower()
         for w in FORBIDDEN:
             self.assertNotIn(w, text)
+
+
+class Wording(unittest.TestCase):
+    """assert_wording reads what a person reads, not opaque tokens. Main's CI run 47404547677 (4 Dec 2026) failed
+    test_owner_delete because a batch signature, base64 with a fresh test key each run, held "...20gonea583...": the check
+    had lowercased the whole JSON answer, signatures and hashes included."""
+
+    def check(self, obj):
+        Base.assert_wording(self, obj)
+
+    def test_an_opaque_token_holding_a_forbidden_word_passes(self):
+        self.check({"seal": {"batch_header": {"sig": "bjga0punc1zsyrlrrxpa2wbca3xwdirosseh1ks20gonea583+2lw/d3qwqxm=="}},
+                    "record_id": "c5cd72f1erased9b406a7554b1d", "path": ["permanentlyremoved4bb02ff3"]})
+
+    def test_a_sentence_holding_a_forbidden_word_still_fails(self):
+        for note in ("the record is gone", "Your evidence was erased.", "It was permanently removed from the chain."):
+            with self.assertRaises(AssertionError, msg=note):
+                self.check({"ndim": {"note": note}})
+
+    def test_a_one_word_value_holding_a_forbidden_word_still_fails(self):
+        # trilix's review of #57: a value of letters only ("state": "erased") is a word a person reads, not a token
+        for obj in ({"body": "gone"}, {"state": "Erased"}, {"items": [{"dek": "gone"}]}):
+            with self.assertRaises(AssertionError, msg=str(obj)):
+                self.check(obj)
 
 
 class KeepCases(Base):
