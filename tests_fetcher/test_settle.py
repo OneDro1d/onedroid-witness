@@ -354,3 +354,62 @@ def test_page_that_never_settles_ends_on_deadline(site_factory):
     render = res.manifest["render"]
     assert render["settled_by"] == "deadline", render
     assert 1800 <= render["settle_ms"] <= 3500, render
+
+
+# why a capture ended on the deadline (D106 run 3, PR #53: the two real pages still end `deadline` on dev, while the same
+# pages drain their requests by 4-5 s outside the sandbox). The fetcher logs what was still open, never signs it: type, age
+# and first/third party of each counted request, no URL or host.
+
+def _entry(url, rtype, age_s, now, finished=False, failed=None):
+    return {"url": url, "type": rtype, "finished": finished, "failed": failed, "t0": now - age_s}
+
+
+def test_open_detail_names_type_age_and_party_never_the_url():
+    rec = sandbox.Recorder(1 << 20)
+    now = time.monotonic()
+    rec.req = {"a": _entry("https://shop.example.com/api/x?token=1", "Fetch", 2.5, now),
+               "b": _entry("https://cdn.other.net/beat", None, 0.2, now),
+               "c": _entry("https://shop.example.com/img.png", "Image", 5.0, now, finished=True),
+               "d": _entry("https://shop.example.com/gone", "XHR", 4.0, now, failed="net::ERR_FAILED"),
+               "e": _entry("wss://shop.example.com/ws", "WebSocket", 9.0, now)}
+    got = rec.open_detail(now, "www.example.com")
+    assert [(t, p) for t, _, p in got] == [("Fetch", "first"), ("Other", "third")]
+    assert 2400 <= got[0][1] <= 2600 and 100 <= got[1][1] <= 300
+    assert "example" not in json.dumps(got) and "other.net" not in json.dumps(got)
+
+
+def test_open_detail_keeps_the_twenty_oldest():
+    rec = sandbox.Recorder(1 << 20)
+    now = time.monotonic()
+    rec.req = {str(i): _entry(f"https://a.test/{i}", "Fetch", i / 10, now) for i in range(25)}
+    got = rec.open_detail(now, "a.test")
+    assert len(got) == 20
+    assert got[0][1] >= got[-1][1] and got[-1][1] >= 400  # the five youngest (0-0.4 s) are left out
+
+
+def test_build_manifest_keeps_the_deadline_detail_out_of_the_record():
+    detail = {"open": [["Fetch", 9000, "first"]], "text_quiet_ms": 9000, "net_quiet_ms": 100}
+    m = C.build_manifest("http://a.test/", "http://a.test/", [], "2026-12-04T00:00:00Z", 10, 200, [], None, "allowed",
+                         "chromium 1", (1280, 900), {},
+                         render={"settled_by": "deadline", "settle_ms": 10002, "deadline_detail": detail})
+    assert m["render"] == {"settled_by": "deadline", "settle_ms": 10002}
+
+
+def test_a_deadline_capture_logs_why_without_a_url(site_factory, caplog):
+    """The slow data API of the test above, end to end: the capture ends `deadline` and logs one settle-deadline event whose
+    open list holds the API's request (a first-party data request open a second or more), and no URL or path."""
+    need_sandbox()
+    site = site_factory({"/": page(BROWSER_BUILT),
+                         "/api/stats": (200, {"Content-Type": "application/json"},
+                                        slow_json(14.0, {"downloads": 48213, "stars": 977}))})
+    caplog.set_level("INFO", logger="claim_fetcher")
+    res = fixture_capture(site, "/")
+    assert res.manifest["render"]["settled_by"] == "deadline"
+    events = [json.loads(r.getMessage()) for r in caplog.records
+              if r.name == "claim_fetcher" and r.getMessage().startswith("{") and "settle-deadline" in r.getMessage()]
+    assert len(events) == 1, events
+    ev = events[0]
+    assert set(ev) == {"event", "open", "text_quiet_ms", "net_quiet_ms", "settle_ms"}
+    assert any(t in sandbox.DATA_TYPES and ms >= 1000 and party == "first" for t, ms, party in ev["open"]), ev
+    text = json.dumps(ev)
+    assert "/api/stats" not in text and "fixture.test" not in text and "http" not in text
