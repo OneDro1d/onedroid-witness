@@ -199,15 +199,22 @@ class VersionsAndPrompts(unittest.TestCase):
         self.assertTrue(js.exception_prompt_text().startswith(PREAMBLE))
 
     def test_the_1_3_0_prompts_are_renamed_to_1_4_0_byte_for_byte(self):
+        # 1.11.0 changes the exceptions prompt by one sentence on purpose (test_judge_exception_context): it is 1.3.0's text
+        # with that sentence; the other prompts are 1.3.0's byte for byte
+        from tests_claim.test_judge_exception_context import SENTENCE
         for suffix, want in SHA_1_3_0.items():
             with self.subTest(suffix=suffix):
                 self.assertTrue(prompt_file(suffix).is_file(), prompt_file(suffix))
-                self.assertEqual(prompt_sha(suffix), want)
+                if suffix == "-exceptions":
+                    text = prompt_file(suffix).read_bytes().decode("utf-8")
+                    self.assertEqual(hashlib.sha256(text.replace(SENTENCE, "").encode("utf-8")).hexdigest(), want)
+                else:
+                    self.assertEqual(prompt_sha(suffix), want)
         # so a plain call's prompt hashes are 1.3.0's
         self.assertEqual(js.prompt_sha256(), SHA_1_3_0[""])
         self.assertEqual(js.prompt_sha256(second_question=True),
                          hashlib.sha256(prompt_file("").read_bytes() + prompt_file("-second-question").read_bytes()).hexdigest())
-        self.assertEqual(js.exception_prompt_sha256(), SHA_1_3_0["-exceptions"])
+        self.assertEqual(js.exception_prompt_sha256(), prompt_sha("-exceptions"))
 
     def test_the_three_new_prompt_files_are_the_measured_texts(self):
         self.assertEqual(prompt_file("-stage").read_bytes(), STAGE_TASK.encode("utf-8"))

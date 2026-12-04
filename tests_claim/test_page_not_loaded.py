@@ -125,10 +125,15 @@ class Decision(unittest.TestCase):
                "-stage": "f225a26474beeb969296d573511036c25e1f8abd8a9d5e38d38a7ef2f60a2970",
                "-others": "a4f3371f4c61ca29a24ff15c5ab041e4e3eb9e63688c4d0f00de8cd3861d93f0",
                "-shows": "4304a09668c71d63b80cb7b6e9845b6f48800ff3ff6927ce6752c53c9e85fbae"}
+        # 1.11.0 adds one sentence to the exceptions prompt on purpose (test_judge_exception_context); without it, 1.6.0's text
+        from tests_claim.test_judge_exception_context import SENTENCE
         for suffix, sha in old.items():
             f = js.PROMPT_FILE.parent / f"judge.supports-1.11.0{suffix}.txt"
             self.assertTrue(f.is_file(), f)
-            self.assertEqual(hashlib.sha256(f.read_bytes()).hexdigest(), sha, f.name)
+            data = f.read_bytes()
+            if suffix == "-exceptions":
+                data = data.decode("utf-8").replace(SENTENCE, "").encode("utf-8")
+            self.assertEqual(hashlib.sha256(data).hexdigest(), sha, f.name)
 
 
 # integration: the record ------------------------------------------------------------------------------------------------
