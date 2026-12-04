@@ -625,3 +625,30 @@ def test_frames_past_the_duration_cap_are_dropped(site_factory, stubs):
     names = [f["name"] for f in res.manifest["files"] if f["name"].startswith("frame-")]
     assert names == ["frame-000000.jpg", "frame-000010.jpg", "frame-000020.jpg", "frame-000030.jpg"]
     assert res.manifest["video"]["frames"] == 4
+
+
+# no request at all to YouTube's hosts (trilix's review of #35, after a real yt-dlp run sent 2 metadata requests) -----------
+
+def test_video_egress_denies_youtube_hosts():
+    assert V.YOUTUBE_EGRESS_ROOTS == ("youtube.com", "youtube-nocookie.com", "youtu.be", "googlevideo.com", "ytimg.com")
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize("media_host", ["rr3---sn-a.googlevideo.com", "www.youtube-nocookie.com", "i.ytimg.com"])
+def test_a_request_to_a_youtube_host_is_never_sent(site_factory, stubs, media_host):
+    """The page is not YouTube and yt-dlp's extractor is generic, but the media it reaches for is on a YouTube host: the
+    capture's egress proxy refuses that name before any lookup, and the capture is refused with the YouTube note, so
+    YouTube sees no request from the witness at all."""
+    need_namespace()
+    stubs.configure(info=_info(stubs, url=f"http://{media_host}/videoplayback"))
+    site = site_factory(dict(site_routes(), **{"/videoplayback": (200, {"Content-Type": "video/mp4"}, MEDIA)}))
+    resolver = FakeResolver({"fixture.test": [FIXTURE_IP], media_host: [FIXTURE_IP]})
+    conn = seam_connector({(FIXTURE_IP, 80): (site.host, site.port)})
+    with pytest.raises(C.CaptureError) as e:
+        C.capture_sync("http://fixture.test/watch", capture="video", settings=stubs.settings(), resolver=resolver,
+                       connector=conn)
+    assert e.value.code == "bad-request", (e.value.code, e.value.detail)
+    assert e.value.detail.startswith(V.YOUTUBE_NOTE), e.value.detail
+    assert media_host not in resolver.calls
+    assert "/videoplayback" not in [p for p, _ in site.hits]
+    assert stubs.calls("ffmpeg") == [] and stubs.calls("whisper-cli") == []

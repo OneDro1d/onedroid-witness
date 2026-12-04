@@ -33,6 +33,10 @@ from . import FETCHER_ID, VERSION, addr, dnsclient, nsrun, robots
 YOUTUBE_NOTE = "youtube-needs-witness-apify-key"
 # a host is YouTube when it is one of these or ends with "." + one of them (www., m., music., gaming., youtube-nocookie.com)
 YOUTUBE_ROOTS = ("youtube.com", "youtube-nocookie.com", "youtu.be")
+# the video capture's egress proxy refuses these names (and their subdomains) before any lookup: a page that embeds a YouTube
+# player, or a short link to it, reaches YouTube through yt-dlp's generic extractor, and its metadata step would otherwise
+# send requests to YouTube before the resolved-extractor refusal (trilix, real yt-dlp run, review of #35)
+YOUTUBE_EGRESS_ROOTS = YOUTUBE_ROOTS + ("googlevideo.com", "ytimg.com")
 # the lowest format with both audio and video at <= 480p; else the lowest with both; else audio only (no frames)
 FORMAT = "w[vcodec!=?none][acodec!=?none][height<=?480]/w[vcodec!=?none][acodec!=?none]/wa/w"
 ALLOWED_CONTAINERS = frozenset({
@@ -243,7 +247,8 @@ async def capture_video(url, settings=None, resolver=None, connector=None):
     os.mkdir(work_dir, 0o700)
     proxy = EgressProxy(os.path.join(tmp, "egress.sock"), resolver=resolver, connector=connector,
                         extra_cidrs=settings.blocked_cidrs, max_response_bytes=settings.video_max_bytes,
-                        max_total_bytes=settings.video_max_bytes, connect_timeout=settings.connect_timeout_s)
+                        max_total_bytes=settings.video_max_bytes, connect_timeout=settings.connect_timeout_s,
+                        deny_hosts=YOUTUBE_EGRESS_ROOTS)
     state = {"robots": None, "robots_txt": None}
     await proxy.start()
     try:
@@ -280,6 +285,11 @@ async def capture_video(url, settings=None, resolver=None, connector=None):
             raise CaptureError("internal", str(e), proxy.log) from None
         if not res.get("ok"):
             code, detail = res.get("code"), str(res.get("detail") or "")[:300]
+            denied = [e for e in proxy.log if e.get("result") == "denied-host"]
+            if denied:  # yt-dlp reached for a YouTube host; the proxy refused it before any lookup
+                raise CaptureError("bad-request", f"{YOUTUBE_NOTE}: this video is served from YouTube "
+                                   f"({denied[0].get('host')}), which is not reached without a witness-owned Apify key",
+                                   proxy.log)
             if code == "too-large" or proxy.too_large:
                 raise CaptureError("too-large", detail or "the video byte budget", proxy.log)
             for entry in proxy.log:
