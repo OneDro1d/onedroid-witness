@@ -22,7 +22,8 @@ without the field is public.
 
 B2b: an observation envelope (predicateType observation/v1) is verified too: signature, payload canonical, observation id,
 manifest digest (a public observation's subject is H(canonical manifest)), key validity at fetched_at, every file given with
---evidence against the manifest, and text.canonical.txt recomputed from rendered.html with the tarball's canon/1.
+--evidence against the manifest, and text.canonical.txt recomputed with the tarball's canon/1 from rendered.html (a page) or
+transcript.txt (a capture: video observation, plain text), as the witness derives it.
 
 An action receipt given alone (--envelope, predicateType action/v1, e.g. a bundle's actions/1.json) is verified as a receipt:
 `receipt id: <sha256 of the payload>`, action-signature and action-agent-signature as for a bundle's receipts, then its seal
@@ -1121,17 +1122,20 @@ def run_observation_checks(r, env, keys, st, raw, files, tar_bytes, expect_id, d
     else:
         r.skip("observation-files", "no files given (--evidence)")
     named = {n: by_sha[h] for n, h in listed.items() if h in by_sha}
-    if tar_bytes is None or "rendered.html" not in named or "text.canonical.txt" not in listed:
-        r.skip("text-canonical", "needs rendered.html (--evidence) and the methods tarball (--methods)")
+    # the source the witness derives text.canonical.txt from (observation.py): a page's rendered.html, else a capture: video
+    # observation's transcript.txt (plain text); both canon/1 at the rendered layer
+    src = ("rendered.html", "text/html") if "rendered.html" in listed else ("transcript.txt", "text/plain")
+    if tar_bytes is None or src[0] not in named or "text.canonical.txt" not in listed:
+        r.skip("text-canonical", "needs rendered.html or transcript.txt (--evidence) and the methods tarball (--methods)")
         return r.nfail == failed_before, manifest, named
     try:
         lib = _load_methods(tar_bytes)
-        text = lib.canon.canon1(named["rendered.html"], "text/html", layer="rendered").encode("utf-8")
+        text = lib.canon.canon1(named[src[0]], src[1], layer="rendered").encode("utf-8")
     except Exception as e:  # noqa: BLE001
         r.fail("text-canonical", f"canon/1 from the tarball did not run: {type(e).__name__}")
         return False, manifest, named
     r.check("text-canonical", sha256_hex(text) == listed["text.canonical.txt"],
-            "canon/1 of rendered.html is not the manifest's text.canonical.txt", "canon/1 of rendered.html is text.canonical.txt")
+            f"canon/1 of {src[0]} is not the manifest's text.canonical.txt", f"canon/1 of {src[0]} is text.canonical.txt")
     return r.nfail == failed_before, manifest, named
 
 
