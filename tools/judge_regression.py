@@ -74,16 +74,17 @@ def compare(case, pred):
     caught_by_runs = False
     if case.get("must_exception") and not overlaps(case["must_exception"], exc):
         # the exception check runs only after an agreed judged-supports (judge_supports.exception_check_applies, 1.3.0):
-        # when the judge's own runs already contradict the claim, the check never runs and the falsifying exception is
-        # caught upstream. That keeps the outcome right, but it does not exercise the check, so the answer says so.
-        if pred.get("reason") == "judged-contradicted" and got == "NOT_SUPPORTED":
+        # when the judge's own runs already contradict the claim, the check never runs. Only a row marked outcome_only
+        # accepts that (it guards the outcome, not the check); every other must_exception row needs the check itself, so a
+        # fix that switches the check off fails it (trilix's review of #41: per row, never global).
+        if case.get("outcome_only") and pred.get("reason") == "judged-contradicted" and got == "NOT_SUPPORTED":
             caught_by_runs = True
         else:
             why.append(f"the exception check did not fire on {case['must_exception']} (verified "
                        f"{[[s.get('start'), s.get('end')] for s in exc]})")
     if why:
         return False, "; ".join(why)
-    return True, ("ok (caught by the judge's own runs, judged-contradicted: the exception check did not run)"
+    return True, ("ok (outcome_only row: caught by the judge's own runs, judged-contradicted; the exception check did not run)"
                   if caught_by_runs else "ok")
 
 
@@ -152,7 +153,8 @@ def main(argv=None, out=sys.stdout):
         total += credits or 0
         ok, why = compare(c, pred)
         bad += 0 if ok else 1
-        print(f"{c['id']}  expected {c['expected']}  got {pred.get('outcome')} ({pred.get('reason')})  "
+        mode = "  [outcome_only]" if c.get("outcome_only") else ("  [strict]" if c.get("must_exception") else "")
+        print(f"{c['id']}{mode}  expected {c['expected']}  got {pred.get('outcome')} ({pred.get('reason')})  "
               f"{'MATCH' if ok else 'MISMATCH'}  {why}  | record {rec['record_id']} | judge.supports "
               f"{(pred.get('method') or {}).get('version')} | credits {credits}", file=out)
     print(f"{len(cases) - bad} of {len(cases)} match | credits {total}", file=out)

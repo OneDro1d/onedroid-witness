@@ -116,18 +116,23 @@ class Compare(unittest.TestCase):
         self.assertFalse(ok)
         self.assertIn("did not fire on [0, 10]", why)
 
-    def test_must_exception_caught_by_the_runs_is_a_match_that_says_so(self):
-        """The exception check runs only after an agreed judged-supports (1.3.0): a claim the runs already contradict is
-        NOT_SUPPORTED without it. A match, named as such, since the check itself was not exercised."""
-        case = {"id": "g", "expected": "NOT_SUPPORTED", "must_quote": None, "must_not_exception": None,
-                "must_exception": [0, 10]}
+    def test_caught_by_the_runs_matches_only_on_an_outcome_only_row(self):
+        """The exception check runs only after an agreed judged-supports (1.3.0). A row marked outcome_only accepts a claim
+        the runs already contradict, and says so; a row without it (strict) needs the check itself (trilix: per row, never
+        global, or every future guard is silently weakened)."""
+        strict = {"id": "g", "expected": "NOT_SUPPORTED", "must_quote": None, "must_not_exception": None,
+                  "must_exception": [0, 10]}
         p = self.pred(outcome="NOT_SUPPORTED", quotes=(), exc=())
         p["reason"] = "judged-contradicted"
-        ok, why = jr.compare(case, p)
+        ok, why = jr.compare(strict, p)
+        self.assertFalse(ok)
+        self.assertIn("did not fire on [0, 10]", why)
+        ok, why = jr.compare(dict(strict, outcome_only=True), p)
         self.assertTrue(ok)
+        self.assertIn("outcome_only", why)
         self.assertIn("the exception check did not run", why)
         p["outcome"], p["reason"] = "SUPPORTED", "judged-supports"
-        self.assertFalse(jr.compare(case, p)[0])
+        self.assertFalse(jr.compare(dict(strict, outcome_only=True), p)[0])
 
     def test_request_is_public_with_inline_bytes(self):
         """Public: a private record keeps the quotes and exception spans out of its payload, so the span checks need a

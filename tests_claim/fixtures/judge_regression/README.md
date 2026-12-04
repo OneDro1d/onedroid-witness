@@ -37,6 +37,18 @@ the claim true ("available to all users" beside "in beta") is `not-falsifying-co
 a right fix back (the first version of this set had one, guard-beta-dropped, removed in review). Keep at least one guard
 whose exception sits in a different paragraph from its rule.
 
+**Strict and outcome-only guards.** The exception check runs only after an agreed judged-supports (judge_supports.py,
+`exception_check_applies`, since 1.3.0). A `must_exception` row is strict by default: it MATCHes only when the check itself
+fires on the span, so a fix that switches the check off fails it. A row marked `"outcome_only": true` also MATCHes when the
+judge's own runs already contradict the claim (judged-contradicted), and its line says `[outcome_only]`: it guards the
+outcome, not the check. Never relax this globally.
+
+**Today no row exercises the check catching a falsifying exception.** Both guards here are outcome_only. On 4 Dec 2026,
+eight more written candidates (explicit exceptions buried in another section; implicit ones: a server round trip, an
+accrual rate, a region status, a checkout line) all came back judged-contradicted on google/gemma-4-31b-it, and
+nace-ai/drex-max never judged-supports on the explicit four: the runs catch these themselves, so the check never runs.
+A rubric change to the exception check must not merge until a strict row is in this set and MATCHes (trilix's rule).
+
 The cases send their evidence as uploaded text objects. Record 917e5ad8 judged a signed `capture: video` observation of
 the same text (byte-identical to observation 2b869f60's text.canonical.txt); the uploaded copy reproduced the same wrong
 verdict on 1.8.0, so it serves this purpose, but it is not the same evidence kind. Evidence must be public; inline only what may be published (the CDC
