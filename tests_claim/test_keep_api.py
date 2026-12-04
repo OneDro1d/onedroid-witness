@@ -109,8 +109,9 @@ class Base:
         return [{"sha256": h.sha(data), "content_b64": h.b64(data)}]
 
     def assert_wording(self, obj):
-        """No forbidden word in what a person reads: every string value with a space in it (a sentence). Signatures, hashes,
-        ids, base64 and times have none, and a fresh test key can put any letters in them (CI run 47404547677)."""
+        """No forbidden word in what a person reads: every string value with a space in it (a sentence) or made of letters
+        only (one word). Signatures, hashes, ids, base64 and times are neither, and a fresh test key can put any letters in
+        them (CI run 47404547677)."""
         def prose(x):
             if isinstance(x, dict):
                 for v in x.values():
@@ -118,8 +119,8 @@ class Base:
             elif isinstance(x, list):
                 for v in x:
                     yield from prose(v)
-            elif isinstance(x, str) and " " in x:
-                yield x
+            elif isinstance(x, str) and (" " in x or x.isascii() and x.isalpha()):
+                yield x  # a sentence, or one word of letters only ("erased"); never base64, hex or an id
         text = "\n".join(prose(obj)).lower()
         for w in FORBIDDEN:
             self.assertNotIn(w, text)
