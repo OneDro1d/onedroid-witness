@@ -36,7 +36,7 @@ import urllib.parse
 
 from . import (actions, attempts, crypto, dsse, ids, jcs, judge as judge_mod, methods, observation, ocr, record, screen,
                signer as signer_mod, tarball)
-from .fetcher import YOUTUBE_NOTE, FetchFailed, needs_witness_apify_key
+from .fetcher import YOUTUBE_NOTE, FetchFailed, needs_witness_apify_key, resolved_to_youtube
 from .methods import judge_supports, match_image_text, page_live, post_by_author, recordcheck
 from .methods.result import Result
 from .schemas import ACTION_TYPE, CLAIM_TYPE, KEYLIST_TYPE, OBSERVATION_TYPE
@@ -1141,6 +1141,8 @@ class Witness:
                     ev[e["slot"]] = a["observation"] if "observation" in a else {"slot": e["slot"], "kind": "url", "url": e["url"],
                                                                                   "failure": a["failure"]}
                     obs_ids = [a["observation"]["id"]] if "observation" in a else []
+                    if "failure" in a and a["failure"].get("youtube"):
+                        youtube = youtube or e["url"]  # method-not-applicable below, as a typed YouTube URL
                 rec.append({"slot": e["slot"], "kind": "url", "url": e["url"], "capture": e["capture"], "observations": obs_ids})
         rec.sort(key=lambda r: [x["slot"] for x in p.evidence].index(r["slot"]))
         if youtube:
@@ -1279,6 +1281,8 @@ class Witness:
             at = part.get("fetched_at") if isinstance(part.get("fetched_at"), str) and ISO.match(part["fetched_at"]) else iso(self.now())
             fail = {"reason": f.reason, "code": f.code, "nxdomain": f.nxdomain, "partial": {k: part[k] for k in ("redirects", "robots") if k in part},
                     "at": at, "dns": []}
+            if resolved_to_youtube(f):  # an embed or a redirect yt-dlp resolved to YouTube: as a typed YouTube URL
+                fail["youtube"] = True
             if f.nxdomain and not part.get("redirects"):
                 try:
                     host = urllib.parse.urlsplit(e["url"]).hostname or ""
@@ -1593,6 +1597,8 @@ class Witness:
             try:
                 obs, env, disclosure = self._fresh(account, vis, url, capture, ctx, handle, tier)
             except FetchFailed as f:
+                if resolved_to_youtube(f):  # an embed or a redirect yt-dlp resolved to YouTube: as a typed YouTube URL
+                    raise WitnessError(422, "method-not-applicable", YOUTUBE_NOTE) from None
                 raise WitnessError(422, f.reason, f"the fetch failed ({f.code}); nothing was signed") from None
             out = {"observation_id": obs["id"], "envelope": env, "reused": False}
             if disclosure is not None:

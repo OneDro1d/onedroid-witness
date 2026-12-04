@@ -2749,11 +2749,15 @@ Secret) is loom-armarium's.
      - takes `POST /v1/observe {url, capture: "video"}` and url evidence `{kind: "url", url, capture: "video"}` wherever
        `capture: "page"` is taken (not post.by-author, which observes with `capture: post` only); a video observation is
        reused only for a video request (the capture is in the lookup tag);
-     - answers a YouTube URL (`youtube.com`, `www.`/`m.`/`music.youtube.com`, `youtu.be`) without calling the fetcher:
-       YouTube needs a witness-owned Apify key, a spend item for Michal that is not built. `POST /v1/observe` is 422
-       `method-not-applicable` with detail `youtube-needs-witness-apify-key`; a claim is CANNOT_WITNESS
-       `method-not-applicable` with `detail.note: "youtube-needs-witness-apify-key"`, no fresh observation and no url of
-       that claim fetched (the precedent: X, LinkedIn, TikTok for post.by-author);
+     - answers a YouTube URL (host `youtube.com`, `youtube-nocookie.com` or `youtu.be`, or any subdomain of them: `www.`,
+       `m.`, `music.`, `gaming.`) without calling the fetcher: YouTube needs a witness-owned Apify key, a spend item for
+       Michal that is not built. `POST /v1/observe` is 422 `method-not-applicable` with detail
+       `youtube-needs-witness-apify-key`; a claim is CANNOT_WITNESS `method-not-applicable` with
+       `detail.note: "youtube-needs-witness-apify-key"`, no fresh observation and no url of that claim fetched (the
+       precedent: X, LinkedIn, TikTok for post.by-author). A URL whose host is not YouTube but that yt-dlp resolves to
+       YouTube (a page embedding a YouTube player, a short link redirecting there) is refused by the fetcher after its
+       metadata call and before any download (`bad-request`, detail starting with the note), and the witness answers it
+       exactly as a typed YouTube URL (trilix's review of #35);
      - waits for a video capture `FETCHER_VIDEO_TIMEOUT_S` (default 240, the fetcher's own bound) plus 30 s, read from the
        same variable as the fetcher; page and post captures keep `FETCHER_CLIENT_TIMEOUT_S` (45).
      The frames are in the observation for a person and for a later image-reading judge; judge.supports does not send them

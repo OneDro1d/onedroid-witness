@@ -31,7 +31,8 @@ import urllib.parse
 from . import FETCHER_ID, VERSION, addr, dnsclient, nsrun, robots
 
 YOUTUBE_NOTE = "youtube-needs-witness-apify-key"
-YOUTUBE_ROOTS = ("youtube.com", "www.youtube.com", "m.youtube.com", "music.youtube.com", "youtu.be")
+# a host is YouTube when it is one of these or ends with "." + one of them (www., m., music., gaming., youtube-nocookie.com)
+YOUTUBE_ROOTS = ("youtube.com", "youtube-nocookie.com", "youtu.be")
 # the lowest format with both audio and video at <= 480p; else the lowest with both; else audio only (no frames)
 FORMAT = "w[vcodec!=?none][acodec!=?none][height<=?480]/w[vcodec!=?none][acodec!=?none]/wa/w"
 ALLOWED_CONTAINERS = frozenset({
@@ -51,7 +52,14 @@ def is_youtube(url):
         host = (urllib.parse.urlsplit(url).hostname or "").lower().rstrip(".")
     except (ValueError, AttributeError):
         return False
-    return host in YOUTUBE_ROOTS
+    return any(host == r or host.endswith("." + r) for r in YOUTUBE_ROOTS)
+
+
+def resolved_to_youtube(info):
+    """True when yt-dlp's metadata says its YouTube extractor took the URL (extractor_key or extractor starting with
+    "youtube", any case): a page that embeds a YouTube player, or a short link that redirects to YouTube, gets there through
+    the generic extractor, so the typed host alone cannot tell."""
+    return any(isinstance(info.get(k), str) and info[k].lower().startswith("youtube") for k in ("extractor_key", "extractor"))
 
 
 # command lines (pinned by the tests) ----------------------------------------------------------------------------------
@@ -282,6 +290,8 @@ async def capture_video(url, settings=None, resolver=None, connector=None):
                 raise CaptureError("timeout", detail, proxy.log)
             if code in ("isolation", "internal"):
                 raise CaptureError("internal", detail, proxy.log)
+            if code == "bad-request" and detail.startswith(YOUTUBE_NOTE):
+                raise CaptureError("bad-request", detail, proxy.log)
             raise CaptureError("unreachable", detail, proxy.log)
         files = {}
         for name in sorted(os.listdir(out_dir)):
@@ -387,6 +397,9 @@ async def worker(req):
                 raise ValueError
         except ValueError:
             return _fail("unreachable", "yt-dlp metadata is not JSON")
+        if resolved_to_youtube(info):  # trilix's review of #35: an embed or a redirect to YouTube, refused before any download
+            return _fail("bad-request", f"{YOUTUBE_NOTE}: yt-dlp resolved this URL to YouTube "
+                                        f"(extractor {info.get('extractor_key') or info.get('extractor')})")
         if info.get("_type") in ("playlist", "multi_video"):
             return _fail("unreachable", "playlist: one video only")
         if info.get("is_live") or info.get("live_status") in ("is_live", "is_upcoming"):

@@ -30,16 +30,23 @@ VIDEO_TIMEOUT_SLACK_S = 30
 # YouTube blocks server downloads: it needs a witness-owned Apify key (a spend item, not built). Until then the witness answers a
 # YouTube video URL method-not-applicable without calling the fetcher.
 YOUTUBE_NOTE = "youtube-needs-witness-apify-key"
-YOUTUBE_HOSTS = ("youtube.com", "www.youtube.com", "m.youtube.com", "music.youtube.com", "youtu.be")
+# a host is YouTube when it is one of these or ends with "." + one of them (www., m., music., gaming., youtube-nocookie.com)
+YOUTUBE_HOSTS = ("youtube.com", "youtube-nocookie.com", "youtu.be")
 
 
 def needs_witness_apify_key(url):
-    """True for a YouTube URL (youtube.com, www./m./music.youtube.com, youtu.be)."""
+    """True for a YouTube URL: the host is youtube.com, youtube-nocookie.com or youtu.be, or a subdomain of one of them."""
     try:
         host = (urllib.parse.urlsplit(url).hostname or "").lower().rstrip(".")
     except (ValueError, AttributeError):
         return False
-    return host in YOUTUBE_HOSTS
+    return any(host == h or host.endswith("." + h) for h in YOUTUBE_HOSTS)
+
+
+def resolved_to_youtube(failure):
+    """True when the fetcher refused a video because yt-dlp resolved the URL to YouTube (an embed, a short link): its
+    bad-request detail starts with the YouTube note (trilix's review of #35)."""
+    return getattr(failure, "code", None) == "bad-request" and str(getattr(failure, "detail", "")).startswith(YOUTUBE_NOTE)
 
 
 class Capture:
