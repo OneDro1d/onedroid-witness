@@ -152,5 +152,88 @@ class Render(unittest.TestCase):
         self.assertNotIn("render", stmt["predicate"])
 
 
+IMAGE = "sha256:" + "7d37e01ad116cbcb8fb405fb1204c0f2b097fddefe67de9d5ee9cec7517e08ef"
+BAD_IMAGES = ("sha256:" + "7D" * 32, "sha256:" + "7d" * 31, "7d" * 32, "sha512:" + "7d" * 32, "IMAGE_DIGEST_PLACEHOLDER",
+              " sha256:" + "7d" * 32, "", None, 7, ["sha256:" + "7d" * 32], {"digest": IMAGE})
+
+
+class FetcherImage(unittest.TestCase):
+    """Brief FBID (trilix ask 9dfc5cd3): the fetcher's manifest.fetcher.image (`sha256:<64 hex>`, FETCHER_IMAGE_DIGEST) is
+    signed into the observation's fetcher block, public and private; without it the predicate keeps exactly the old shape (so
+    existing observation ids and vectors do not move). A malformed one from the fetcher is dropped, never signed (as render and
+    video); the signer refuses one in a predicate."""
+
+    def setUp(self):
+        self.clock = h.Clock()
+
+    def _pred(self, image, visibility="public", absent=False):
+        manifest, files = capture(self.clock)
+        if not absent:
+            manifest["fetcher"]["image"] = image
+        return observation.from_capture(manifest, files, visibility)[0]
+
+    def test_image_is_copied_into_the_predicate(self):
+        pred = self._pred(IMAGE)
+        self.assertEqual(pred["fetcher"]["image"], IMAGE)
+        self.assertEqual(set(pred["fetcher"]), {"id", "version", "browser", "viewport", "image"})
+        self.assertEqual(set(pred), set(schemas.OBS_PUBLIC_KEYS))
+        stmt, _ = observation.statement(pred)
+        schemas.check(schemas.OBSERVATION_TYPE, stmt)
+
+    def test_no_image_keeps_the_old_shape(self):
+        manifest, files = capture(self.clock)
+        old = observation.from_capture(manifest, files, "public")[0]
+        self.assertEqual(set(old["fetcher"]), {"id", "version", "browser", "viewport"})
+        self.assertEqual(old, self._pred(None, absent=True))
+
+    def test_a_malformed_image_from_the_fetcher_is_dropped_not_signed(self):
+        manifest, files = capture(self.clock)
+        old = observation.from_capture(manifest, files, "public")[0]
+        for bad in BAD_IMAGES:
+            pred = self._pred(bad)
+            self.assertNotIn("image", pred["fetcher"], repr(bad))
+            self.assertEqual(observation.manifest_digest(pred), observation.manifest_digest(old), repr(bad))
+
+    def test_schema_refuses_a_bad_image(self):
+        pred = self._pred(IMAGE)
+        for bad in BAD_IMAGES:
+            p = dict(pred, fetcher=dict(pred["fetcher"], image=bad))
+            stmt, _ = observation.statement(p)  # a correct subject digest over the bad predicate
+            with self.assertRaises(schemas.SchemaError, msg=repr(bad)):
+                schemas.check(schemas.OBSERVATION_TYPE, stmt)
+
+    def test_signer_signs_an_observation_with_an_image_and_refuses_a_bad_one(self):
+        st = storage.MemoryStorage()
+        signer.keylist_init(st, h.seed(1), "w:k", "w", clock=self.clock)
+        core = signer.SignerCore(h.seed(1), "w:k", "w", st, clock=self.clock)
+        pred = self._pred(IMAGE)
+        stmt, _ = observation.statement(pred)
+        core.sign(schemas.OBSERVATION_TYPE, stmt)
+        bad, _ = observation.statement(dict(pred, fetcher=dict(pred["fetcher"], image="sha256:" + "0" * 63)))
+        with self.assertRaises(signer.Refused):
+            core.sign(schemas.OBSERVATION_TYPE, bad)
+
+    def test_private_statement_carries_the_image(self):
+        pred = self._pred(IMAGE, "private")
+        stmt, disclosure = observation.statement(pred, salt=bytes(16))
+        self.assertEqual(stmt["predicate"]["fetcher"], {"id": "onedroid-fetcher", "version": "1.0.0", "image": IMAGE})
+        self.assertEqual(disclosure["body"]["fetcher"]["image"], IMAGE)
+        schemas.check(schemas.OBSERVATION_TYPE, stmt)
+
+    def test_private_statement_without_an_image_keeps_the_old_shape(self):
+        stmt, _ = observation.statement(self._pred(None, "private", absent=True), salt=bytes(16))
+        self.assertEqual(stmt["predicate"]["fetcher"], {"id": "onedroid-fetcher", "version": "1.0.0"})
+        stmt, _ = observation.statement(self._pred("sha256:bad", "private"), salt=bytes(16))
+        self.assertEqual(stmt["predicate"]["fetcher"], {"id": "onedroid-fetcher", "version": "1.0.0"})
+
+    def test_schema_refuses_a_bad_image_in_a_private_statement(self):
+        stmt, _ = observation.statement(self._pred(IMAGE, "private"), salt=bytes(16))
+        for bad in BAD_IMAGES:
+            s = json.loads(json.dumps(stmt))
+            s["predicate"]["fetcher"]["image"] = bad
+            with self.assertRaises(schemas.SchemaError, msg=repr(bad)):
+                schemas.check(schemas.OBSERVATION_TYPE, s)
+
+
 if __name__ == "__main__":
     unittest.main()

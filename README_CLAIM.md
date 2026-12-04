@@ -252,7 +252,11 @@ Observations of web pages through the fetcher (`claim_fetcher`, branch v1/claim-
 - The witness computes `text.canonical.txt` itself: canon/1 of `rendered.html` at the rendered layer, so every element the
   fetcher marked `data-witness-hidden` is left out with its text. A page with no `rendered.html` (not HTML) takes its text
   from `response.body`. `hidden-nodes.json` is kept as the fetcher wrote it.
-- The manifest is the §2.3 predicate with exactly its fields. `fetcher` is `{id, version, browser, viewport}`. `files` lists
+- The manifest is the §2.3 predicate with exactly its fields. `fetcher` is `{id, version, browser, viewport}`, plus `image`
+  (brief FBID: the digest of the fetcher image that made the capture, `sha256:<64 lowercase hex>`, README_FETCHER.md
+  `FETCHER_IMAGE_DIGEST`) when the fetcher sent one; without it the block keeps exactly those four fields, so older
+  observations, their ids and the vectors do not move. The signer refuses any other `image` value; a malformed one from the
+  fetcher is dropped, never signed. `files` lists
   `capture.wacz`, `response.body`, `screenshot.png`, `rendered.html`, `hidden-nodes.json` and `text.canonical.txt`, each with
   `sha256`, `size` and `media_type`. `canonicaliser` is `canon/1`, `platform` is null.
 - `render {settled_by, settle_ms}` (present when the fetcher sent it; an observation from an older fetcher has no `render`
@@ -268,7 +272,8 @@ Observations of web pages through the fetcher (`claim_fetcher`, branch v1/claim-
   `video` with other keys or values (README_FETCHER.md, capture: video); a malformed one from the fetcher is dropped.
 - Public: subject `[{name: final URL, digest: H(canonical manifest)}]` (the signer refuses any other digest). Private (made for
   a private claim, or `POST /v1/observe` with `visibility: private`, the default): the payload is `{visibility,
-  body_commitment, fetched_at, fetcher: {id, version}}` and the subject is `observation` with the body commitment.
+  body_commitment, fetched_at, fetcher: {id, version, image?}}` (`image` when the public form would carry it) and the subject
+  is `observation` with the body commitment.
 - Signed by the signer sidecar as `https://onedroid.ai/witness/observation/v1`; one signing-log row each.
 - Stored in Postgres with its files for 24 h (`observation_ttl`), unless a kept record uses them (S3). A private
   observation's body and files are sealed (AES-256-GCM under keys derived from the master key, BD1). The reuse lookup is a
@@ -373,7 +378,8 @@ Slots `submitted` (an image object, so private claims only: VR-21 refuses images
   (the setting takes `sha256:<hex>` or plain hex; `IMAGE_DIGEST_PLACEHOLDER` in the manifest). Roll out with
   `python3 tools/rollout_claim.py --context CTX --namespace NS IMAGE@sha256:<hex>`: one patch sets both containers' image
   and the digest, so they cannot drift apart (W-16: the digest stayed at dev-50c4fb8 through three image-only rollouts,
-  28-30 Nov). `runtime` is `python3.12+tesseract-<version>`. Without the digest or
+  28-30 Nov); `--dry-run` prints the patch and runs nothing, `--server-dry-run` has the API server check it, and
+  `--deployment claim-fetcher` does the same for the fetcher's image and `FETCHER_IMAGE_DIGEST`. `runtime` is `python3.12+tesseract-<version>`. Without the digest or
   Tesseract the method answers 503 `ocr-unavailable` and signs nothing. witness-verify prints `SKIP method-rerun: re-run
   skipped (needs image)`.
 
@@ -2794,8 +2800,42 @@ Secret) is loom-armarium's.
      the rule is there for the day an unlisted model can read images. What a run is charged is still its `usage.cost`.
      A call without `options.screenshot`, or with it on page observations only, is 1.8.0's in every byte but the version.
      The six 1.8.0 prompts are renamed 1.9.0 byte for byte. Tests (RED first): `tests_claim/test_judge_video_frames.py`.
+254. **Whole frames and labelled images (judge.supports 1.10.0, library 1.23.0; brief J110, trilix's two non-blocking
+     points on #39).** (1) A video frame is sent only if it is a whole JPEG of a plausible size
+     (`judge_supports.whole_frame`, used by `frames_for_model`): its bytes start `FF D8 FF` (1.9.0), end `FF D9` (the JPEG
+     end marker, which a frame cut short lacks) and number at least `VIDEO_FRAME_MIN_BYTES` (1000) and at most
+     `VIDEO_FRAME_MAX_BYTES` (1,000,000). A file that fails any of these is skipped and does not count toward
+     `VIDEO_FRAMES_MAX` (8); the even spacing of decision 253 is over the frames that pass. A page screenshot (PNG,
+     decision 251) is unchanged. (2) Every image sent to a model is immediately preceded, in the same user message, by a
+     text part that labels it (`judge_supports.image_label`, pure): `evidence N, video frame at M:SS` for a frame (minutes
+     unpadded, seconds two digits: second 0 is `0:00`, 75 is `1:15`, 600 is `10:00`) and `evidence N, screenshot` for a
+     page screenshot. N is the number the input already gives that item (`EVIDENCE N` in `build_input`, counted from 0),
+     which is also the `source` of its `judgment.screenshot` item. The user message is then
+     `[text: the input, text: label 1, image 1, text: label 2, image 2, ...]`. What the record covers is unchanged in kind:
+     `prompt_sha256` is the system prompt's, `input_sha256` the input text's, and each image's `sha256` is in
+     `judgment.screenshot.items`; a label is a pure function of its item's `source` and `second` (none for a screenshot),
+     so anyone holding the record and the methods tarball (`code_sha256`) rebuilds every label exactly as they rebuild the
+     data URLs from the image bytes. The same models get images (chat models marked `"images": true` only), in the same
+     order (evidence order, then time order), and `judgment.screenshot` is 1.9.0's. A call without `options.screenshot`, or
+     one whose evidence has no image, is 1.9.0's in every byte but the version. The six 1.9.0 prompts are renamed 1.10.0
+     byte for byte. Tests (RED first): `tests_claim/test_judge_video_frames.py` (WholeFrame, Labels, LabelledRecord).
+255. **The exception check leaves out context that keeps the claim true (judge.supports 1.11.0, library 1.24.0; trilix's
+     gate on #41).** The 1.10.0 exception prompt asks for every "condition, limit, exception or qualification which the
+     STATEMENT leaves out". It fired, deterministically, on "with our partners at the American Medical Association, ..."
+     beside "The CDC launched its first ever prediabetes awareness campaign in January 2016" (record 917e5ad8, judge.supports
+     1.8.0; regression row `cdc-campaign-with-partners`). A joint launch is still a launch by the CDC. 1.11.0 adds one
+     sentence right after the task: "A passage that only adds detail, context, a co-actor, a partner, a means or a place,
+     while the STATEMENT stays true as worded, is not such a passage", with an example that is not one of the public
+     regression set's cases (the museum and the city grant). The rest of that prompt, the five other prompts and all code are
+     1.10.0's; a record shows which prompt the check used as `exception_check.prompt_sha256`. Why only one sentence: a
+     rewrite that asks for exceptions "which make the STATEMENT false" also stopped the CDC firing, but it moved C-828's
+     quote from "plus the run fee 2" to the formula and the own-key passages, so the strict row `c828-run-fee` stopped
+     matching its span; the one-sentence change kept every row's behaviour except the CDC one (probes on dev's check model
+     google/gemma-4-31b-it, 4 Dec: 3 of 3 tries per row on the set, 2 of 2 on 8 written falsifying candidates, all firing as
+     with 1.10.0). This is measured on public cases, which is not a quality measure; trilix's D106 re-run measures it.
+     Tests (RED first): `tests_claim/test_judge_exception_context.py`.
 256. **Base mainnet is a public chain (D6, Michal, 4 Dec 2026: "let's enable Base mainnet"; record.valid and record.disclose
-     1.4.0, library 1.23.0).** (1) `WITNESS_NOTARY_PROFILE` names the profile public batches are sealed with (default
+     1.4.0, library 1.25.0).** (1) `WITNESS_NOTARY_PROFILE` names the profile public batches are sealed with (default
      `hash/1`: lab-qbft + Base Sepolia). Prod will set `hash/1-base` (lab-qbft + Base mainnet), and dev keeps `hash/1`, so dev
      never spends real ETH. `/.well-known/witness.json` reports the profile in use as `seal.profile`. An own profile is never
      the public one, either way round: `WITNESS_NOTARY_PROFILE` may not be `hash/1-own` or `WITNESS_NOTARY_OWN_PROFILE`'s
@@ -2826,7 +2866,7 @@ Secret) is loom-armarium's.
      with `receipt_error` saying why, naming the RPC by scheme, host and port only (a path may carry an API key). It never
      holds the seal back: the state stays the notary's. A receipt read once is kept when the notary is asked again (the batch
      waits for every anchor to be final), and an error is read again then; a batch already anchored is not read again, so an
-     anchor whose last read failed stays without a receipt (the charge PR backfills it, or prices it at the minimum). An
+     anchor whose last read failed stays without a receipt (trilix, 4 Dec 2026: no backfill; the charge PR prices such a record at the 1-credit minimum and says so). An
      anchor on a chain without an RPC, and an anchor on lab-qbft, get no `receipt` field. The receipt is not signed: it is
      what the RPC answered, checkable by anyone against the chain (`eth_getTransactionReceipt`). Dev sets
      `base-sepolia=https://sepolia.base.org`. Tests (RED first): `tests_claim/test_base_mainnet.py`,

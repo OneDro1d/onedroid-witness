@@ -1,7 +1,11 @@
 # claim-fetcher on the DEV cluster (prov-poland-aks, namespace witness-dev). Slice B2a. See README_FETCHER.md.
 #
 # Before applying (the orchestrator, not this file):
-# - the image: replace IMAGE_PLACEHOLDER with the built Dockerfile.fetcher image;
+# - the image: replace IMAGE_PLACEHOLDER with the built Dockerfile.fetcher image; later images are rolled out with
+#   `python3 tools/rollout_claim.py --context CTX --namespace witness-dev --deployment claim-fetcher IMAGE@sha256:<hex>`,
+#   which sets the fetcher container's image AND its FETCHER_IMAGE_DIGEST (every manifest's fetcher.image) from the same
+#   pinned reference in one patch. FETCHER_IMAGE_DIGEST is not listed below: unset, manifests carry no fetcher.image; a
+#   set value that is not sha256:<64 lowercase hex> stops the start;
 # - FETCHER_BLOCKED_CIDRS: replace CLUSTER_CIDRS_PLACEHOLDER with the cluster's pod, service and node CIDRs (comma or
 #   space separated). Left as the placeholder, the service refuses to start (it does not parse as a CIDR): fail closed;
 # - the Secret claim-fetcher-secret, with one key `secret` (the shared secret the witness sends as X-Fetcher-Secret),

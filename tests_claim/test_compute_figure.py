@@ -53,7 +53,7 @@ class Registered(unittest.TestCase):
         self.assertTrue(m.mechanical)
         self.assertTrue(m.pure)
         self.assertEqual(m.determinism, "pure")
-        self.assertEqual(methods.LIBRARY_VERSION, "1.23.0")
+        self.assertEqual(methods.LIBRARY_VERSION, "1.25.0")
 
     def test_params_are_checked(self):
         ok = {"operation": "sum", "stated": "6.65", "columns": ["amount"]}

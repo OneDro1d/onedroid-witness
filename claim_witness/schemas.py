@@ -39,6 +39,7 @@ PAGE_NOT_LOADED_WHY = ("settle-deadline", "unfilled-template", "loading-placehol
 BATCH_KEYS = ("witness", "batch_id", "root", "size", "opened_at", "closed_at", "interval_s", "key_id")
 ANCHORING = ("public", "own")
 HEX64 = re.compile(r"^[0-9a-f]{64}$")
+IMAGE_DIGEST = re.compile(r"sha256:[0-9a-f]{64}")  # an observation's fetcher.image (brief FBID), matched in full
 TIME = re.compile(r"^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$")
 TOKEN = re.compile(r"^[a-z0-9][a-z0-9.-]{0,63}$")
 
@@ -71,6 +72,14 @@ def _time(v, where):
 
 def _hex(v, where):
     _need(isinstance(v, str) and HEX64.match(v), f"{where}: 64 lowercase hex")
+
+
+def _fetcher(f, keys):
+    """An observation's fetcher block: exactly `keys`, plus `image` (brief FBID: the fetcher image that made the capture,
+    `sha256:<64 lowercase hex>`) when the fetcher sent one; an observation without it keeps exactly the old fields."""
+    _keys(f, keys + (("image",) if isinstance(f, dict) and "image" in f else ()), "fetcher")
+    if "image" in f:
+        _need(isinstance(f["image"], str) and IMAGE_DIGEST.fullmatch(f["image"]), "fetcher.image: sha256:<64 lowercase hex>")
 
 
 def check_statement(stmt, predicate_type, subject_name):
@@ -194,7 +203,7 @@ def check_observation(stmt, witness=None):
         _hex(p["body_commitment"], "body_commitment")
         _need(stmt["subject"][0]["digest"]["sha256"] == p["body_commitment"], "subject digest must be the body commitment")
         _time(p["fetched_at"], "fetched_at")
-        _keys(p["fetcher"], ("id", "version"), "fetcher")
+        _fetcher(p["fetcher"], ("id", "version"))
         return
     # render (brief witness-render-video-2026-12-04 part 1): a newer fetcher's {settled_by, settle_ms}; an older
     # observation has none and keeps exactly the old fields
@@ -225,7 +234,7 @@ def check_observation(stmt, witness=None):
           "subject digest must be H(canonical manifest)")
     _need(p["visibility"] == "public", "visibility")
     _need(p["platform"] is None or isinstance(p["platform"], dict), "platform: null or an object")
-    _keys(p["fetcher"], ("id", "version", "browser", "viewport"), "fetcher")
+    _fetcher(p["fetcher"], ("id", "version", "browser", "viewport"))
     _time(p["fetched_at"], "fetched_at")
     _int(p["fetch_ms"], "fetch_ms")
     _int(p["status"], "status")

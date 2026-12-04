@@ -28,8 +28,8 @@ GOOD_ITEMS, SUPPORTS = pr1.GOOD_ITEMS, pr1.SUPPORTS
 
 class Rule(unittest.TestCase):
     def test_versions(self):
-        self.assertEqual(js.VERSION, "1.9.0")
-        self.assertEqual(methods.LIBRARY_VERSION, "1.23.0")
+        self.assertEqual(js.VERSION, "1.11.0")
+        self.assertEqual(methods.LIBRARY_VERSION, "1.25.0")
 
     def test_the_new_null_reason_is_known(self):
         self.assertIn("exception-check-skipped", schemas.NULL_REASONS)
@@ -67,7 +67,7 @@ class ThroughTheApi(pr1.ThroughTheApi):
         p = self.pred(out)
         self.assertEqual((p["finding"], p["reason"], p["outcome"]), (None, "exception-check-skipped", "CANNOT_WITNESS"))
         self.assertEqual(p["judgment"]["exception_check"], {"state": "skipped", "model": CHECK})
-        self.assertEqual(p["method"]["version"], "1.9.0")
+        self.assertEqual(p["method"]["version"], "1.11.0")
 
     def test_the_skipped_check_is_not_charged_and_the_price_is_otherwise_unchanged(self):
         self.script_supports()

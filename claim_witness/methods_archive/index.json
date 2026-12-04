@@ -193,10 +193,16 @@
    "first_commit_date": "2026-12-04T09:54:47Z"
   },
   {
-   "sha256": "beda86aed40140df6420e8c2d9c0871d4c397c3f973e88b0d55e03b34caa966d",
+   "sha256": "cd34300c4eaa03ee2ec25c5d5910019a483473776b0cef4b7a9da55f36fa5a71",
    "library_version": "1.23.0",
-   "commit": "e75b2cfd6cd64079c117b7f7aea9118a3618a47d",
-   "first_commit_date": "2026-12-04T12:51:33Z"
+   "commit": "85c78ebec8a4381b0174128fba369db954e460a8",
+   "first_commit_date": "2026-12-04T11:45:35Z"
+  },
+  {
+   "sha256": "daad8a02964207e5c17a8e4b969133b7efe406d15e56bbb183a45ed6ded3da8c",
+   "library_version": "1.24.0",
+   "commit": "808676c168b3aeec3ce1d051c43bb43842825015",
+   "first_commit_date": "2026-12-04T12:28:29Z"
   }
  ]
 }

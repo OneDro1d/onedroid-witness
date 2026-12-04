@@ -56,8 +56,18 @@ or its host before anything was fetched has none):
 
 The manifest: `requested_url, final_url, redirects [{url, status, location}], fetched_at, fetch_ms, status,
 resolved_ips` (the vetted addresses of the final host), `tls {version, leaf_sha256}` (null over http), `robots`
-(`allowed` | `disallowed` | `unavailable`), `fetcher {id, version, browser, viewport, user_agent, isolation}`,
+(`allowed` | `disallowed` | `unavailable`), `fetcher {id, version, browser, viewport, user_agent, isolation, image?}`,
 `files [{name, sha256, size, media_type}]`, and `render {settled_by, settle_ms}` (below).
+
+`fetcher.image` (brief FBID) is the fetcher image digest the deployment was CONFIGURED with, `sha256:<64 lowercase hex>`,
+copied from `FETCHER_IMAGE_DIGEST` into every manifest that has a `fetcher` block (page, `capture: post`, `capture: video`;
+partial manifests of error answers have no `fetcher` block). With the setting unset the key is absent and the block keeps
+exactly the fields above. The witness signs it into the observation's `fetcher` (README_CLAIM.md, Observations), so a
+record names the build that captured it. **The fetcher does not measure its own image:** `tools/rollout_claim.py` sets the
+image and this digest from the same pinned reference, but a `kubectl set image` without the tool leaves `fetcher.image`
+naming the old image. This caveat applies to `WITNESS_IMAGE_DIGEST` and to match.screenshot's `code_sha256`, the one method
+whose code hash is the image digest; a pure method's `code_sha256` is hashed from the running methods tarball, so it is
+measured.
 
 **Render until loaded** (`claim_fetcher/sandbox.py` `settle`, `settle_decision`). After `load` the capture does not wait a
 fixed time: every 250 ms it reads the visible text (`document.body.innerText`, its length and a hash) and the requests still
@@ -369,6 +379,7 @@ the cluster DNS names.
 | `FETCHER_YTDLP_BIN`, `FETCHER_FFMPEG_BIN`, `FETCHER_FFPROBE_BIN`, `FETCHER_WHISPER_BIN` | `yt-dlp`, `ffmpeg`, `ffprobe`, `whisper-cli` | the binaries (the image sets absolute paths) |
 | `FETCHER_WHISPER_MODEL` | `/opt/whisper-models/ggml-small-q5_1.bin` | the ggml model; its sha256 is in every video manifest |
 | `FETCHER_WHISPER_THREADS` | 4 | whisper-cli `-t` |
+| `FETCHER_IMAGE_DIGEST` | unset | the image digest the deployment is configured with (not measured), `sha256:<64 lowercase hex>`, copied into every manifest as `fetcher.image`; set by `tools/rollout_claim.py --deployment claim-fetcher` from the same pinned reference as the image; any other set value stops the start; unset: no `image` key |
 
 ## Deploying (dev)
 
@@ -382,6 +393,13 @@ failure.
 
 `FETCHER_RESOLVERS` is set to `1.1.1.1,8.8.8.8` in the manifest: the pod needs outbound UDP and TCP port 53 to those
 addresses. The pod's own `/etc/resolv.conf` (the cluster DNS service) is never used for capture targets.
+
+Roll out a new image with the rollout tool, not `kubectl set image`:
+`python3 tools/rollout_claim.py --context CTX --namespace NS --deployment claim-fetcher IMAGE@sha256:<hex>` makes one
+strategic-merge patch that sets the `fetcher` container's image and its `FETCHER_IMAGE_DIGEST` from the same pinned
+reference, so `fetcher.image` in every manifest names the image the tool rolled out (an unpinned reference is refused;
+a rollout that skips the tool leaves the old digest, see above).
+`--dry-run` prints the patch and the command and runs nothing; `--server-dry-run` has the API server check it.
 
 ## Builder decisions
 

@@ -8,6 +8,10 @@ that fails is skipped and does not count. They go to the same models as 1.8.0's 
 true), after the text, in evidence order then time order, each with its real media type (data:image/jpeg for a frame,
 data:image/png for a screenshot, detected from the bytes). judgment.screenshot.items gains {source, sha256, frame, second}.
 The over-cap estimate (WM-4) adds IMAGE_TOKENS_ESTIMATE (1500) prompt tokens per image for a model marked images.
+
+judge.supports 1.10.0 (trilix's review of #39): a frame is sent only whole (starts FF D8 FF, ends FF D9) and of
+VIDEO_FRAME_MIN_BYTES (1000) to VIDEO_FRAME_MAX_BYTES bytes; each image sent is preceded by a text part labelling it,
+`evidence N, video frame at M:SS` or `evidence N, screenshot` (judge_supports.image_label), N the prompt's EVIDENCE number.
 """
 import base64
 import hashlib
@@ -25,10 +29,13 @@ from tests_claim.helpers import claim, payload_of, request
 from tests_claim.test_judge_screenshot import make_png
 
 JPEG = b"\xff\xd8\xff"
+EOI = b"\xff\xd9"  # 1.10.0: a frame is sent only whole (ends with the JPEG end marker) and of at least 1000 bytes
 
 
-def jpg(tag):
-    return JPEG + b"\xe0 frame " + tag.encode("ascii")
+def jpg(tag, size=1200):
+    """A JPEG-looking frame of `size` bytes: starts FF D8 FF, ends FF D9 (1.10.0's whole-JPEG check)."""
+    head = JPEG + b"\xe0 frame " + tag.encode("ascii") + b" "
+    return head + b"x" * (size - len(head) - len(EOI)) + EOI
 
 
 def frames(seconds):
@@ -70,12 +77,12 @@ class FramesForModel(unittest.TestCase):
     def test_a_frame_that_is_not_a_jpeg_or_too_big_is_skipped_and_does_not_count(self):
         f = frames(range(10))
         f["frame-000003.jpg"] = b"\x89PNG\r\n\x1a\n not a jpeg"
-        f["frame-000004.jpg"] = JPEG + b"x" * (js.VIDEO_FRAME_MAX_BYTES - 2)  # 1,000,001 bytes
+        f["frame-000004.jpg"] = JPEG + b"x" * (js.VIDEO_FRAME_MAX_BYTES - 4) + EOI  # 1,000,001 bytes
         got = [s for _, _, s in js.frames_for_model(f)]
         self.assertEqual(got, [0, 1, 2, 5, 6, 7, 8, 9], "8 good frames left, all sent")
 
     def test_a_frame_of_exactly_the_limit_is_sent(self):
-        big = JPEG + b"x" * (js.VIDEO_FRAME_MAX_BYTES - 3)
+        big = JPEG + b"x" * (js.VIDEO_FRAME_MAX_BYTES - 5) + EOI
         self.assertEqual(len(big), 1_000_000)
         self.assertEqual(js.frames_for_model({"frame-000000.jpg": big}), [(big, "frame-000000.jpg", 0)])
 
@@ -211,7 +218,7 @@ class VideoRecord(_Witness):
                       for n in names],
             "models": ["acme/judge-1"]})
         self.assertIs(p["options_used"]["screenshot"], True)
-        self.assertEqual(p["method"]["version"], "1.9.0")
+        self.assertEqual(p["method"]["version"], "1.11.0")
         self.assertEqual(p["outcome"], "SUPPORTED")  # quotes are still verified against the transcript
 
     def test_at_most_eight_evenly_spaced_and_sha256_of_the_bytes_sent(self):
@@ -267,8 +274,8 @@ class VideoRecord(_Witness):
         self.assertEqual((code, out["error"]), (422, "invalid-options"))
 
     def test_versions(self):
-        self.assertEqual(js.VERSION, "1.9.0")
-        self.assertEqual(methods.LIBRARY_VERSION, "1.23.0")
+        self.assertEqual(js.VERSION, "1.11.0")
+        self.assertEqual(methods.LIBRARY_VERSION, "1.25.0")
 
 
 class MixedRecord(_Witness):
@@ -290,6 +297,141 @@ class MixedRecord(_Witness):
             {"source": 1, "sha256": hashlib.sha256(f["frame-000010.jpg"]).hexdigest(), "frame": "frame-000010.jpg",
              "second": 10}])
         self.assertEqual(p["judgment"]["screenshot"]["models"], ["acme/judge-1"])
+
+
+# judge.supports 1.10.0 (trilix's review of #39): a frame must be a whole JPEG of a minimum size; each image is labelled ----
+
+class WholeFrame(unittest.TestCase):
+    """1.10.0: a frame is sent only if it starts FF D8 FF, ENDS FF D9, and is VIDEO_FRAME_MIN_BYTES (1000) to
+    VIDEO_FRAME_MAX_BYTES (1,000,000) bytes; a failing file is skipped and does not count toward VIDEO_FRAMES_MAX."""
+
+    def test_min_bytes_constant(self):
+        self.assertEqual(getattr(js, "VIDEO_FRAME_MIN_BYTES", None), 1000)
+
+    def test_a_frame_without_the_end_marker_is_skipped(self):
+        cut = jpg("0")[:-2] + b"xx"  # a truncated JPEG: right start, right size, no FF D9
+        self.assertEqual(js.frames_for_model({"frame-000000.jpg": cut}), [])
+        self.assertEqual(js.frames_for_model({"frame-000000.jpg": jpg("0")[:-1]}), [], "a half end marker")
+
+    def test_a_frame_below_the_minimum_is_skipped_and_the_minimum_is_sent(self):
+        small, edge = jpg("a", 999), jpg("b", 1000)
+        self.assertEqual((len(small), len(edge)), (999, 1000))
+        self.assertEqual(js.frames_for_model({"frame-000000.jpg": small}), [])
+        self.assertEqual(js.frames_for_model({"frame-000000.jpg": edge}), [(edge, "frame-000000.jpg", 0)])
+
+    def test_the_old_tiny_frame_is_no_longer_sent(self):
+        self.assertEqual(js.frames_for_model({"frame-000000.jpg": JPEG + b"\xe0 frame 0" + EOI}), [])
+
+    def test_skipped_frames_do_not_count(self):
+        f = frames(range(11))
+        f["frame-000001.jpg"] = jpg("1")[:-2]  # no end marker
+        f["frame-000002.jpg"] = jpg("2", 500)  # too small
+        f["frame-000003.jpg"] = b"\x89PNG\r\n\x1a\n" + b"x" * 1200 + EOI  # not a JPEG start
+        got = [s for _, _, s in js.frames_for_model(f)]
+        self.assertEqual(got, [0, 4, 5, 6, 7, 8, 9, 10], "8 good frames left, all sent")
+
+
+class Labels(unittest.TestCase):
+    """1.10.0: every image sent to a model is immediately preceded, in the same user message, by a text part naming it:
+    `evidence N, video frame at M:SS` or `evidence N, screenshot`, N the number the prompt gives that evidence item."""
+
+    def test_label_text(self):
+        self.assertTrue(hasattr(js, "image_label"), "judge_supports.image_label(source, second=None) builds the label")
+        self.assertEqual(js.image_label(0, 0), "evidence 0, video frame at 0:00")
+        self.assertEqual(js.image_label(1, 75), "evidence 1, video frame at 1:15")
+        self.assertEqual(js.image_label(2, 600), "evidence 2, video frame at 10:00")
+        self.assertEqual(js.image_label(0, 9), "evidence 0, video frame at 0:09")
+        self.assertEqual(js.image_label(4, 3725), "evidence 4, video frame at 62:05")
+        self.assertEqual(js.image_label(3), "evidence 3, screenshot")
+        self.assertEqual(js.image_label(3, None), "evidence 3, screenshot")
+
+    def test_chat_body_puts_each_label_right_before_its_image(self):
+        be = judge.Backend.__new__(judge.Backend)
+        png, frame = make_png(2, 2), jpg("0")
+        try:
+            body = be.chat_body(judge.ModelSpec("a/b", "a", 1, 3), "SYS", "USER", 100,
+                                images=[("evidence 0, screenshot", png), ("evidence 1, video frame at 0:10", frame)])
+        except TypeError as e:
+            self.fail(f"chat_body does not take (label, image bytes) pairs: {e}")
+        self.assertEqual(body["messages"][1]["content"], [
+            {"type": "text", "text": "USER"},
+            {"type": "text", "text": "evidence 0, screenshot"},
+            {"type": "image_url", "image_url": {"url": data_url("image/png", png)}},
+            {"type": "text", "text": "evidence 1, video frame at 0:10"},
+            {"type": "image_url", "image_url": {"url": data_url("image/jpeg", frame)}}])
+
+    def test_chat_body_without_images_is_as_before(self):
+        be = judge.Backend.__new__(judge.Backend)
+        self.assertEqual(be.chat_body(judge.ModelSpec("a/b", "a", 1, 3), "SYS", "USER", 100)["messages"][1]["content"], "USER")
+
+
+def parts_of(req):
+    """The user message's parts as (type, text or data URL)."""
+    content = req["body"]["messages"][1]["content"]
+    if isinstance(content, str):
+        return content
+    return [(p["type"], p["text"] if p["type"] == "text" else p["image_url"]["url"]) for p in content]
+
+
+class LabelledRecord(_Witness):
+    def test_each_frame_is_labelled_with_its_evidence_number_and_time(self):
+        f = frames([0, 10, 75])
+        self.ff.set(UV, video(frame_files=f))
+        code, out, _ = self.call([self.observe(UV)], screenshot=True, models={"count": 2})
+        self.assertEqual(code, 200, out)
+        bm = self.by_model()
+        parts = parts_of(bm["acme/judge-1"])
+        self.assertEqual(parts[0][0], "text")
+        self.assertIn("EVIDENCE 0 chars=", parts[0][1], "the prompt numbers the evidence from 0")
+        self.assertEqual(parts[1:], [
+            ("text", "evidence 0, video frame at 0:00"), ("image_url", data_url("image/jpeg", f["frame-000000.jpg"])),
+            ("text", "evidence 0, video frame at 0:10"), ("image_url", data_url("image/jpeg", f["frame-000010.jpg"])),
+            ("text", "evidence 0, video frame at 1:15"), ("image_url", data_url("image/jpeg", f["frame-000075.jpg"]))])
+        self.assertIsInstance(parts_of(bm["beta/judge-2"]), str, "a model not marked images: the text only, no label")
+        p = payload_of(out["envelope"])["predicate"]
+        self.assertEqual(p["judgment"]["screenshot"]["items"], [
+            {"source": 0, "sha256": hashlib.sha256(f[n]).hexdigest(), "frame": n, "second": int(n[6:12])}
+            for n in ("frame-000000.jpg", "frame-000010.jpg", "frame-000075.jpg")], "the items are 1.9.0's")
+        self.assertEqual(p["method"]["version"], "1.11.0")
+
+    def test_screenshot_and_frames_labelled_with_the_prompts_evidence_numbers(self):
+        png = make_png(16, 40)
+        self.ff.set(UP, page(HTML, render=LOADED, screenshot=png))
+        f = frames([0, 10])
+        self.ff.set(UV, video(frame_files=f))
+        code, out, _ = self.call([self.observe(UP, "page"), self.observe(UV)], screenshot=True)
+        self.assertEqual(code, 200, out)
+        req = self.by_model()["acme/judge-1"]
+        parts = parts_of(req)
+        user = parts[0][1]
+        self.assertIn("EVIDENCE 0 chars=", user)
+        self.assertIn(js.datamark("Total downloads: 48213"), user.split("EVIDENCE 1 chars=")[0], "evidence 0 is the page")
+        self.assertIn("EVIDENCE 1 chars=", user)
+        self.assertEqual(parts[1:], [
+            ("text", "evidence 0, screenshot"), ("image_url", data_url("image/png", png)),
+            ("text", "evidence 1, video frame at 0:00"), ("image_url", data_url("image/jpeg", f["frame-000000.jpg"])),
+            ("text", "evidence 1, video frame at 0:10"), ("image_url", data_url("image/jpeg", f["frame-000010.jpg"]))])
+        # the labels are reproducible from the record: each item's source and second give its label
+        items = payload_of(out["envelope"])["predicate"]["judgment"]["screenshot"]["items"]
+        labels = [t for (k, t) in parts[1:] if k == "text"]
+        self.assertEqual(labels, [js.image_label(i["source"], i.get("second")) for i in items])
+
+    def test_a_truncated_frame_is_not_sent(self):
+        f = frames([0, 10])
+        f["frame-000010.jpg"] = f["frame-000010.jpg"][:-2]  # the capture was cut before the end marker
+        self.ff.set(UV, video(frame_files=f))
+        code, out, _ = self.call([self.observe(UV)], screenshot=True)
+        self.assertEqual(code, 200, out)
+        items = payload_of(out["envelope"])["predicate"]["judgment"]["screenshot"]["items"]
+        self.assertEqual([i["frame"] for i in items], ["frame-000000.jpg"])
+        self.assertEqual(parts_of(self.fake.chat_requests()[0])[1:], [
+            ("text", "evidence 0, video frame at 0:00"), ("image_url", data_url("image/jpeg", f["frame-000000.jpg"]))])
+
+    def test_no_image_the_request_is_text_only(self):
+        self.ff.set(UV, video(frames=0))
+        code, out, _ = self.call([self.observe(UV)], screenshot=True, models={"count": 2})
+        self.assertEqual(code, 200, out)
+        self.assertTrue(all(isinstance(parts_of(r), str) for r in self.fake.chat_requests()))
 
 
 if __name__ == "__main__":
