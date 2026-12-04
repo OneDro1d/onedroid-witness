@@ -526,7 +526,9 @@ deployment sets `FETCHER_VIDEO_MAX_DURATION_S` from its own measured rate. The c
     FETCHER_VIDEO_MAX_DURATION_S = floor(0.8 x FETCHER_VIDEO_TIMEOUT_S / rate)
 
 `rate` = the capture's wall time / the video's seconds, measured on the CPU the scheduler **guarantees** (cpu request =
-limit) with `FETCHER_WHISPER_THREADS` = the CPU limit, never more. The 0.8 leaves 20% for a slower download or a busier
+limit) with `FETCHER_WHISPER_THREADS` = the CPU limit, never more, and **in the worst case `FETCHER_MAX_CONCURRENT`
+allows**: with 2 slots a video can share the CPU with another capture for its whole length, so the rate is the slowest of
+a video alone, a video beside page captures and two videos together. The 0.8 leaves 20% for a slower download or a busier
 node. A video whose length the extractor knows is then refused before download (`too-large`), instead of being cut at the
 timeout after the pod has spent its time on it. Measure with `tools/` style in-pod runs (the timeout raised for that one
 run) on a known clip.
@@ -538,10 +540,17 @@ Measured 4 Dec 2026 on dev (AKS user nodes, 4 cores, allocatable 3.86; `small-q5
 |---|---|---|---|
 | limit 2, request 250m (burst, not guaranteed) | 4 | 180 s | 1.20 |
 | limit 4, request 250m (burst, not guaranteed) | 4 | 108 s | 0.72 |
-| request = limit = 1 (guaranteed) | 1 | 266 s | 1.773 |
+| request = limit = 1 (guaranteed), the video alone | 1 | 266 s | 1.773 |
+| request = limit = 1 (guaranteed), beside bsky.app page captures looped for the whole video | 1 | 415 s | 2.768 |
+| request = limit = 1 (guaranteed), two videos of the clip started together | 1 | 389 s and 391 s | 2.592, 2.607 |
 
-Dev runs the guaranteed 1 core: cap floor(0.8 x 240 / 1.773) = **108 s** (`k8s/fetcher-dev.yaml`). 4 guaranteed cores
-would give about floor(0.8 x 240 / 0.72) = 266, i.e. 260, but neither 4 nor 2 guaranteed cores schedule there: each
+Dev runs the guaranteed 1 core with `FETCHER_MAX_CONCURRENT` 2. The worst rate is a video beside page captures (2.768),
+so the cap is floor(0.8 x 240 / 2.768) = **69 s** (`k8s/fetcher-dev.yaml`; it was 108 from the video-alone rate). The page
+side of the same run: bsky.app alone took 8.35 s (`fetch_ms` 8350, settled by network idle at 3156 ms); beside the video,
+31 of 31 captures succeeded at 13.1 to 14.3 s, so a heavy page keeps about 0.7 s of the 15 s `FETCHER_TIMEOUT_S` while a
+video runs. A first run of this measurement was discarded: the pod's node dropped UDP DNS to the public resolvers at the
+time, and its page timeouts were DNS, not CPU (the resolver's TCP fallback came after). 4 guaranteed cores
+would give about floor(0.8 x 240 / 0.72) = 266, i.e. 260 (a video-alone rate; the shared-CPU rate there is not measured), but neither 4 nor 2 guaranteed cores schedule there: each
 user node has allocatable 3.86 CPU, the most free requestable CPU on any untainted node was 1.05 (allocatable minus pod
 requests, 4 Dec 2026), and the pools were at their maximum size. A pod with request = limit = 4 stayed Pending: "0/22
 nodes are available: 11 Insufficient cpu, 11 node(s) had untolerated taint(s)", "max node group size reached". A longer video
