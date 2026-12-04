@@ -2942,3 +2942,16 @@ Secret) is loom-armarium's.
      network-idle floor's timer limit). No witness change: `settled_by` keeps its three values. Tests (RED first):
      `tests_fetcher/test_settle.py` (four unit tests and `test_a_loaded_page_with_a_heartbeat_settles_text_stable`, a synthetic
      page: static text and `fetch('/beat')` every 200 ms, which ended `deadline` at 10001 ms before the change).
+263. **A link prefetch never holds the settle wait (fetcher; D106 run 3 point 3, trilix a89d9aec).** Decision 260 (#53) did
+     not change the two run-3 pages: on dev they still ended `deadline` at 10002 ms. The fetcher now logs one
+     `settle-deadline` line when the wait hits its cap (README_FETCHER, Render until loaded; never signed, no URL or host). It
+     named the requests that held both pages: four of type Script, priority VeryLow, initiator other, no headers, 0 bytes,
+     open about 11 s, while every egress proxy tunnel was established. The captured HTML declares 208
+     `<link rel="prefetch" as="script" fetchpriority="low">` and a speculation-rules block. Chromium reports such a prefetch
+     as type Script, so the type rule (`UNCOUNTED_TYPES`, which has Prefetch) did not catch it; it gives every link prefetch
+     the priority VeryLow, which no request that loads this page's data has. `sandbox.counted(e)`: a request counts only
+     when its type is counted and its priority is not VeryLow (open requests, the network-quiet clock and the deadline log
+     alike). A slow data API (Fetch or XHR, priority High) still holds the capture to its cap, so decision 250's D106 case is
+     unchanged. Tests (RED first): `tests_fetcher/test_settle.py`
+     `test_a_link_prefetch_that_never_answers_does_not_hold_the_capture` (a fixture page with one prefetch that hangs 14 s
+     ended `deadline` at 10001 ms before the change) and `test_a_very_low_priority_request_is_not_counted`.

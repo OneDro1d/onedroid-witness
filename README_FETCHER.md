@@ -89,7 +89,10 @@ open, and ends on the first of:
   "net_quiet_ms", "settle_ms"}` line (at most 20 open requests, oldest first, never a URL or host). It is not signed: the
   manifest's `render` stays `{settled_by, settle_ms}`.
 
-Requests of type EventSource, WebSocket, Ping, CSPViolationReport, Media, Prefetch and Manifest are not counted.
+Requests of type EventSource, WebSocket, Ping, CSPViolationReport, Media, Prefetch and Manifest are not counted, and neither
+is any request of priority VeryLow: Chromium gives that to every `<link rel="prefetch">`, and reports one with `as="script"`
+as type Script (D106 run 3: a page declaring 208 of them ended `deadline` because a few never answered; README_CLAIM decision
+263). A prefetch is for a later navigation, never this page's data.
 `settle_ms` is how long the wait took, from `load`. A static page settles at the floor, about 3 s.
 
 What the label does and does not prove. `network-idle` says that for that moment nothing was open and the text had not

@@ -276,6 +276,15 @@ SHORT_REQUEST_MS = 1000
 BUSY_STABLE_MS = 6000
 # resource types that are long-lived or never carry the page's text: not counted as open requests
 UNCOUNTED_TYPES = frozenset({"EventSource", "WebSocket", "Ping", "CSPViolationReport", "Media", "Prefetch", "Manifest"})
+# D106 run 3 (4 Dec 2026, README_CLAIM decision 263): Chromium reports a <link rel="prefetch" as="script"> as type Script, so
+# the type alone does not tell it; it gives every link prefetch the priority VeryLow, which nothing that loads this page's data
+# has. A prefetch is for a later navigation: not counted, whatever its type.
+UNCOUNTED_PRIORITY = "VeryLow"
+
+
+def counted(e):
+    """Whether a request can hold the settle wait: not a long-lived or never-data type, and not a link prefetch (VeryLow)."""
+    return e.get("type") not in UNCOUNTED_TYPES and e.get("priority") != UNCOUNTED_PRIORITY
 # counted request types that can carry the page's data: while one is open the capture never ends text-stable
 DATA_TYPES = frozenset({"XHR", "Fetch", "Script", "Document", "Other"})
 SETTLED_BY = ("network-idle", "text-stable", "deadline")
@@ -367,13 +376,13 @@ class Recorder:
             self.chain.append(entry["url"])
 
     def _net(self, e):
-        if e.get("type") not in UNCOUNTED_TYPES:
+        if counted(e):
             self.net_at = time.monotonic()
 
     def open_ms(self, now):
         """(ms open, CDP resource type) of each counted request still open (a missing type counts as Other)."""
         return [(int((now - e["t0"]) * 1000), e.get("type") or "Other") for e in self.req.values()
-                if not e["finished"] and not e["failed"] and e.get("type") not in UNCOUNTED_TYPES]
+                if not e["finished"] and not e["failed"] and counted(e)]
 
     def open_detail(self, now, page_host, limit=20):
         """Why a capture ended on its deadline, for the log only (never signed, never a URL or host): [type, ms open,
@@ -387,7 +396,7 @@ class Recorder:
                  e.get("response") is not None, int(e.get("bytes") or 0), e.get("id") in self.sent,
                  e.get("priority"), e.get("initiator")]
                 for e in self.req.values()
-                if not e["finished"] and not e["failed"] and e.get("type") not in UNCOUNTED_TYPES]
+                if not e["finished"] and not e["failed"] and counted(e)]
         return sorted(rows, key=lambda r: -r[1])[:limit]
 
     def on_extra(self, p):
