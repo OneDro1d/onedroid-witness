@@ -41,6 +41,7 @@ class FakeRpc:
     def __init__(self):
         self.txs, self.blocks, self.receipts, self.calls, self.error = {}, {}, {}, [], None
         self.chain_id = 84532  # D6: eth_chainId answers this (base-sepolia; a test of a base anchor sets 8453)
+        self.eth_calls = {}  # seal charge: (to lowercased, data) -> the hex result of eth_call (any block); unknown is an RPC error
         outer = self
 
         class H(http.server.BaseHTTPRequestHandler):
@@ -66,6 +67,10 @@ class FakeRpc:
                     body = {"jsonrpc": "2.0", "id": req["id"], "result": outer.receipts.get(req["params"][0])}
                 elif req["method"] == "eth_chainId":
                     body = {"jsonrpc": "2.0", "id": req["id"], "result": hex(outer.chain_id)}
+                elif req["method"] == "eth_call" and (req["params"][0].get("to", "").lower(),
+                                                      req["params"][0].get("data")) in outer.eth_calls:
+                    body = {"jsonrpc": "2.0", "id": req["id"],
+                            "result": outer.eth_calls[(req["params"][0]["to"].lower(), req["params"][0]["data"])]}
                 else:
                     body = {"jsonrpc": "2.0", "id": req["id"], "error": {"code": -32601, "message": "no such method"}}
                 data = b"<html>not json</html>" if body is None else json.dumps(body).encode()
