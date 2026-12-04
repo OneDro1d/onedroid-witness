@@ -48,25 +48,44 @@ def test_network_just_went_quiet_waits():
 
 def test_a_slow_data_request_holds_the_capture_even_when_the_text_is_stable():
     # the D106 case: placeholder zeros on screen, the data request still open after 6 s
-    assert decide(elapsed_ms=6000, open_ms=[6000], net_quiet_ms=6000, text_quiet_ms=6000) is None
+    assert decide(elapsed_ms=6000, open_ms=[(6000, "Fetch")], net_quiet_ms=6000, text_quiet_ms=6000) is None
 
 
-def test_only_long_lived_requests_open_and_stable_text_is_text_stable():
-    # a long-poll or stream that never ends: once every open request is long-lived and the text has not moved, it is done
-    assert decide(elapsed_ms=8000, open_ms=[sandbox.LONG_REQUEST_MS + 100], net_quiet_ms=8000,
+def test_a_data_request_older_than_the_long_request_window_is_never_text_stable():
+    # trilix's holdout on #31: an API answering at 8.5 s (or never) looked like a long poll and the capture said text-stable
+    # over the zeros. A fetch, XHR, script, document or unclassified request still open keeps the capture going to its cap.
+    for t in sorted(sandbox.DATA_TYPES):
+        assert decide(elapsed_ms=9000, open_ms=[(sandbox.LONG_REQUEST_MS + 2000, t)], net_quiet_ms=9000,
+                      text_quiet_ms=9000) is None, t
+        assert decide(elapsed_ms=10000, cap_ms=10000, open_ms=[(10000, t)], net_quiet_ms=10000,
+                      text_quiet_ms=10000) == "deadline", t
+
+
+def test_only_long_open_non_data_requests_and_stable_text_is_text_stable():
+    # an image or font that never finishes cannot fill the page's text: once it is long-lived and the text has not moved
+    assert decide(elapsed_ms=8000, open_ms=[(sandbox.LONG_REQUEST_MS + 100, "Image")], net_quiet_ms=8000,
                   text_quiet_ms=sandbox.TEXT_STABLE_MS + 100) == "text-stable"
 
 
+def test_a_data_request_beside_a_long_image_still_holds():
+    assert decide(elapsed_ms=9000, open_ms=[(9000, "Image"), (8500, "XHR")], net_quiet_ms=8500,
+                  text_quiet_ms=9000) is None
+
+
 def test_long_lived_request_but_text_moving_waits():
-    assert decide(elapsed_ms=8000, open_ms=[9000], net_quiet_ms=8000, text_quiet_ms=500) is None
+    assert decide(elapsed_ms=8000, open_ms=[(9000, "Image")], net_quiet_ms=8000, text_quiet_ms=500) is None
 
 
 def test_mixed_open_requests_wait_for_the_young_one():
-    assert decide(elapsed_ms=8000, open_ms=[9000, 1500], net_quiet_ms=1500, text_quiet_ms=8000) is None
+    assert decide(elapsed_ms=8000, open_ms=[(9000, "Image"), (1500, "Image")], net_quiet_ms=1500, text_quiet_ms=8000) is None
+
+
+def test_data_types():
+    assert sandbox.DATA_TYPES == frozenset({"XHR", "Fetch", "Script", "Document", "Other"})
 
 
 def test_the_cap_is_deadline():
-    assert decide(elapsed_ms=10000, cap_ms=10000, open_ms=[3000], text_quiet_ms=100) == "deadline"
+    assert decide(elapsed_ms=10000, cap_ms=10000, open_ms=[(3000, "Image")], text_quiet_ms=100) == "deadline"
 
 
 def test_settled_beats_deadline_on_the_same_tick():
@@ -146,15 +165,58 @@ def test_static_page_settles_fast(site_factory):
 
 
 @pytest.mark.integration
-def test_long_poll_page_is_text_stable(site_factory):
-    """A request that never answers within the capture (a long poll) and text that does not move: text-stable."""
+def test_a_slow_image_after_load_with_stable_text_is_text_stable(site_factory):
+    """An image that never finishes (started after load, so it does not hold `load`) cannot fill the page's text: once it
+    is long-lived and the text has not moved, text-stable."""
     need_sandbox()
-    body = "<h1>Live</h1><p>Visitors today: 314</p><script>fetch('/poll').catch(() => {});</script>"
-    site = site_factory({"/": page(body), "/poll": (200, {"Content-Type": "text/plain"}, hang(14))})
+    body = ("<h1>Live</h1><p>Visitors today: 314</p><script>window.addEventListener('load', () => {"
+            " const i = new Image(); i.src = '/slow.png'; document.body.appendChild(i); });</script>")
+    site = site_factory({"/": page(body), "/slow.png": (200, {"Content-Type": "image/png"}, hang(14))})
     res = fixture_capture(site, "/")
     render = res.manifest["render"]
     assert render["settled_by"] == "text-stable", render
     assert "314" in res.files["rendered.html"].decode()
+
+
+@pytest.mark.integration
+def test_an_api_answering_at_8_5_s_is_waited_for(site_factory):
+    """trilix's holdout on #31: an API answering at 8.5 s (after LONG_REQUEST_MS, 7 s) ended the capture as text-stable at
+    ~7 s over the zeros. Inside the settle cap the capture waits for it and ends network-idle with the numbers."""
+    need_sandbox()
+    site = site_factory({"/": page(BROWSER_BUILT),
+                         "/api/stats": (200, {"Content-Type": "application/json"},
+                                        slow_json(8.5, {"downloads": 48213, "stars": 977}))})
+    res = fixture_capture(site, "/")
+    render = res.manifest["render"]
+    html = res.files["rendered.html"].decode()
+    assert render["settled_by"] == "network-idle", render
+    assert "48213" in html and "977" in html
+
+
+@pytest.mark.integration
+def test_an_api_slower_than_the_long_request_window_ends_on_deadline_not_text_stable(site_factory):
+    """trilix's holdout on #31: the data API answers at 8.5 s, after LONG_REQUEST_MS (7 s) and after the settle cap left
+    once `load` and the capture's reserve are taken. The capture must not say the page loaded: deadline, with the zeros
+    (which judge.supports 1.7.0 then holds back as page-not-loaded)."""
+    need_sandbox()
+    site = site_factory({"/": page(BROWSER_BUILT),
+                         "/api/stats": (200, {"Content-Type": "application/json"},
+                                        slow_json(14.0, {"downloads": 48213, "stars": 977}))})
+    res = fixture_capture(site, "/")
+    render = res.manifest["render"]
+    assert render["settled_by"] == "deadline", render
+    assert "48213" not in res.files["rendered.html"].decode()
+
+
+@pytest.mark.integration
+def test_a_fetch_long_poll_ends_on_deadline(site_factory):
+    """A fetch that never answers looks exactly like a slow data request, so it is treated as one: deadline, never
+    text-stable (an EventSource or WebSocket stream is not counted at all)."""
+    need_sandbox()
+    body = "<h1>Live</h1><p>Visitors today: 314</p><script>fetch('/poll').catch(() => {});</script>"
+    site = site_factory({"/": page(body), "/poll": (200, {"Content-Type": "text/plain"}, hang(14))})
+    res = fixture_capture(site, "/")
+    assert res.manifest["render"]["settled_by"] == "deadline", res.manifest["render"]
 
 
 @pytest.mark.integration
