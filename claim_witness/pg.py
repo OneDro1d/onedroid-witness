@@ -264,8 +264,11 @@ class PostgresStorage(Storage):
         self._q("UPDATE signing_log SET account = NULL WHERE seq = %s", (int(seq),))
 
     def uncharged_rows(self, limit):
-        rows = self._q("SELECT seq, payload_id, predicate_type, at, leaf, batch_id, tier, account FROM signing_log "
-                       "WHERE account IS NOT NULL AND batch_id IS NOT NULL ORDER BY seq LIMIT %s", (int(limit),), fetch="all")
+        # trilix 081fd49e: a pending batch is left out here, so its rows never fill the sweep's window
+        rows = self._q("SELECT l.seq, l.payload_id, l.predicate_type, l.at, l.leaf, l.batch_id, l.tier, l.account "
+                       "FROM signing_log l JOIN batches b ON b.id = l.batch_id "
+                       "WHERE l.account IS NOT NULL AND b.state <> 'pending' ORDER BY l.seq LIMIT %s", (int(limit),),
+                       fetch="all")
         return [dict(zip(("seq", "payload_id", "predicate_type", "at", "leaf", "batch_id", "tier", "account"), r)) for r in rows]
 
     def put_seal_charge(self, charge_id, record_id, batch_id, envelope, at):

@@ -2919,3 +2919,13 @@ Secret) is loom-armarium's.
      (`python3 -m claim_witness.vectors.seal_charge --write` / `--check`), one statement signed by the vector key, the key list
      it verifies under, the public key and the PAE bytes in hex. Tests (RED first): `tests_claim/test_seal_charge_feed.py`
      (also run on Postgres by `tests_claim/test_seal_charge_pg.py`), `tests_claim/test_seal_charge_vector.py`.
+259. **A pending batch never holds up the seal charge (trilix 081fd49e, the review of decision 258).** The sweep's read of up
+     to 500 rows (decision 258 (2)) now leaves out rows whose batch is still pending, in the storage query itself (Postgres:
+     a join on `batches`, `state <> 'pending'`), instead of reading them and skipping them in Python. Before, a pending batch
+     holding more than 500 charged rows filled every tick's window, so no later batch was charged until it left pending. The
+     sweep still skips a pending batch itself (a batch can change state between the read and the charge). The rotation's 422
+     for an unknown field now lists `sealers?` beside `reason?` and `revoke?` (W-9 had added the field, not the text). Tests
+     (RED first): `test_a_pending_batch_never_holds_up_a_later_anchored_one` and `test_uncharged_rows_leave_out_pending_batches`
+     in `tests_claim/test_seal_charge_feed.py` (memory and Postgres), `test_an_unknown_field_is_refused_and_the_answer_names_sealers`
+     in `tests_claim/test_key_list_sealers.py`; the storage contract in `tests_claim/test_seal_charge_pg.py` now expects a
+     pending batch's rows to be left out until the batch is anchored.

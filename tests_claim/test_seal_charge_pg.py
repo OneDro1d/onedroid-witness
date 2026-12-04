@@ -46,6 +46,8 @@ class Contract:
                         "notary": None, "state": "pending", "created_at": 9},
                        [{"seq": s1, "payload_id": "a" * 64, "leaf_index": 0, "path": []},
                         {"seq": s2, "payload_id": "b" * 64, "leaf_index": 1, "path": []}])
+        self.assertEqual(st.uncharged_rows(10), [])  # decision 259: a pending batch is left out
+        st.update_batch("d" * 64, state="anchored")
         rows = st.uncharged_rows(10)
         self.assertEqual([(r["seq"], r["account"], r["batch_id"]) for r in rows], [(s1, "acct_a", "d" * 64), (s2, "acct_b", "d" * 64)])
         self.assertEqual(len(st.uncharged_rows(1)), 1)

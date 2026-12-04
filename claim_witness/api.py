@@ -41,7 +41,7 @@ M-20261128-SIGNER-KEYS (README_CLAIM.md "Agent keys, action receipts and witness
     GET    /v1/agent-keys/{id}/actions        owner: the key's register and revoke receipts
     GET    /v1/records/{id}/actions           the record's signed action receipts (reader rule of GET /v1/records/{id})
     GET    /v1/admin/witness-keys             operator: the witness agent type, its current key and key list
-    POST   /v1/admin/witness-keys/rotate      operator: a new witness key made inside the signer {reason?, revoke?}
+    POST   /v1/admin/witness-keys/rotate      operator: a new witness key made inside the signer {reason?, revoke?, sealers?}
     GET    /v1/seal-charges?after&limit       operator: the signed seal-charge statements, oldest first (decision 258)
     X-OneDroid-Agent (or the JSON body field `agent`): the agent block on checks, observe, keep, shares, share revoke, takedown,
     delete and delete-evidence; never logged.
