@@ -2678,3 +2678,18 @@ Secret) is loom-armarium's.
      template example in a real page, or the word "loading" in a long one, is judged as before; an observation from an older
      fetcher (no `render`) is decided on its text alone. The six 1.6.0 prompts are renamed 1.7.0 byte for byte (their
      sha256 are pinned in the test). Tests (RED first): `tests_claim/test_page_not_loaded.py`.
+251. **The judge can be shown the screenshot (judge.supports 1.8.0, library 1.21.0; brief witness-render-video-2026-12-04
+     part 3).** Opt-in with `options.screenshot: true` (a plain call; refused with `options.cascade`, 422 invalid-options).
+     Each observation's `screenshot.png` is cut to its top 2000 rows (`judge_supports.screenshot_for_model`, pure: the
+     scanline stream is truncated and IHDR/IDAT/IEND written again, so the pixels are never re-encoded and the cut's rows
+     are the observation's own first rows; an interlaced or non-truecolour 8-bit PNG taller than that, or a file that is not
+     a PNG, is not sent) and goes after the text, as an `image_url` data-URL part of the user message, to every chat model
+     the models file marks `"images": true` (chat only; a decision model, the exception check and an unmarked model get the
+     text alone, byte for byte as 1.7.0). The consent rule is the text's: a private claim needs `options.allow_provider`.
+     Quotes are verified against the visible text exactly as before: an image is never a place a quote can point into, so
+     the screenshot helps a model read the page and never replaces its text. The record says what was sent and to whom:
+     `judgment.screenshot {items: [{source, sha256, rows}], models: [ids]}` (empty lists when nothing was sent or no model
+     was asked) and `options_used.screenshot: true`. The image tokens are in each run's `usage.cost`, so the per-claim
+     price (decision 241) includes them; an unlisted model's over-cap estimate does not count them. Without the option
+     every request and record is 1.7.0's but the version. The six 1.7.0 prompts are renamed 1.8.0 byte for byte. Tests (RED
+     first): `tests_claim/test_judge_screenshot.py`.

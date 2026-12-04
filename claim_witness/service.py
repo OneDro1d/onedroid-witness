@@ -58,7 +58,8 @@ CLAIM_KEYS = {"method", "method_major", "params", "assertion", "statement"}
 OBJECT_KEYS = {"slot", "kind", "sha256", "media_type", "name", "content_b64"}
 AGENT_KEYS = {"agent_key_id", "agent_sig", "nonce", "agent_time"}
 OPTION_KEYS = {"keep", "visibility", "keep_evidence_days", "allow_provider", "accept_untrusted", "panel", "wait", "models",
-               "billing", "second_question", "writer", "claim_source", "cascade"}
+               "billing", "second_question", "writer", "claim_source", "cascade",
+               "screenshot"}  # judge.supports 1.8.0: send each observation's screenshot to the models marked images
 WRITER_KEYS = {"vendor", "model"}  # options.writer (brief-gaps W1b): who made the model that wrote the claim
 # W1b (trilix's holdout d176d293): plain names callers send -> the OpenRouter id prefixes the panel's models carry. Applied to
 # the vendor, to the part of writer.model before "/", and to a bare model name's family (its first word).
@@ -891,6 +892,8 @@ class Witness:
                             "models": used}
             if p.options["second_question"]:  # 1.2.0: only when asked, so a plain check's record is as before
                 options_used["second_question"] = True
+            if p.options["screenshot"]:  # 1.8.0: only when asked
+                options_used["screenshot"] = True
             if p.options["writer"] is not None:  # W1b: only when stated
                 options_used["writer"] = dict(p.options["writer"])
             if p.options["claim_source"] is not None:  # 1.3.0 (D122): only when stated
@@ -1005,6 +1008,16 @@ class Witness:
             j = self.cfg.judge.no_run(statement, u.reason, len(p.evidence), count, require, **sq)
         else:
             j = None
+        shot_items, shots = [], []  # 1.8.0 (options.screenshot): what is sent, and the PNG bytes in that order
+        if p.options["screenshot"] and j is None:
+            for i, ent in enumerate(entries):
+                if isinstance(ent, dict) and ent.get("kind") == "observation":
+                    cut = judge_supports.screenshot_for_model((ent.get("files") or {}).get("screenshot.png"))
+                    if cut is not None:
+                        shots.append(cut[0])
+                        shot_items.append({"source": i, "sha256": hashlib.sha256(cut[0]).hexdigest(), "rows": cut[1]})
+        if shots:
+            skip = dict(skip, images=shots)
         if j is None and p.too_few:  # W1b: too few models left after the writer's vendor was dropped; nothing called or charged
             j = self.cfg.judge.no_run(statement, "model-unavailable", len(p.evidence), count, require, **sq)
         elif j is None:
@@ -1025,6 +1038,9 @@ class Witness:
                                                           "was called, nothing was signed or charged")
         if p.options["writer"] is not None:  # W1b: the record says the writer's vendor was kept out, and how many it dropped
             j["detail"] = dict(j["detail"], writer_vendor_excluded=True, writer_models_dropped=p.writer_dropped or 0)
+        if p.options["screenshot"]:  # 1.8.0: what was sent and which models saw it (none when no model was asked)
+            saw = j.get("saw_image") or []
+            j["judgment"] = dict(j["judgment"] or {}, screenshot={"items": shot_items if saw else [], "models": list(saw)})
         j = self._claim_source_note(p, entries, j)
         res = methods.Result(j["finding"], j["detail"], j["vars"], reason=j["reason"])
         return res, rec, j["judgment"], j["model_runs"], j["raw"]
@@ -1684,10 +1700,10 @@ class Witness:
                "wait": o.get("wait", self.cfg.default_wait), "models": o.get("models"), "billing": o.get("billing"),
                "second_question": o.get("second_question", False), "writer": self._writer(o["writer"]) if "writer" in o else None,
                "claim_source": self._claim_source(o["claim_source"]) if "claim_source" in o else None,
-               "cascade": o.get("cascade", False)}
+               "cascade": o.get("cascade", False), "screenshot": o.get("screenshot", False)}
         if "billing" in o and o["billing"] not in BILLING:
             raise WitnessError(422, "invalid-options", "options.billing: \"own-key\" (set by OneDroid) or absent")
-        for k in ("keep", "allow_provider", "accept_untrusted", "second_question", "cascade"):
+        for k in ("keep", "allow_provider", "accept_untrusted", "second_question", "cascade", "screenshot"):
             if not isinstance(out[k], bool):
                 raise WitnessError(422, "invalid-options", f"options.{k}: true or false")
         if out["visibility"] not in ("public", "private"):
@@ -1793,6 +1809,9 @@ class Witness:
         judge = self.cfg.judge
         if judge is None:
             raise WitnessError(503, "judge-not-configured", "this witness has no model backend; nothing was signed")
+        if p.options["screenshot"] and p.options["cascade"]:  # 1.8.0: the screenshot goes to a plain call's chat models only
+            raise WitnessError(422, "invalid-options", "options.screenshot is for a plain judge.supports call; send it without "
+                                                       "options.cascade")
         if p.options["cascade"]:
             return self._cascade_checks(p, raw_options)
         if "models" in raw_options:

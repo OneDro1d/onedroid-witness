@@ -31,8 +31,9 @@ from .result import Result
 # 1.5.0, a plain call's exception check is skipped when its model's maker is the writer's (D122 option 2: exception-check-skipped),
 # 1.19.0: judge.supports 1.6.0, one time limit for a whole call (not-run-deadline, judge-deadline, CHECK_DEADLINE, DEADLINE),
 # 1.20.0: judge.supports 1.7.0, a page that did not load is not judged (page-not-loaded: settle deadline, unfilled template,
-# loading placeholder)
-LIBRARY_VERSION = "1.20.0"
+# loading placeholder), 1.21.0: judge.supports 1.8.0, options.screenshot sends the observation's screenshot (its top 2000
+# rows, screenshot_for_model) to a chat model marked images
+LIBRARY_VERSION = "1.21.0"
 POSITIVE, NEGATIVE, NEUTRAL = "positive", "negative", "neutral"
 HEX_COMMIT = re.compile(r"^[0-9a-f]{7,40}$")
 MAX_QUOTE = 4000
