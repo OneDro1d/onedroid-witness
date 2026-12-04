@@ -748,8 +748,10 @@ tests run through the real witness API against it, on memory and on Postgres.
 
 CI runs this suite on every pull request (`.github/workflows/tests.yml`, job `claim`): the runner's own Postgres binaries
 through `WITNESS_TEST_PG_BIN`, with its distribution's pgvector package installed, and a step that fails the job if no
-`initdb` is found, so the Postgres tests cannot turn into green skips there. Tests that need something CI does not have
-(`WITNESS_TEST_PGVECTOR_URL`, the laptop fetcher mount) still skip with their reason.
+`initdb` is found, so the Postgres tests cannot turn into green skips there. The job also has a pgvector Postgres service
+(`WITNESS_TEST_PGVECTOR_URL`, for the index parity tests), tesseract (as `Dockerfile.claim`, for the real-OCR test) and the
+full history (`test_methods_archive` rebuilds each archived tarball from its commit). `tools/run_claim_tests.py` ends with
+one `skipped: <test>: <reason>` line per skipped test, or `skipped: none`, and the job fails unless it is `skipped: none`.
 
 ## Running it locally
 

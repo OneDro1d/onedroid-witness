@@ -62,9 +62,10 @@ resolved_ips` (the vetted addresses of the final host), `tls {version, leaf_sha2
 **Render until loaded** (`claim_fetcher/sandbox.py` `settle`, `settle_decision`). After `load` the capture does not wait a
 fixed time: every 250 ms it reads the visible text (`document.body.innerText`, its length and a hash) and the requests still
 open, and ends on the first of:
-- `network-idle`: no counted request open, none started or ended for 500 ms, and the visible text unchanged for 1 s (a
-  count-up animation after the data arrived, or a render deferred by a short timer, is waited out; text written after more
-  than 1 s of silence with no request open is not);
+- `network-idle`: no counted request open, none started or ended for 500 ms, the visible text unchanged for 1 s, and at
+  least 3 s since `load` (`NETWORK_IDLE_FLOOR_MS`; the cap, if `FETCHER_SETTLE_MS` is lower). A count-up animation after
+  the data arrived, or numbers a timer writes within 3 s of `load` with no request (dev record b9a94193, a 2.5 s timer,
+  was judged over its zeros before the floor), is waited out; text written later than that with no request open is not;
 - `text-stable`: the text unchanged for 3 s while every counted request still open has been open for at least 7 s and
   none of them can carry the page's data (an image or font that never finishes). A fetch, XHR, script, document or
   unclassified request still open, however old, keeps the capture going to its cap: a slow data API and a long poll look
@@ -72,12 +73,12 @@ open, and ends on the first of:
 - `deadline`: the settle time ran out: `FETCHER_SETTLE_MS` (default 10000), bounded by the capture's own 15 s.
 
 Requests of type EventSource, WebSocket, Ping, CSPViolationReport, Media, Prefetch and Manifest are not counted.
-`settle_ms` is how long the wait took, from `load`. A static page usually settles in about 1 s.
+`settle_ms` is how long the wait took, from `load`. A static page settles at the floor, about 3 s.
 
 What the label does and does not prove. `network-idle` says that for that moment nothing was open and the text had not
-moved for 1 s; it does not prove the page's data arrived. A page that starts its data request from a timer after more
-than 1 s of silence, with nothing open before it, is captured before the request (about 1 s, `network-idle`, data
-missing). `deadline` says the wait ran out: the text was still moving or a data request was still open (judge.supports
+moved for 1 s, at least 3 s after `load`; it does not prove the page's data arrived. A page that starts its data request,
+or writes its numbers, from a timer more than 3 s after `load`, with nothing open before it, is captured before that
+(`network-idle`, data missing), and placeholder values a page never replaces (`--`, zeros) look loaded. `deadline` says the wait ran out: the text was still moving or a data request was still open (judge.supports
 1.7.0 holds such a capture back as `page-not-loaded`). A page that polls with fetch/XHR without end therefore always ends
 `deadline`.
 

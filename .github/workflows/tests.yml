@@ -20,25 +20,43 @@ jobs:
     # tests_claim (every claim_witness method, the API, verify, vectors) ran only on laptops: the unittest job above runs
     # tests/ alone, so a green CI said nothing about claim_witness (trilix's review of #32, 4 Dec 2026).
     runs-on: ubuntu-latest
+    # the pgvector parity tests (test_search_vector.PgvectorParity) need a pgvector Postgres they can create databases on
+    services:
+      pgvector:
+        image: pgvector/pgvector:pg17
+        env:
+          POSTGRES_PASSWORD: ci-only-throwaway
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U postgres" --health-interval 2s --health-timeout 5s --health-retries 30
+    env:
+      WITNESS_TEST_PGVECTOR_URL: "postgresql://postgres:ci-only-throwaway@127.0.0.1:5432/postgres"
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0  # test_methods_archive rebuilds every archived tarball from its own commit
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - name: install the claim runtime (requirements-claim.txt) and pgvector for the runner's Postgres
+      - name: install the claim runtime (requirements-claim.txt), pgvector for the runner's Postgres, and tesseract (as Dockerfile.claim)
         run: |
           python3 -m pip install -r requirements-claim.txt
           bindir="$(dirname "$(ls /usr/lib/postgresql/*/bin/initdb | sort -V | tail -1)")"
           major="$(basename "$(dirname "$bindir")")"
           sudo apt-get update
-          sudo apt-get install -y "postgresql-${major}-pgvector"
+          sudo apt-get install -y "postgresql-${major}-pgvector" tesseract-ocr tesseract-ocr-eng
           echo "WITNESS_TEST_PG_BIN=${bindir}" >> "$GITHUB_ENV"
       - name: "the Postgres tests must run here, not skip (a runner without initdb must fail this job)"
         run: |
           python3 -c "import sys; sys.path.insert(0, '.'); from tests_claim.test_storage import pg_bin_dir; d = pg_bin_dir(); print('postgres bin', d); sys.exit(d is None)"
-      - name: "claim tests (offline - a local fake fetcher and fake models, a throwaway Postgres cluster)"
+      - name: "claim tests (offline - a local fake fetcher and fake models, a throwaway Postgres cluster, the pgvector service)"
         run: |
-          python3 tools/run_claim_tests.py
+          python3 tools/run_claim_tests.py 2> claim-stderr.txt || { tail -50 claim-stderr.txt; exit 1; }
+          tail -5 claim-stderr.txt
+      - name: "no claim test may skip in CI (each skip names what is missing; add it to this job instead)"
+        run: |
+          grep '^skipped: ' claim-stderr.txt
+          grep -qx 'skipped: none' claim-stderr.txt
   fetcher:
     # claim_fetcher came onto main with PR #27 (issue #23); its tests (README_FETCHER.md "Tests") ran only on a laptop.
     runs-on: ubuntu-latest
