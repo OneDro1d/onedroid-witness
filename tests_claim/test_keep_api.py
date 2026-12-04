@@ -142,6 +142,12 @@ class Wording(unittest.TestCase):
             with self.assertRaises(AssertionError, msg=note):
                 self.check({"ndim": {"note": note}})
 
+    def test_a_one_word_value_holding_a_forbidden_word_still_fails(self):
+        # trilix's review of #57: a value of letters only ("state": "erased") is a word a person reads, not a token
+        for obj in ({"body": "gone"}, {"state": "Erased"}, {"items": [{"dek": "gone"}]}):
+            with self.assertRaises(AssertionError, msg=str(obj)):
+                self.check(obj)
+
 
 class KeepCases(Base):
     def test_keep_public_record(self):
