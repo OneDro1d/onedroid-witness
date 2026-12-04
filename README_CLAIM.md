@@ -1400,8 +1400,9 @@ vector index off (<why>); semantic search ranks in Python`. Off (no pgvector, me
      unchanged. The bundle's `observations/<id>/{envelope.json, seal.json, disclosure.json?, files/<name>}` is read
      (`--observation DIR`, repeatable, takes the same folder for a single envelope). Each observation the record names (an
      `observation` item's `id`, a `url` item's `observations`, in the record's order) goes through the checks any observation
-     gets (signature, id, manifest digest, files against the manifest, `text.canonical.txt` recomputed from `rendered.html`, seal,
-     key validity) and only then are its manifest and its files, matched by name against the manifest, given to the method in the
+     gets (signature, id, manifest digest, files against the manifest, `text.canonical.txt` recomputed from `rendered.html` for
+     a page or `transcript.txt` for a `capture: video` observation, seal, key validity; an observation with neither, whose text
+     the witness derives from `response.body` (`observation.py`, the third source), still SKIPs `text-canonical`) and only then are its manifest and its files, matched by name against the manifest, given to the method in the
      shape the server gives it: `{slot, kind: observation, id, manifest, files}`, and for `page.live` `{slot, kind: url, url,
      attempts: [{observation}, ...]}` (decision 42's `observations` list is the attempts). The finding is compared with the
      record by `_compare` (finding, reason, outcome, detail, statement, limits).
