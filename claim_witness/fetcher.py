@@ -31,11 +31,13 @@ VIDEO_TIMEOUT_SLACK_S = 30
 # YouTube video URL method-not-applicable without calling the fetcher.
 YOUTUBE_NOTE = "youtube-needs-witness-apify-key"
 # a host is YouTube when it is one of these or ends with "." + one of them (www., m., music., gaming., youtube-nocookie.com)
-YOUTUBE_HOSTS = ("youtube.com", "youtube-nocookie.com", "youtu.be")
+YOUTUBE_HOSTS = ("youtube.com", "youtube-nocookie.com", "youtu.be", "youtubekids.com",
+                 "youtube.googleapis.com")  # the last two: yt-dlp's YouTube extractor takes them too (trilix, #38)
 
 
 def needs_witness_apify_key(url):
-    """True for a YouTube URL: the host is youtube.com, youtube-nocookie.com or youtu.be, or a subdomain of one of them."""
+    """True for a YouTube URL: the host is one of YOUTUBE_HOSTS (youtube.com, youtube-nocookie.com, youtu.be,
+    youtubekids.com, youtube.googleapis.com), or a subdomain of one of them."""
     try:
         host = (urllib.parse.urlsplit(url).hostname or "").lower().rstrip(".")
     except (ValueError, AttributeError):
