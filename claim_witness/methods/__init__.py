@@ -36,7 +36,8 @@ from .result import Result
 # capture: video observation's frames (at most 8, evenly spaced, JPEG up to 1,000,000 bytes, frames_for_model) as image/jpeg,
 # 1.23.0: judge.supports 1.10.0, a frame is sent only whole (ends FF D9) and of at least 1000 bytes (whole_frame), and each
 # image sent is preceded by a text label, "evidence N, video frame at M:SS" or "evidence N, screenshot" (image_label)
-LIBRARY_VERSION = "1.24.0"
+# 1.25.0: record.valid and record.disclose 1.4.0, Base mainnet ("base", 8453) is a public chain beside base-sepolia (D6)
+LIBRARY_VERSION = "1.25.0"
 POSITIVE, NEGATIVE, NEUTRAL = "positive", "negative", "neutral"
 HEX_COMMIT = re.compile(r"^[0-9a-f]{7,40}$")
 MAX_QUOTE = 4000
@@ -263,14 +264,14 @@ METHODS = {
         "Proves which account key or platform account published the post, not who controls the account. The post time is the "
         "author's own claim.", post_by_author.run, _handle_params, determinism="observed"),
     "record.valid": Method(
-        "record.valid", 1, "1.3.0", NO_PARAMS, {"record": ("record",), "key_list": ("object",)},
+        "record.valid", 1, "1.4.0", NO_PARAMS, {"record": ("record",), "key_list": ("object",)},
         {True: "Record {id} is validly signed under key list {key_list_sha} and sealed.",
          False: "Record {id} is not validly signed under key list {key_list_sha} and sealed."},
         {"record-valid": POSITIVE, "record-invalid": NEGATIVE},
         "Checks signature, key validity and seal under the given key list only, not the record's content.",
         record_valid.run, _no_params),
     "record.disclose": Method(
-        "record.disclose", 1, "1.3.0", NO_PARAMS, {"record": ("record",), "disclosure": ("object",)},
+        "record.disclose", 1, "1.4.0", NO_PARAMS, {"record": ("record",), "disclosure": ("object",)},
         {True: "Record {id}, {sealed}, had the content shown here.", False: None},
         {"disclosed": POSITIVE},
         "Publishes an earlier private record unchanged. No new check was made.", record_disclose.run, _no_params),

@@ -147,7 +147,7 @@ def keylist_init(storage, seed, key_id, witness_id, clock=time.time, batch_inter
     return _keylist_envelope(storage, pred, [(key_id, seed)], now)
 
 
-SEALER_CHAINS = ("base-sepolia", "lab-qbft")
+SEALER_CHAINS = ("base-sepolia", "base", "lab-qbft")  # D6: base (Base mainnet, 8453), so a rotation can name its sealer
 SEALER_FIELDS = {"chain", "address", "valid_from", "valid_to"}
 MAX_SEALERS = 16
 
@@ -163,7 +163,7 @@ def _utc_text(v):
 
 def check_sealers(sealers):
     """W-9: the key list's `sealers`, who may send an anchor transaction and when. A list (at most 16) of exactly
-    {chain, address, valid_from, valid_to}: chain base-sepolia or lab-qbft, address 0x + 40 lowercase hex, valid_from a UTC
+    {chain, address, valid_from, valid_to}: chain base-sepolia, base or lab-qbft, address 0x + 40 lowercase hex, valid_from a UTC
     time YYYY-MM-DDTHH:MM:SSZ, valid_to null or such a time not before valid_from. Answers a copy; Refused otherwise."""
     if not isinstance(sealers, list) or len(sealers) > MAX_SEALERS:
         raise Refused(f"sealers: a list of at most {MAX_SEALERS} entries")

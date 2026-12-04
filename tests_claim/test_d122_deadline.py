@@ -66,7 +66,7 @@ def env_for(fake, d, deadline=None, cascade=None, check=CHECK):
 class Versions(unittest.TestCase):
     def test_versions(self):
         self.assertEqual(js.VERSION, "1.11.0")
-        self.assertEqual(methods.LIBRARY_VERSION, "1.24.0")
+        self.assertEqual(methods.LIBRARY_VERSION, "1.25.0")
 
     def test_the_new_null_reason_is_known(self):
         self.assertIn("judge-deadline", schemas.NULL_REASONS)

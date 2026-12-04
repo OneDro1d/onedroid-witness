@@ -109,7 +109,7 @@ class Decision(unittest.TestCase):
 
     def test_versions_and_reason(self):
         self.assertEqual(js.VERSION, "1.11.0")
-        self.assertEqual(methods.LIBRARY_VERSION, "1.24.0")
+        self.assertEqual(methods.LIBRARY_VERSION, "1.25.0")
         self.assertIn("page-not-loaded", schemas.NULL_REASONS)
         self.assertEqual(js.PAGE_NOT_LOADED, "page-not-loaded")
         for f in (js.PROMPT_FILE, js.SECOND_QUESTION_FILE, js.EXCEPTION_PROMPT_FILE, js.STAGE_PROMPT_FILE,

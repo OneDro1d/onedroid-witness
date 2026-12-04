@@ -140,7 +140,7 @@ class Config:
                  notary=None, armarium=None, ndim_case=None, ndim_store_evidence=False, batch_interval_s=3600,
                  batch_max_leaves=100000, sealer_poll_s=30, link_base="https://evidence.onedroid.ai", operator_accounts=None,
                  embedder=None, notary_own=None, keyword_denylist=None, image_text=None, blobs=None, blob_recovery_days=7,
-                 blob_keep_db_copy=False):
+                 blob_keep_db_copy=False, receipts=None):
         if not attempt_key or len(attempt_key) < 32:
             raise ValueError("attempt_key: at least 32 bytes")
         if not master_key or len(master_key) < 32:
@@ -176,6 +176,9 @@ class Config:
         # own model key (C2): the notary client for own batches (profile WITNESS_NOTARY_OWN_PROFILE, lab-qbft only), or None:
         # own batches then close unanchored. The sealer never sends an own batch to `notary` (hash/1).
         self.notary_own = notary_own
+        # D6 seal charge input (trilix 3f13d5de): a receipts.ReceiptReader (WITNESS_CHAIN_RPC), or None: landed anchors then
+        # carry no receipt. The sealer adds each landed public anchor's receipt to the stored notary result.
+        self.receipts = receipts
         if armarium is not None and not ndim_case:
             raise ValueError("ndim_case: the case the owners' chains are created under is required with an armarium client")
         self.ndim_store_evidence = bool(ndim_store_evidence)
@@ -419,7 +422,7 @@ class Witness:
         return {"witness_id": self.cfg.witness_id, "key_list_seq": latest["seq"], "key_list": latest["envelope"],
                 "key_list_sha256": latest["sha256"], "batch_interval_s": self.cfg.batch_interval_s,
                 "sealers": pred.get("sealers", []), "trust_list": list(self.cfg.trust_list),
-                "seal": {"profile": "hash/1", "notary": self.cfg.notary is not None, "batch_max_leaves": self.cfg.batch_max_leaves,
+                "seal": {"profile": getattr(self.cfg.notary, "profile", None) or "hash/1", "notary": self.cfg.notary is not None, "batch_max_leaves": self.cfg.batch_max_leaves,
                          "leaf": "H(0x00 || payload)", "tree": "RFC 9162 section 2.1",
                          "over": "sha256:H(canonical signed batch header)"},
                 "ndim": {"configured": self.cfg.armarium is not None, "store_evidence": self.cfg.ndim_store_evidence}}

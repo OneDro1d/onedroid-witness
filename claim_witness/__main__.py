@@ -11,8 +11,12 @@
            (match.screenshot). B3: WITNESS_BATCH_INTERVAL_S (3600), WITNESS_BATCH_MAX_LEAVES (100000), WITNESS_SEALER
            (1; 0 runs no sealer in this process), WITNESS_SEALER_POLL_S (30), WITNESS_NOTARY_URL, WITNESS_NOTARY_TOKEN_FILE,
            WITNESS_NOTARY_CA_FILE, WITNESS_NOTARY_TIMEOUT_S (no token file: batches are closed but never anchored),
-           WITNESS_NOTARY_OWN_PROFILE (hash/1-own; "" or off: own-key batches close unanchored; hash/1 is refused),
+           WITNESS_NOTARY_PROFILE (hash/1: lab-qbft + Base Sepolia; prod hash/1-base: lab-qbft + Base mainnet, D6),
+           WITNESS_NOTARY_OWN_PROFILE (hash/1-own; "" or off: own-key batches close unanchored; hash/1 or the public
+           profile is refused),
            WITNESS_NOTARY_OWN_TOKEN_FILE (required for own anchoring; unset: own-key batches close unanchored),
+           WITNESS_CHAIN_RPC (CHAIN=URL comma list for base and base-sepolia: each landed public anchor's receipt, gas and
+           l1 fee in wei, is kept with the seal, D6 seal charge input; unset: no receipts),
            ARMARIUM_URL, ARMARIUM_TOKEN_FILE, ARMARIUM_CA_FILE, ARMARIUM_CASE (no URL: nothing is written to n-dim),
            NDIM_STORE_EVIDENCE (0), WITNESS_LINK_BASE (https://evidence.onedroid.ai), WITNESS_OPERATOR_ACCOUNTS (comma list).
            B7: WITNESS_EMBEDDER_URL (an OpenAI-compatible /v1/embeddings endpoint; unset: GET /v1/search mode=semantic answers
@@ -60,7 +64,7 @@ def _auth(env):
 def run_api(env, signer_client, storage, attempt_key, master_key):
     import shutil
 
-    from . import api, blobs, browse, dns, fetcher, judge, ndim, notary, search, service, transcribe
+    from . import api, blobs, browse, dns, fetcher, judge, ndim, notary, receipts, search, service, transcribe
     log = lambda line: print(line, flush=True)  # noqa: E731
     armarium, case = ndim.from_env(env)
     cfg = service.Config(witness_id=env.get("WITNESS_ID") or "witness:onedroid", attempt_key=attempt_key, master_key=master_key,
@@ -84,7 +88,7 @@ def run_api(env, signer_client, storage, attempt_key, master_key):
                          embedder=search.embedder_from_env(env), keyword_denylist=browse.denylist_from_env(env),
                          image_text=transcribe.from_env(env, log=log), blobs=blobs.from_env(env, log=log),
                          blob_recovery_days=int(env.get("WITNESS_BLOB_RECOVERY_DAYS") or 7),
-                         blob_keep_db_copy=blobs.keep_db_copy_from_env(env))
+                         blob_keep_db_copy=blobs.keep_db_copy_from_env(env), receipts=receipts.from_env(env))
     print(f"claim-witness: fetcher {'configured' if cfg.fetcher else 'not configured (url evidence answers 503)'}; "
           f"match.screenshot {'ready' if cfg.image_digest and cfg.tesseract_bin else 'unavailable (needs WITNESS_IMAGE_DIGEST and tesseract)'}; "
           f"match.image-text {('transcribes with ' + ', '.join(m.id for m in cfg.image_text.models)) if cfg.image_text else 'unavailable (needs WITNESS_IMAGE_TEXT_MODELS_FILE)'}",
@@ -93,7 +97,8 @@ def run_api(env, signer_client, storage, attempt_key, master_key):
           f"n-dim {('claimant chain per owner under case ' + case) if armarium else 'not configured (nothing is written)'}"
           f"{' with kept evidence' if armarium and cfg.ndim_store_evidence else ''}", flush=True)
     print(f"claim-witness: own-key batches "
-          f"{('notarized with profile ' + cfg.notary_own.profile) if cfg.notary_own else 'close unanchored (no own notary profile)'}",
+          f"{('notarized with profile ' + cfg.notary_own.profile) if cfg.notary_own else 'close unanchored (no own notary profile)'}; "
+          f"anchor receipts {('read on ' + ', '.join(cfg.receipts.chains)) if cfg.receipts else 'not read (no WITNESS_CHAIN_RPC)'}",
           flush=True)
     witness = service.Witness(storage, signer_client, cfg)
     print(search.vector_start(storage, env), flush=True)  # decision 224: before the backfills, so their writes fill the index

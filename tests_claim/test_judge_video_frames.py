@@ -275,7 +275,7 @@ class VideoRecord(_Witness):
 
     def test_versions(self):
         self.assertEqual(js.VERSION, "1.11.0")
-        self.assertEqual(methods.LIBRARY_VERSION, "1.24.0")
+        self.assertEqual(methods.LIBRARY_VERSION, "1.25.0")
 
 
 class MixedRecord(_Witness):

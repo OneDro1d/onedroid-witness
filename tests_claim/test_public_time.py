@@ -1,7 +1,7 @@
 """P5 public time, two dates (pin spec D107 P5, test T5; design: onedroid-claims-verification-notepad
 designs/2026-12-02-p5-public-time.md @ad82d5b, accepted by trilix).
 
-- A record's time is the earliest landed anchor on a PUBLIC chain (recordcheck.PUBLIC_CHAINS == {verify.CHAIN}, Base Sepolia),
+- A record's time is the earliest landed anchor on a PUBLIC chain (recordcheck.PUBLIC_CHAINS == verify.PUBLIC_CHAINS: Base Sepolia, and Base mainnet since D6),
   never a chain we run (lab-qbft): the server, the record view and witness-verify give the same time.
 - An own-only seal (lab-qbft) has no public time: the view says no_public_time, witness-verify prints an INFO, record.valid
   1.1.0 gives `anchored-own`, record.disclose 1.1.0 says "with no public time". Key validity of such a record is judged at the
@@ -37,7 +37,7 @@ def seal(anchors, state="anchored", status="landed"):
 
 class Rule(unittest.TestCase):
     def test_public_chains_are_the_verifiers_chain(self):
-        self.assertEqual(recordcheck.PUBLIC_CHAINS, frozenset({verify.CHAIN}))
+        self.assertEqual(recordcheck.PUBLIC_CHAINS, frozenset(verify.PUBLIC_CHAINS))  # D6: base-sepolia and base
 
     def test_t5a_the_time_is_the_earliest_public_anchor_never_our_chain(self):
         self.assertEqual(recordcheck.anchor_time(seal([("lab-qbft", LAB), ("base-sepolia", BASE)])), BASE)
@@ -54,10 +54,10 @@ class Rule(unittest.TestCase):
         self.assertIsNone(recordcheck.own_chain_time(s))
 
     def test_methods_are_bumped(self):
-        self.assertEqual(methods.get("record.valid").version, "1.3.0")
-        self.assertEqual(methods.get("record.disclose").version, "1.3.0")
+        self.assertEqual(methods.get("record.valid").version, "1.4.0")
+        self.assertEqual(methods.get("record.disclose").version, "1.4.0")
         self.assertEqual(methods.get("record.disclose").templates[True], DISCLOSE_T)
-        self.assertEqual(methods.LIBRARY_VERSION, "1.24.0")
+        self.assertEqual(methods.LIBRARY_VERSION, "1.25.0")
 
     def test_t5b_disclose_of_an_own_only_original_says_no_public_time(self):
         with mock.patch.object(recordcheck, "assess_disclose", return_value=("disclosed", {"salt": "x", "body": {}}, None)):

@@ -192,7 +192,7 @@ def outcome(d):
 class VersionsAndPrompts(unittest.TestCase):
     def test_versions(self):
         self.assertEqual(js.VERSION, "1.11.0")
-        self.assertEqual(methods.LIBRARY_VERSION, "1.24.0")
+        self.assertEqual(methods.LIBRARY_VERSION, "1.25.0")
 
     def test_my_copy_of_the_measured_preamble_is_the_one_in_the_exception_prompt(self):
         # guard on this file's own constants: the 1.3.0 exception prompt (PR 1, measured) starts with PREAMBLE

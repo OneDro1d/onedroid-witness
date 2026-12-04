@@ -29,7 +29,7 @@ GOOD_ITEMS, SUPPORTS = pr1.GOOD_ITEMS, pr1.SUPPORTS
 class Rule(unittest.TestCase):
     def test_versions(self):
         self.assertEqual(js.VERSION, "1.11.0")
-        self.assertEqual(methods.LIBRARY_VERSION, "1.24.0")
+        self.assertEqual(methods.LIBRARY_VERSION, "1.25.0")
 
     def test_the_new_null_reason_is_known(self):
         self.assertIn("exception-check-skipped", schemas.NULL_REASONS)

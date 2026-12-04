@@ -137,8 +137,9 @@ def landed_anchors(seal):
 
 
 # P5 (pin spec D107): a record's time comes from a PUBLIC chain only, never a chain we run (lab-qbft). witness-verify reads the
-# same chain (verify.CHAIN); a test pins the two equal, so adding a chain means changing both on purpose.
-PUBLIC_CHAINS = frozenset({"base-sepolia"})
+# same chains (verify.PUBLIC_CHAINS); a test pins the two equal, so adding a chain means changing both on purpose.
+# D6 (Michal, 4 Dec 2026): Base mainnet ("base", chain id 8453) beside Base Sepolia.
+PUBLIC_CHAINS = frozenset({"base-sepolia", "base"})
 
 
 def _landed_times(seal, public):
