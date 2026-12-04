@@ -429,4 +429,4 @@ def test_a_deadline_capture_logs_why_without_a_url(site_factory, caplog):
     assert any(r[0] in sandbox.DATA_TYPES and r[1] >= 1000 and r[2] == "first" for r in ev["open"]), ev
     assert all(len(r) == 5 and isinstance(r[3], bool) and isinstance(r[4], int) for r in ev["open"]), ev
     text = json.dumps(ev)
-    assert "/api/stats" not in text and "fixture.test" not in text and "http" not in text
+    assert "/api/stats" not in text and "fixture.test" not in text and "://" not in text
