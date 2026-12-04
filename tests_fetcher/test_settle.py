@@ -80,6 +80,17 @@ def test_mixed_open_requests_wait_for_the_young_one():
     assert decide(elapsed_ms=8000, open_ms=[(9000, "Image"), (1500, "Image")], net_quiet_ms=1500, text_quiet_ms=8000) is None
 
 
+def test_a_request_without_a_type_counts_as_a_data_request():
+    # trilix's mutant on #31 (c0c3b6f): Recorder.open_ms without the `or "Other"` fallback survived every test. CDP's `type`
+    # on requestWillBeSent is optional, and an untyped data request must still hold the capture (test from trilix 338a132e).
+    rec = sandbox.Recorder(1 << 20)
+    rec.on_request({"requestId": "1", "request": {"url": "https://example.test/api"}})
+    (ms, t), = rec.open_ms(time.monotonic() + 8)
+    assert t == "Other" and t in sandbox.DATA_TYPES
+    assert sandbox.settle_decision(elapsed_ms=8000, cap_ms=10000, open_ms=[(ms, t)], net_quiet_ms=8000,
+                                   text_quiet_ms=8000) is None
+
+
 def test_data_types():
     assert sandbox.DATA_TYPES == frozenset({"XHR", "Fetch", "Script", "Document", "Other"})
 
