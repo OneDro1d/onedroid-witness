@@ -2687,6 +2687,19 @@ Secret) is loom-armarium's.
      template example in a real page, or the word "loading" in a long one, is judged as before; an observation from an older
      fetcher (no `render`) is decided on its text alone. The six 1.6.0 prompts are renamed 1.7.0 byte for byte (their
      sha256 are pinned in the test). Tests (RED first): `tests_claim/test_page_not_loaded.py`.
+
+     **What page-not-loaded does not do (1.7.0's limits, from trilix's review of #32).** The text rules are a short list
+     of shapes, not a judgment that a page loaded:
+     - **Held back although it loaded:** a real tutorial page that shows two template examples (`{{ user.name }}`,
+       `{{ user.email }}`) is `unfilled-template`. That is a judgment the witness does not make (CANNOT_WITNESS), never a
+       wrong finding.
+     - **Not caught, so the text goes to the model as before:** "Loading data, please wait..." (the comma breaks the
+       loading-line rule), JavaScript template literals (`${stats.members}`), Handlebars blocks (`{{#if stats}}`,
+       `{{#each rows}}`), and skeleton values such as `--` on a capture that ended `network-idle`. Only the settle
+       deadline label is reliable for a page that builds its numbers from a data request; the text rules catch the common
+       unfilled shapes and nothing more.
+     - **Judged on purpose:** a long loaded page with one loading line in it ("Loading comments..." under an article): the
+       loading-placeholder rule applies only when the whole visible text is at most `PLACEHOLDER_MAX_CHARS` (200).
 251. **The judge can be shown the screenshot (judge.supports 1.8.0, library 1.21.0; brief witness-render-video-2026-12-04
      part 3).** Opt-in with `options.screenshot: true` (a plain call; refused with `options.cascade`, 422 invalid-options).
      Each observation's `screenshot.png` is cut to its top 2000 rows (`judge_supports.screenshot_for_model`, pure: the
@@ -2702,6 +2715,20 @@ Secret) is loom-armarium's.
      price (decision 241) includes them; an unlisted model's over-cap estimate does not count them. Without the option
      every request and record is 1.7.0's but the version. The six 1.7.0 prompts are renamed 1.8.0 byte for byte. Tests (RED
      first): `tests_claim/test_judge_screenshot.py`.
+
+     **What a verifier can reproduce, and what a screenshot costs (trilix's review of #33).** The record's
+     `screenshot.items[].sha256` is the sha256 of the PNG bytes sent. For a screenshot of at most 2000 rows that is the
+     observation's own `screenshot.png`, byte for byte, so anyone holding the observation reproduces it. For a taller one
+     the cut is compressed again by the witness's zlib, and another zlib build (zlib-ng, another level) gives other bytes:
+     what anyone can reproduce from the observation's file is the cut's **decompressed scanlines**, the first
+     `rows x (1 + width x 4)` bytes (`x 3` for RGB) of the observation's own scanlines; the sha256 itself is reproduced only
+     with the same zlib. A screenshot raises a run's price: the model's provider bills the image tokens, and they are in
+     the run's `usage.cost` like the text's. How many tokens a 2000-row image costs depends on the model and its
+     provider's image pricing, so the price list cannot give one figure; the record's per-run credits show what each run
+     cost. Without `options.screenshot` nothing changes.
+     Mutant-killing tests added after the review: a palette, greyscale or 16-bit tall PNG is not cut, a chunk with a wrong
+     CRC is not sent, a stream shorter than its IHDR is not cut, and a witness whose models file marks no model `"images"`
+     records `{"items": [], "models": []}`.
 252. **The witness watches a video (`capture: video`; brief witness-render-video-2026-12-04 part 4, the capture half).** In
      D106 three claims were "cannot tell" because their evidence was a video. The fetcher now captures one public video in
      its own sandbox with the binaries and flags social-transcribe uses (yt-dlp through the capture's egress proxy only,

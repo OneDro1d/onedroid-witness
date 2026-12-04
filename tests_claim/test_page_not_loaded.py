@@ -72,6 +72,15 @@ class Decision(unittest.TestCase):
         text = ARTICLE + "\nLoading docks are open from 6 am to 10 pm on weekdays."
         self.assertIsNone(js.page_not_loaded({"render": LOADED}, text))
 
+    def test_a_long_loaded_page_with_a_loading_widget_line_is_judged(self):
+        # trilix's review of #32 (mutant P5): "Loading comments..." IS a loading line, so only the length cap
+        # (PLACEHOLDER_MAX_CHARS) keeps a loaded article whose comments widget has not filled from being held back
+        self.assertTrue(js._LOADING_LINE.match("Loading comments..."))
+        self.assertGreater(len(ARTICLE), js.PLACEHOLDER_MAX_CHARS)
+        self.assertIsNone(js.page_not_loaded({"render": LOADED}, ARTICLE + "\nLoading comments..."))
+        # the same line on a short page is a placeholder
+        self.assertEqual(js.page_not_loaded({"render": LOADED}, "Acme\nLoading comments..."), "loading-placeholder")
+
     def test_item_from_observation_carries_the_decision(self):
         item = js.item_from_observation(b"Loading...", None, manifest={"render": LOADED})
         self.assertEqual(item["not_loaded"], "loading-placeholder")
