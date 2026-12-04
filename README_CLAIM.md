@@ -737,6 +737,11 @@ python3 -m venv .venv                       # once; .venv/ is gitignored
 network: `tests_claim/fakefetch.py` is a local HTTP server speaking the fetcher API (prepared tars), and the end-to-end
 tests run through the real witness API against it, on memory and on Postgres.
 
+CI runs this suite on every pull request (`.github/workflows/tests.yml`, job `claim`): the runner's own Postgres binaries
+through `WITNESS_TEST_PG_BIN`, with its distribution's pgvector package installed, and a step that fails the job if no
+`initdb` is found, so the Postgres tests cannot turn into green skips there. Tests that need something CI does not have
+(`WITNESS_TEST_PGVECTOR_URL`, the laptop fetcher mount) still skip with their reason.
+
 ## Running it locally
 
 One process, API and signer together, memory storage and throwaway keys (never for a cluster):
