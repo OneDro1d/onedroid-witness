@@ -109,7 +109,18 @@ class Base:
         return [{"sha256": h.sha(data), "content_b64": h.b64(data)}]
 
     def assert_wording(self, obj):
-        text = json.dumps(obj).lower()
+        """No forbidden word in what a person reads: every string value with a space in it (a sentence). Signatures, hashes,
+        ids, base64 and times have none, and a fresh test key can put any letters in them (CI run 47404547677)."""
+        def prose(x):
+            if isinstance(x, dict):
+                for v in x.values():
+                    yield from prose(v)
+            elif isinstance(x, list):
+                for v in x:
+                    yield from prose(v)
+            elif isinstance(x, str) and " " in x:
+                yield x
+        text = "\n".join(prose(obj)).lower()
         for w in FORBIDDEN:
             self.assertNotIn(w, text)
 
