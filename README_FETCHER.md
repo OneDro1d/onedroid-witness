@@ -221,7 +221,7 @@ number of frame files. `files`: `transcript.txt` (`text/plain; charset=utf-8`), 
 
 | situation | result |
 |---|---|
-| a YouTube URL (host `youtube.com`, `youtube-nocookie.com`, `youtu.be` or a subdomain of one: `www.`, `m.`, `music.`, `gaming.`) | `bad-request` (`youtube-needs-witness-apify-key: …`) before any request; the witness never sends one |
+| a YouTube URL (host `youtube.com`, `youtube-nocookie.com`, `youtu.be`, `youtubekids.com`, `youtube.googleapis.com` or a subdomain of one: `www.`, `m.`, `music.`, `gaming.`) | `bad-request` (`youtube-needs-witness-apify-key: …`) before any request; the witness never sends one |
 | any other URL that yt-dlp resolves to YouTube (its metadata's `extractor_key`/`extractor` starts with `youtube`: an embedded player, a redirecting short link) | `bad-request` (`youtube-needs-witness-apify-key: yt-dlp resolved this URL to YouTube …`) after the metadata call, nothing downloaded; the witness answers it as a typed YouTube URL |
 | yt-dlp reaches for any YouTube host (`youtube.com`, `youtube-nocookie.com`, `youtu.be`, `googlevideo.com`, `ytimg.com` or a subdomain of one: its metadata step, the media, a thumbnail) | the capture's egress proxy refuses the name before it is even resolved (`denied-host`), so YouTube gets no request at all from the witness; the capture is `bad-request` (`youtube-needs-witness-apify-key: this video is served from YouTube (<host>) …`) |
 | robots.txt disallows the URL's path | `robots-disallowed`, nothing downloaded |
@@ -276,7 +276,7 @@ The cluster refuses `NET_ADMIN` and does not enforce NetworkPolicy, so the pod c
   answer it could read.
 - **DNS** (`claim_fetcher/dnsclient.py`): names are resolved only through the configured **public** resolvers
   (`FETCHER_RESOLVERS`, default `1.1.1.1,8.8.8.8`), queried directly: A, then AAAA, over UDP, retried over TCP when the
-  answer is truncated; the next resolver when one does not answer or answers SERVFAIL/REFUSED. The system resolver
+  answer is truncated or UDP has no reply in 1 s (then TCP only for the rest of the capture); the next resolver when one does not answer or answers SERVFAIL/REFUSED. The system resolver
   (`getaddrinfo`) is never called for a capture target, robots.txt included, so no query goes to the pod's cluster DNS
   service (a private address). Each resolver must itself pass the address rules below (public, outside
   `FETCHER_BLOCKED_CIDRS`), or the service refuses to start. The query name is absolute (there is no search list).
@@ -425,8 +425,14 @@ Decisions for the four acceptance defects of 24 Nov 2026 (D1-D4; tests `tests_fe
     dependency enters the image and every byte on the wire is in this repo. It sends one question per query (RD set,
     no EDNS), a random 16-bit ID from `secrets`, over a connected UDP socket (only the resolver's own datagrams are
     read; the kernel picks a random source port), checks the reply's ID, QR, opcode and question, and retries over TCP
-    only when the reply is truncated (TC). It asks A, then AAAA, of the first resolver; a timeout, SERVFAIL or a
-    malformed reply moves to the next resolver; 2 s per try, 4 s per name (inside the proxy's 5 s resolve limit).
+    when the reply is truncated (TC) or when UDP has no reply within 1 s (or a socket error): the same resolver is
+    asked over TCP, and that resolver object (one capture) then asks over TCP only, so the 1 s is paid once per capture
+    (4 Dec 2026: a dev node dropped UDP/53 to 1.1.1.1, 8.8.8.8, 9.9.9.9 and 208.67.222.222 while TCP answered, and
+    every capture there was `host-not-found`). A UDP reply that does not check out is not trusted and does not switch.
+    It asks A, then AAAA, of the first resolver; no answer over either transport, SERVFAIL or a malformed reply moves
+    to the next resolver; 1 s per UDP try, 2 s per TCP try, 4 s per name (inside the proxy's 5 s resolve limit). So
+    when the first resolver drops both UDP and TCP it uses 1 s + 2 s, and the second gets only the 1 s left, over TCP
+    only (before the fallback it was 2 s + 2 s). A reply still truncated over TCP is not used: the next resolver is asked.
     NXDOMAIN is final (no second opinion). If A answers but AAAA fails on every resolver, the A addresses are used.
     Addresses are returned A first: the pod has no IPv6 egress to fall back from.
 16. **Only the CNAME chain counts** (D1): addresses whose owner name is not on the chain from the asked name are ignored,
@@ -516,11 +522,51 @@ Decisions for `capture: video` (brief witness-render-video-2026-12-04 part 4; te
 - `text.canonical.txt` (SPEC §2.3) is not produced here: the witness computes it with canon/1.
 - `capture: video` does not read YouTube (no witness-owned Apify key), keeps no media file (only its sha256), and its
   transcript is whisper's reading: a model can mishear a word. The time to transcribe grows with the video's length and
-  the node's CPU (social-transcribe measured `small-q5_1` at 0.63x real time on 4 shared threads); a long video on a
-  busy node can hit `FETCHER_VIDEO_TIMEOUT_S`.
+  the CPU, so the length cap is set per deployment (below).
+
+## Video length cap
+
+A video capture must finish inside `FETCHER_VIDEO_TIMEOUT_S`, and its time grows with the video's length. So every
+deployment sets `FETCHER_VIDEO_MAX_DURATION_S` from its own measured rate. The code default (900) is not safe on its own:
+
+    FETCHER_VIDEO_MAX_DURATION_S = floor(0.8 x FETCHER_VIDEO_TIMEOUT_S / rate)
+
+`rate` = the capture's wall time / the video's seconds, measured on the CPU the scheduler **guarantees** (cpu request =
+limit) with `FETCHER_WHISPER_THREADS` = the CPU limit, never more, and **in the worst case `FETCHER_MAX_CONCURRENT`
+allows**: with 2 slots a video can share the CPU with another capture for its whole length, so the rate is the slowest of
+a video alone, a video beside page captures and two videos together. The 0.8 leaves 20% for a slower download or a busier
+node. A video whose length the extractor knows is then refused before download (`too-large`), instead of being cut at the
+timeout after the pod has spent its time on it. Measure with `tools/` style in-pod runs (the timeout raised for that one
+run) on a known clip.
+
+Measured 4 Dec 2026 on dev (AKS user nodes, 4 cores, allocatable 3.86; `small-q5_1`), all on
+`https://commons.wikimedia.org/wiki/File:Could_You_Have_Prediabetes.webm` (150 s, media sha256 `5b180a4b…`):
+
+| CPU | threads | wall time | rate |
+|---|---|---|---|
+| limit 2, request 250m (burst, not guaranteed) | 4 | 180 s | 1.20 |
+| limit 4, request 250m (burst, not guaranteed) | 4 | 108 s | 0.72 |
+| request = limit = 1 (guaranteed), the video alone | 1 | 266 s | 1.773 |
+| request = limit = 1 (guaranteed), beside bsky.app page captures looped for the whole video | 1 | 415 s | 2.768 |
+| request = limit = 1 (guaranteed), two videos of the clip started together | 1 | 389 s and 391 s | 2.592, 2.607 |
+
+Dev runs the guaranteed 1 core with `FETCHER_MAX_CONCURRENT` 2. The worst rate is a video beside page captures (2.768),
+so the cap is floor(0.8 x 240 / 2.768) = **69 s** (`k8s/fetcher-dev.yaml`; it was 108 from the video-alone rate). The page
+side of the same run: bsky.app alone took 8.35 s (`fetch_ms` 8350, settled by network idle at 3156 ms); beside the video,
+31 of 31 captures succeeded at 13.1 to 14.3 s, which kept only about 0.7 s of the default 15 s `FETCHER_TIMEOUT_S` while a
+video runs. By the same 0.8 rule the page wall time must be at least 14.3 / 0.8 = 17.9 s, so dev sets `FETCHER_TIMEOUT_S`
+20 (`k8s/fetcher-dev.yaml`); the witness's client waits 45 s (`FETCHER_CLIENT_TIMEOUT_S`), which still covers a post
+capture's page and platform parts run in parallel. A first run of this measurement was discarded: the pod's node dropped UDP DNS to the public resolvers at the
+time, and its page timeouts were DNS, not CPU (the resolver's TCP fallback came after). 4 guaranteed cores
+would give about floor(0.8 x 240 / 0.72) = 266, i.e. 260 (a video-alone rate; the shared-CPU rate there is not measured), but neither 4 nor 2 guaranteed cores schedule there: each
+user node has allocatable 3.86 CPU, the most free requestable CPU on any untainted node was 1.05 (allocatable minus pod
+requests, 4 Dec 2026), and the pools were at their maximum size. A pod with request = limit = 4 stayed Pending: "0/22
+nodes are available: 11 Insufficient cpu, 11 node(s) had untolerated taint(s)", "max node group size reached". A longer video
+needs either more guaranteed CPU or a longer `FETCHER_VIDEO_TIMEOUT_S` (which holds one of the `FETCHER_MAX_CONCURRENT`
+slots that long). Prod values are set from prod's own measurement.
 - `capture: post` covers Bluesky only. A post whose author rotated keys after the latest commit can show `failed`
   until the PDS writes a new commit; a deleted post is `not-available` (getRecord no longer has it).
 - The platform part trusts plc.directory's answer for did:plc (it does not replay the PLC operation log).
 - bsky.app is a heavy script-rendered page (about 8 MB archived): its page capture took 9 to 14 s on the build host when
   idle, and hit the 15 s page wall time twice while the host ran a full test suite (then the post capture is `timeout`).
-  If that shows on dev, raise `FETCHER_TIMEOUT_S` for the fetcher (the witness's client waits 45 s).
+  Dev raises `FETCHER_TIMEOUT_S` to 20 for this and for pages captured beside a video (the witness's client waits 45 s).
