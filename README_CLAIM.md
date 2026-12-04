@@ -2988,3 +2988,23 @@ Secret) is loom-armarium's.
      fee, at least 1 credit, including checks made under a free allowance (service.py charges every public-tier record);
      records sealed only on Base Sepolia or on OneDroid's own chain, and own-tier records, cost 0 for sealing. The old
      `SEAL_RULE` is gone. Tests (RED first): `tests_claim/test_seal_rule_switch.py`.
+263. **A link prefetch never holds the settle wait (fetcher; D106 run 3 point 3, trilix a89d9aec).** Decision 260 (#53) did
+     not change the two run-3 pages: on dev they still ended `deadline` at 10002 ms. The fetcher now logs one
+     `settle-deadline` line when the wait hits its cap (README_FETCHER, Render until loaded; never signed, no URL or host). It
+     named the requests that held both pages: four of type Script, priority VeryLow, initiator other, no headers, 0 bytes,
+     open about 11 s, while every egress proxy tunnel was established. The captured HTML declares 208
+     `<link rel="prefetch" as="script" fetchpriority="low">` and a speculation-rules block. Chromium reports such a prefetch
+     as type Script, so the type rule (`UNCOUNTED_TYPES`, which has Prefetch) did not catch it; it gives every link prefetch
+     the priority VeryLow, which no request that loads this page's data has. `sandbox.counted(e)`: a request counts only
+     when its type is counted and its priority is not VeryLow (open requests, the network-quiet clock and the deadline log
+     alike). A slow data API (Fetch or XHR, priority High) still holds the capture to its cap, so decision 250's D106 case is
+     unchanged. Tests (RED first): `tests_fetcher/test_settle.py`
+     `test_a_link_prefetch_that_never_answers_does_not_hold_the_capture` (a fixture page with one prefetch that hangs 14 s
+     ended `deadline` at 10001 ms before the change) and `test_a_very_low_priority_request_is_not_counted`. **Decision 260's
+     busy-stable rule is withdrawn.** CI run 47406401046 (#55) failed two tests whose data request hangs 14 s (they ended
+     `text-stable` at 10003 ms), and one local run failed a third the same way. The egress proxy gives up on a response
+     head after 10 s, so the data request fails just before the settle cap; with nothing open, the busy-stable rule read
+     "text unchanged" as loaded, over the zeros. That is decision 250's case returning through a race. The rule was written
+     for a heartbeat diagnosed outside the sandbox; the pages were held by prefetches, and both settle `network-idle` without
+     it. Its four unit tests and the synthetic heartbeat page test go with it. Test (RED first):
+     `test_a_data_request_that_just_failed_does_not_make_the_page_loaded`.
