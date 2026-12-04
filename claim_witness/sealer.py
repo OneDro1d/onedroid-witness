@@ -24,7 +24,7 @@ import sys
 import threading
 import time
 
-from . import jcs, merkle, notary as notary_mod
+from . import jcs, merkle, notary as notary_mod, seal_charge
 from .schemas import BATCH_TYPE
 from .storage import TIERS
 
@@ -100,7 +100,16 @@ class Sealer:
         proof = st.get_seal(payload_id)
         if proof is None:
             return {"state": "pending"} if st.log_has(payload_id) else None
-        return seal_of(st.get_batch(proof["batch_id"]), proof)
+        batch = st.get_batch(proof["batch_id"])
+        seal = seal_of(batch, proof)
+        try:  # decision 257: what this leaf's seal costs on Base mainnet (none elsewhere); never holds the seal back
+            charge = seal_charge.charge_of(batch)
+        except Exception as e:  # noqa: BLE001
+            print(f"sealer: seal charge not computed ({type(e).__name__})", file=sys.stderr, flush=True)
+            charge = None
+        if charge is not None:
+            seal["charge"] = charge
+        return seal
 
     # ------------------------------------------------------------------------------------------------------- the tick
 
