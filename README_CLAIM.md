@@ -2814,5 +2814,20 @@ Secret) is loom-armarium's.
      verification, thread 1795859582.798959, message 1795894038.644049): "zero until mainnet, 3x the exact amount, with a 1
      credit minimum". Coding the charge needs two things that decision does not settle: an ETH-to-US$ rate (gas is paid in
      ETH, a credit is US$0.001), and a charge settled after the answer (a seal lands when its batch closes, after the answer
-     was priced; the BFF holds and settles credits). Until those are decided, a seal costs 0 credits on either chain. Tests
-     (RED first): `tests_claim/test_base_mainnet.py`.
+     was priced; the BFF holds and settles credits). Until those are decided, a seal costs 0 credits on either chain. (5) What
+     the charge will need is recorded now (trilix's implementation choice under that rule): `WITNESS_CHAIN_RPC`, one
+     `CHAIN=URL` per public chain (`base=https://mainnet.base.org,base-sepolia=https://sepolia.base.org`; never lab-qbft, never
+     a bare URL), names the RPC the sealer reads each landed anchor's transaction receipt through (`claim_witness/receipts.py`),
+     after that RPC has answered `eth_chainId` with the chain's id. The anchor in the stored notary result, and so in
+     `GET /v1/records/{id}/seal`, gains `receipt: {gas_used, effective_gas_price, l1_fee, total_wei}`, decimal strings in wei
+     (a wei amount overflows a JSON double): `total_wei = gas_used x effective_gas_price + l1_fee`, `l1_fee` being the OP
+     Stack receipt's `l1Fee` (Base's L1 data fee), null when the receipt has none. A receipt that cannot be read (the RPC
+     down or for another chain, no receipt yet, a receipt for another transaction, an unreadable amount) is `receipt: null`
+     with `receipt_error` saying why, naming the RPC by scheme, host and port only (a path may carry an API key). It never
+     holds the seal back: the state stays the notary's. A receipt read once is kept when the notary is asked again (the batch
+     waits for every anchor to be final), and an error is read again then; a batch already anchored is not read again, so an
+     anchor whose last read failed stays without a receipt (the charge PR backfills it, or prices it at the minimum). An
+     anchor on a chain without an RPC, and an anchor on lab-qbft, get no `receipt` field. The receipt is not signed: it is
+     what the RPC answered, checkable by anyone against the chain (`eth_getTransactionReceipt`). Dev sets
+     `base-sepolia=https://sepolia.base.org`. Tests (RED first): `tests_claim/test_base_mainnet.py`,
+     `tests_claim/test_anchor_receipts.py`.

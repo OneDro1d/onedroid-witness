@@ -140,7 +140,7 @@ class Config:
                  notary=None, armarium=None, ndim_case=None, ndim_store_evidence=False, batch_interval_s=3600,
                  batch_max_leaves=100000, sealer_poll_s=30, link_base="https://evidence.onedroid.ai", operator_accounts=None,
                  embedder=None, notary_own=None, keyword_denylist=None, image_text=None, blobs=None, blob_recovery_days=7,
-                 blob_keep_db_copy=False):
+                 blob_keep_db_copy=False, receipts=None):
         if not attempt_key or len(attempt_key) < 32:
             raise ValueError("attempt_key: at least 32 bytes")
         if not master_key or len(master_key) < 32:
@@ -176,6 +176,9 @@ class Config:
         # own model key (C2): the notary client for own batches (profile WITNESS_NOTARY_OWN_PROFILE, lab-qbft only), or None:
         # own batches then close unanchored. The sealer never sends an own batch to `notary` (hash/1).
         self.notary_own = notary_own
+        # D6 seal charge input (trilix 3f13d5de): a receipts.ReceiptReader (WITNESS_CHAIN_RPC), or None: landed anchors then
+        # carry no receipt. The sealer adds each landed public anchor's receipt to the stored notary result.
+        self.receipts = receipts
         if armarium is not None and not ndim_case:
             raise ValueError("ndim_case: the case the owners' chains are created under is required with an armarium client")
         self.ndim_store_evidence = bool(ndim_store_evidence)

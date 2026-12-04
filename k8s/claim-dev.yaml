@@ -147,6 +147,9 @@ spec:
             - {name: WITNESS_NOTARY_URL, value: "https://armarium-notary.armarium-lab.svc.cluster.local:9000"}
             - {name: WITNESS_NOTARY_TOKEN_FILE, value: /etc/claim-witness/notary/token}
             - {name: WITNESS_NOTARY_CA_FILE, value: /etc/claim-witness/armarium-ca/ca.crt}
+            # D6 seal charge input: each landed base-sepolia anchor's receipt (gas and l1 fee in wei) is read through Base's
+            # public RPC and kept with the seal. Dev anchors on base-sepolia only; prod adds base=<mainnet RPC>.
+            - {name: WITNESS_CHAIN_RPC, value: "base-sepolia=https://sepolia.base.org"}
             # n-dim (BD4) through armarium's object service on prov-poland-aks: one claimant chain per owner under the
             # claim-witness case ARMARIUM_CASE. Token: Secret armarium-claim-witness-objects (key `token`, object:read +
             # object:write + lifecycle + read, bound to that case, so it covers every claimant made under it); CA: ConfigMap

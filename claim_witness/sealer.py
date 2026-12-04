@@ -185,7 +185,21 @@ class Sealer:
                    "reason": f"error: {type(e).__name__}"}
         if tier == "own":
             res = own_seal_guard(res, signed_header, self.public_profile())
+        res = self._add_receipts(batch_id, res)
         self.w.storage.update_batch(batch_id, notary=res, state="anchored" if notary_mod.all_final(res) else "pending")
+
+    def _add_receipts(self, batch_id, res):
+        """D6 seal charge input (trilix 3f13d5de): each landed public anchor's receipt (receipts.py), kept with the seal. A receipt
+        read on an earlier ask of this batch is kept; any failure here leaves the answer as the notary gave it."""
+        reader = getattr(self.w.cfg, "receipts", None)
+        if reader is None or not isinstance(res, dict) or res.get("status") != "landed":
+            return res
+        try:
+            previous = (self.w.storage.get_batch(batch_id) or {}).get("notary")
+            return reader.add_receipts(res, previous)
+        except Exception as e:  # noqa: BLE001 - a receipt never holds the seal back
+            print(f"sealer: anchor receipts failed ({type(e).__name__})", file=sys.stderr, flush=True)
+            return res
 
     def _retry_notary(self):
         for b in self.w.storage.batches("pending"):
