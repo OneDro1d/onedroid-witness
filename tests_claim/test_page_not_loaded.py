@@ -108,14 +108,14 @@ class Decision(unittest.TestCase):
                 schemas._detail({"page_not_loaded": bad})
 
     def test_versions_and_reason(self):
-        self.assertEqual(js.VERSION, "1.8.0")
-        self.assertEqual(methods.LIBRARY_VERSION, "1.21.0")
+        self.assertEqual(js.VERSION, "1.9.0")
+        self.assertEqual(methods.LIBRARY_VERSION, "1.22.0")
         self.assertIn("page-not-loaded", schemas.NULL_REASONS)
         self.assertEqual(js.PAGE_NOT_LOADED, "page-not-loaded")
         for f in (js.PROMPT_FILE, js.SECOND_QUESTION_FILE, js.EXCEPTION_PROMPT_FILE, js.STAGE_PROMPT_FILE,
                   js.OTHERS_PROMPT_FILE, js.SHOWS_PROMPT_FILE):
             self.assertTrue(f.is_file(), f)
-            self.assertIn("1.8.0", f.name)
+            self.assertIn("1.9.0", f.name)
 
     def test_prompts_are_1_6_0_byte_for_byte(self):
         # only the method's pre-check changes: what a model is asked does not (sha256 of the 1.6.0 files at main 2cc7807)
@@ -126,7 +126,7 @@ class Decision(unittest.TestCase):
                "-others": "a4f3371f4c61ca29a24ff15c5ab041e4e3eb9e63688c4d0f00de8cd3861d93f0",
                "-shows": "4304a09668c71d63b80cb7b6e9845b6f48800ff3ff6927ce6752c53c9e85fbae"}
         for suffix, sha in old.items():
-            f = js.PROMPT_FILE.parent / f"judge.supports-1.8.0{suffix}.txt"
+            f = js.PROMPT_FILE.parent / f"judge.supports-1.9.0{suffix}.txt"
             self.assertTrue(f.is_file(), f)
             self.assertEqual(hashlib.sha256(f.read_bytes()).hexdigest(), sha, f.name)
 
@@ -170,7 +170,7 @@ class Record(unittest.TestCase):
         self.assertEqual(p["detail"]["page_not_loaded"], [{"source": 0, "why": "settle-deadline"}])
         self.assertEqual(self.fake.chat_requests(), [], "no model is asked")
         self.assertEqual(out["price"]["lines"], [{"item": "run-fee", "credits": 2}])  # a stop before any model
-        self.assertEqual(p["method"]["version"], "1.8.0")
+        self.assertEqual(p["method"]["version"], "1.9.0")
 
     def test_unfilled_template_is_page_not_loaded(self):
         html = (b"<html><body><h1>Downloads</h1><p>Total downloads: {{ stats.downloads }}</p>"
