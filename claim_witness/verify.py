@@ -6,19 +6,23 @@ the tarball pinned by code_sha256) and 7 (the agent's signature).
 B3, step 4 (`seal`): the leaf H(0x00 || payload) and its path must give the batch root (RFC 9162 §2.1.3.2); the batch header
 must be signed by a key of the key list (PAE over the canonical header without `sig`), name that root and this witness; the
 notary's `over` must be "sha256:" + H(canonical signed header) with every anchor landed. The anchor transaction is read only
-when --rpc URL is given (`seal-chain`, BD21; the only network use here): for each base-sepolia anchor the transaction and its
-block are read, and PASS needs the transaction to exist, be to 0x0, carry the JSON datablock with mode "hash" and payload.over
-equal to the seal's over, sit in the anchor's block, in a block whose timestamp is the anchor's block_time (to the second); the
-sender must be a sealer of the key list (or of --sealer ADDRESS, repeatable) at the block time, and with neither the PASS line
-says the sender was not checked. An unreachable or erroring RPC is a FAIL, never a PASS. lab-qbft and any other chain are a
-SKIP naming it as the operator's own chain. Without --rpc, `SKIP seal-chain` (no network). Key validity is then judged
-at the anchor time (P5: the earliest landed base-sepolia block_time, the public time; with --rpc the chain's own timestamp of
-the earliest base-sepolia anchor that passed; a seal with no base-sepolia anchor has no public time, prints `INFO time: no
-public time (...)` and is judged at OneDroid's own chain time, said so): a key revoked at or before it fails; FLAG seal-delay when the anchor
-came more than interval_s + 15 minutes after the payload's time. A pending seal is SKIP ("time not proven").
-Own model key: a batch header with `anchoring: own` prints `INFO anchoring: own chain only (...)`; its missing base-sepolia
-anchor is never a FAIL, but a base-sepolia anchor on it is `FAIL seal`, as is an `anchoring` other than public or own. A header
-without the field is public.
+when --rpc is given (`seal-chain`, BD21; the only network use here). The public chains are base-sepolia and base (D6,
+PUBLIC_CHAINS): --rpc CHAIN=URL names the endpoint for one of them (repeatable; a bare URL is base-sepolia), and each anchor on
+a public chain is read through its chain's RPC, which must first answer eth_chainId with that chain's id (84532, 8453). The
+transaction and its block are read, and PASS needs the transaction to exist, be to 0x0, carry the JSON datablock with mode
+"hash" and payload.over equal to the seal's over, sit in the anchor's block, in a block whose timestamp is the anchor's
+block_time (to the second); the sender must be a sealer for that chain in the key list (or of --sealer CHAIN=ADDRESS,
+repeatable; a bare address is base-sepolia) at the block time, and with neither the PASS line says the sender was not checked.
+An unreachable or erroring RPC, or one for another chain, is a FAIL, never a PASS. A public anchor whose chain has no --rpc is a
+SKIP naming it; lab-qbft and any other chain are a SKIP naming it as the operator's own chain. Without --rpc, `SKIP seal-chain`
+(no network). Key validity is then judged at the anchor time (P5: the earliest landed block_time on a public chain, the public
+time; with --rpc the chain's own timestamp of the earliest public anchor that passed; a seal with no public anchor has no
+public time, prints `INFO time: no public time (...)` and is judged at OneDroid's own chain time, said so): a key revoked at or
+before it fails; FLAG seal-delay when the anchor came more than interval_s + 15 minutes after the payload's time. A pending seal
+is SKIP ("time not proven").
+Own model key: a batch header with `anchoring: own` prints `INFO anchoring: own chain only (...)`; its missing public anchor is
+never a FAIL, but an anchor on any public chain (base-sepolia or base) on it is `FAIL seal`, as is an `anchoring` other than
+public or own. A header without the field is public.
 
 B2b: an observation envelope (predicateType observation/v1) is verified too: signature, payload canonical, observation id,
 manifest digest (a public observation's subject is H(canonical manifest)), key validity at fetched_at, every file given with
@@ -46,7 +50,8 @@ One module, Python 3.10+ standard library only, importing nothing from its own p
     python3 -m claim_witness.verify --envelope answer.json --keys keys.json [--disclosure d.json] [--agent-key a.json]
                                     [--methods witness-methods-1.0.0.tar.gz] [--evidence FILE ...] [--record-id HEX]
                                     [--observation DIR ...]
-    ... [--rpc https://sepolia.base.org] [--sealer 0xADDRESS ...]   # read the base-sepolia anchor transaction (any form above)
+    ... [--rpc base-sepolia=https://sepolia.base.org] [--rpc base=https://mainnet.base.org] [--sealer CHAIN=0xADDRESS ...]
+                                                      # read each public anchor transaction (any form above)
     python3 -m claim_witness.verify --bundle DIR [--disclosure FILE]
                                                       # envelope.json, keys.json, agent_key.json,
                                                       # witness-methods-*.tar.gz, evidence/<sha256>,
@@ -368,11 +373,15 @@ def _secs(t):
 # 0x0 whose input is the UTF-8 JSON datablock {"correlationId", "previousChunkBlockId", "chunkData", "mode": "hash",
 # "payload": {"label", "over": "sha256:<hex>"}}.
 
-CHAIN = "base-sepolia"
+CHAIN = "base-sepolia"  # the chain of a bare --rpc URL or --sealer ADDRESS (the form before D6)
+# D6 (Michal, 4 Dec 2026): the public chains. An anchor on one of them is read with --rpc CHAIN=URL, gives the public time (P5),
+# and must never be on an own batch; any other chain (lab-qbft) is the operator's own. Each RPC must answer its chain's id.
+PUBLIC_CHAINS = ("base-sepolia", "base")
+CHAIN_IDS = {"base-sepolia": 84532, "base": 8453}
 CHAIN_TIMEOUT_S = 20
 # own model key (C2): a batch header with anchoring "own" was sealed on OneDroid's own chain (lab-qbft) only
 OWN_INFO = ("INFO anchoring: own chain only (a check paid with the user's own model key is not anchored on a public chain)")
-# P5 (pin spec D107): the time is the earliest anchor on CHAIN, the public chain; a seal with none has no public time, and its
+# P5 (pin spec D107): the time is the earliest anchor on a public chain (PUBLIC_CHAINS); a seal with none has no public time, and its
 # key validity is judged at OneDroid's own chain time, as before, saying so
 NO_PUBLIC_TIME_INFO = ("INFO time: no public time (sealed on OneDroid's own chain only); key validity is judged at that own "
                        "chain time")
@@ -421,22 +430,69 @@ def _hex_int(v):
     return int(v, 16)
 
 
-def _sealers_for(kl, flag_addresses):
-    """The base-sepolia sealer entries the sender is judged against, or None when none is named. `--sealer ADDRESS` (the
-    verifier's own trust) replaces the key list's `sealers`; otherwise the key list's entries for base-sepolia."""
-    if flag_addresses:
-        return [{"chain": CHAIN, "address": a, "valid_from": "", "valid_to": None} for a in flag_addresses]
-    listed = [s for s in ((kl or {}).get("sealers") or []) if isinstance(s, dict) and s.get("chain") == CHAIN and s.get("address")]
+def _flag_pair(flag):
+    """(chain, address) of one --sealer value: "CHAIN=0x..." or a bare "0x..." (base-sepolia, the form before D6)."""
+    if isinstance(flag, (tuple, list)):
+        return tuple(flag)
+    chain, _, addr = flag.rpartition("=")
+    return (chain or CHAIN), addr
+
+
+def _sealers_for(kl, flag_addresses, chain=CHAIN):
+    """The sealer entries for `chain` that an anchor's sender is judged against, or None when none is named. `--sealer` values
+    for that chain (the verifier's own trust) replace the key list's entries for it; otherwise the key list's entries whose
+    chain is `chain`. A flag for another chain changes nothing here."""
+    flagged = [a for c, a in map(_flag_pair, flag_addresses or ()) if c == chain]
+    if flagged:
+        return [{"chain": chain, "address": a, "valid_from": "", "valid_to": None} for a in flagged]
+    listed = [s for s in ((kl or {}).get("sealers") or []) if isinstance(s, dict) and s.get("chain") == chain and s.get("address")]
     return listed or None
 
 
-def check_anchor_tx(rpc, anchor, over, sealers=None, timeout=CHAIN_TIMEOUT_S):
-    """Read one base-sepolia anchor transaction. (True, what was proven) or (False, the reason by name). PASS only when the
+def rpc_map(values):
+    """{chain: url} from --rpc values: "CHAIN=URL" for a public chain, or a bare URL (base-sepolia, the form before D6).
+    ValueError naming the value: an unknown chain, a URL that is not http(s), or a chain given twice."""
+    out = {}
+    for v in values or ():
+        head, sep, rest = v.partition("=")
+        chain, url = (head, rest) if sep and not head.lower().startswith(("http://", "https://")) else (CHAIN, v)
+        if chain not in PUBLIC_CHAINS:
+            raise ValueError(f"--rpc {v!r}: the chain is one of {', '.join(PUBLIC_CHAINS)} (CHAIN=URL)")
+        if not url.lower().startswith(("http://", "https://")):
+            raise ValueError(f"--rpc {v!r}: the URL must be http(s)")
+        if chain in out:
+            raise ValueError(f"--rpc: {chain} is given twice")
+        out[chain] = url
+    return out
+
+
+def check_chain_id(rpc, chain, timeout=CHAIN_TIMEOUT_S):
+    """(True, None) when the RPC answers eth_chainId with `chain`'s id, else (False, the reason by name): an RPC for another
+    chain must never pass a transaction as this one's."""
+    want = CHAIN_IDS[chain]
+    try:
+        got = _hex_int(_rpc_call(rpc, "eth_chainId", [], timeout))
+    except ChainError as e:
+        return False, str(e)
+    except (ValueError, TypeError):
+        return False, f"RPC {_origin(rpc)} answered eth_chainId with something unreadable"
+    if got != want:
+        return False, f"the RPC given for {chain} ({_origin(rpc)}) answers chain id {got}, not {want}"
+    return True, None
+
+
+def check_anchor_tx(rpc, anchor, over, sealers=None, timeout=CHAIN_TIMEOUT_S, chain_id=False):
+    """Read one public-chain anchor transaction. (True, what was proven) or (False, the reason by name). PASS only when the
     transaction exists, is to 0x0, carries a hash-mode datablock whose payload.over is `over`, sits in the anchor's block, and
     that block's timestamp is the anchor's block_time (to the second). `sealers` (entries with address, valid_from, valid_to)
-    names who may have sent it at the block time; None says the sender was not checked."""
+    names who may have sent it at the block time; None says the sender was not checked. chain_id=True (D6, as check_chain
+    calls it) first requires the RPC to answer the anchor chain's id."""
     import time as _t
     tx_hash, what = anchor.get("tx_hash"), f"{anchor.get('chain')} tx {anchor.get('tx_hash')}"
+    if chain_id:
+        ok, why = check_chain_id(rpc, anchor.get("chain"), timeout)
+        if not ok:
+            return False, f"{what}: {why}"
     try:
         tx = _rpc_call(rpc, "eth_getTransactionByHash", [tx_hash], timeout)
         if not isinstance(tx, dict):
@@ -471,7 +527,8 @@ def check_anchor_tx(rpc, anchor, over, sealers=None, timeout=CHAIN_TIMEOUT_S):
         return False, f"{what}: {_origin(rpc)} answered something unreadable"
     sender = str(tx.get("from") or "")
     if sealers is None:
-        who = "the sender was not checked against a sealer list (the key list names none for base-sepolia and no --sealer was given)"
+        who = (f"the sender was not checked against a sealer list (the key list names none for {anchor.get('chain')} and no "
+               f"--sealer was given for {anchor.get('chain')})")
     elif any(str(s.get("address", "")).lower() == sender.lower() and (s.get("valid_from") or "") <= stamp
              and (s.get("valid_to") is None or stamp <= s["valid_to"]) for s in sealers):
         who = f"the sender is a listed sealer at {stamp}"
@@ -480,17 +537,24 @@ def check_anchor_tx(rpc, anchor, over, sealers=None, timeout=CHAIN_TIMEOUT_S):
     return True, f"{what} in block {block}, sent by {sender}; over {over} matches, to 0x0, block time {stamp}; {who}"
 
 
-def check_chain(r, rpc, landed, over, sealers):
-    """Step 4's seal-chain over the landed anchors: every base-sepolia anchor is read through `rpc`; any other chain (lab-qbft is
-    the operator's own) is a SKIP, never claimed as checked. Returns the earliest block time of the base-sepolia anchors that
-    passed (equal to their block_time to the second), or None."""
+def check_chain(r, rpcs, landed, over, kl, flags=()):
+    """Step 4's seal-chain over the landed anchors (D6): every anchor on a public chain is read through that chain's RPC
+    (`rpcs`, {chain: url}), which must answer the chain's id, and its sender is judged against that chain's sealers; a public
+    anchor whose chain has no RPC given is a SKIP naming it; any other chain (lab-qbft is the operator's own) is a SKIP, never
+    claimed as checked. Returns the earliest block time of the public anchors that passed (equal to their block_time to the
+    second), or None."""
     passed = []
     for a in landed:
-        if a.get("chain") != CHAIN:
-            r.skip("seal-chain", f"{a.get('chain')} is the operator's own chain, not claimed as checked by this RPC "
+        chain = a.get("chain")
+        if chain not in PUBLIC_CHAINS:
+            r.skip("seal-chain", f"{chain} is the operator's own chain, not claimed as checked by this RPC "
                                  f"(tx {a.get('tx_hash')})")
             continue
-        ok, text = check_anchor_tx(rpc, a, over, sealers)
+        rpc = rpcs.get(chain)
+        if not rpc:
+            r.skip("seal-chain", f"the {chain} anchor (tx {a.get('tx_hash')}) was not read: no --rpc {chain}=URL was given")
+            continue
+        ok, text = check_anchor_tx(rpc, a, over, _sealers_for(kl, flags, chain), chain_id=True)
         if ok:
             r.ok("seal-chain", text)
             passed.append(_utc(a.get("block_time")))
@@ -501,7 +565,7 @@ def check_chain(r, rpc, landed, over, sealers):
 
 def check_seal(r, seal, raw, keys, kl, skip_text):
     """Step 4. Returns (failed, anchor): failed is True when the seal fails for a structural reason (path, header key or
-    signature, witness, over, notary result, block time); anchor is the earliest landed block_time on the public chain CHAIN
+    signature, witness, over, notary result, block time); anchor is the earliest landed block_time on a public chain
     (P5), or on OneDroid's own chain when the seal has no public anchor (then r.own_time is True and it is said so), when one can
     be read from an anchored seal, else None. The header's key revoked at or before the anchor time, or the batch closing outside
     its validity, is key validity, not the seal: it is its own `key-validity` FAIL here, and the record's key is judged in step 5."""
@@ -517,9 +581,9 @@ def check_seal(r, seal, raw, keys, kl, skip_text):
         if anchoring == "own":
             r.line(OWN_INFO)
             public = sorted({f"{a.get('chain')} (tx {a.get('tx_hash')})" for a in (seal.get("notary") or {}).get("anchors") or []
-                             if isinstance(a, dict) and a.get("chain") == CHAIN})
-            if public:
-                errs.append(f"the batch header says anchoring: own (OneDroid's own chain only) but the seal carries a {CHAIN} "
+                             if isinstance(a, dict) and a.get("chain") in PUBLIC_CHAINS})
+            if public:  # D6: any public chain, base included
+                errs.append(f"the batch header says anchoring: own (OneDroid's own chain only) but the seal carries a public-chain "
                             f"anchor: {', '.join(public)}")
         elif anchoring != "public":
             errs.append(f"the batch header's anchoring is {anchoring!r}, not public or own")
@@ -544,17 +608,18 @@ def check_seal(r, seal, raw, keys, kl, skip_text):
             landed = [a for a in notary.get("anchors") or [] if isinstance(a, dict) and a.get("state") == "landed" and a.get("tx_hash")]
             if notary.get("status") != "landed" or not landed:
                 errs.append("the notary result is not landed on a chain")
-            if any(isinstance(a, dict) and a.get("chain") == CHAIN and not (a.get("state") == "landed" and a.get("tx_hash"))
-                   for a in notary.get("anchors") or []):
-                # decision 236: a seal naming the public chain is never read as own-chain-only
-                errs.append(f"a {CHAIN} anchor did not land with a transaction")
+            for c in sorted({a.get("chain") for a in notary.get("anchors") or [] if isinstance(a, dict)
+                             and a.get("chain") in PUBLIC_CHAINS and not (a.get("state") == "landed" and a.get("tx_hash"))}):
+                # decision 236: a seal naming a public chain is never read as own-chain-only
+                errs.append(f"a {c} anchor did not land with a transaction")
             times = sorted(t for t in (_utc(a.get("block_time")) for a in landed) if t)
             if landed and not times:
                 errs.append("no landed anchor carries a block_time")
-            elif any(a.get("chain") == CHAIN and not _utc(a.get("block_time")) for a in landed):
-                # P5: the time comes from the public chain only, never OneDroid's own chain's in its place
-                errs.append(f"a landed {CHAIN} anchor carries no block_time")
-            public = sorted(t for t in (_utc(a.get("block_time")) for a in landed if a.get("chain") == CHAIN) if t)
+            else:
+                for c in sorted({a.get("chain") for a in landed if a.get("chain") in PUBLIC_CHAINS and not _utc(a.get("block_time"))}):
+                    # P5: the time comes from a public chain only, never OneDroid's own chain's in its place
+                    errs.append(f"a landed {c} anchor carries no block_time")
+            public = sorted(t for t in (_utc(a.get("block_time")) for a in landed if a.get("chain") in PUBLIC_CHAINS) if t)
             anchor = public[0] if public else (times[0] if times else None)  # P5: the public time when there is one
             r.own_time = bool(anchor) and not public
             if anchor and entry is not None:
@@ -582,13 +647,15 @@ def check_seal(r, seal, raw, keys, kl, skip_text):
                  + (" (OneDroid's own chain time)" if getattr(r, "own_time", False) else ""))
     if getattr(r, "own_time", False):
         r.line(NO_PUBLIC_TIME_INFO)
-    rpc = getattr(r, "rpc", None)
-    if not rpc:
-        r.skip("seal-chain", "the anchor transaction itself was not read: give --rpc URL (a Base Sepolia JSON-RPC endpoint, "
-                             "e.g. https://sepolia.base.org) to read it here, or check it with armarium's POST /notary/v1/verify "
-                             "{over, chain, tx_hash}")
+    rpcs = getattr(r, "rpc", None) or {}
+    if isinstance(rpcs, str):  # a caller of the form before D6: one URL, base-sepolia
+        rpcs = {CHAIN: rpcs}
+    if not rpcs:
+        r.skip("seal-chain", "the anchor transaction itself was not read: give --rpc CHAIN=URL (base-sepolia=https://sepolia.base.org"
+                             " or base=https://mainnet.base.org; a bare URL is base-sepolia) to read it here, or check it with "
+                             "armarium's POST /notary/v1/verify {over, chain, tx_hash}")
     else:
-        chain_time = check_chain(r, rpc, landed, notary["over"], _sealers_for(kl, getattr(r, "sealer_flags", ())))
+        chain_time = check_chain(r, rpcs, landed, notary["over"], kl, getattr(r, "sealer_flags", ()))
         if chain_time:  # the chain's own block time, equal to the anchor's block_time to the second
             anchor = chain_time
     if key_errs:
@@ -634,7 +701,7 @@ def key_validity(r, entry, kid, at, anchor, interval_s=None, what="payload"):
 class Report:
     def __init__(self, out):
         self.out, self.failed, self.nfail = out, False, 0
-        self.rpc, self.sealer_flags = None, ()  # --rpc URL and --sealer ADDRESS: the anchor transaction is read only with an RPC
+        self.rpc, self.sealer_flags = {}, ()  # --rpc CHAIN=URL and --sealer [CHAIN=]ADDRESS: an anchor is read only with its chain's RPC
 
     def line(self, text):
         print(text, file=self.out)
@@ -1336,21 +1403,28 @@ def main(argv=None, out=None):
                     help="a folder holding an observation the record relied on: envelope.json, files/<name>, optionally seal.json and "
                          "disclosure.json (a bundle's observations/<id>/); repeatable")
     ap.add_argument("--seal", help="the seal JSON (GET /v1/records/{id}/seal); a whole answer's own seal is used otherwise")
-    ap.add_argument("--rpc", help="a Base Sepolia JSON-RPC URL (e.g. https://sepolia.base.org): reads each base-sepolia anchor "
-                                  "transaction of the seal (the only network use of this verifier)")
+    ap.add_argument("--rpc", action="append", default=[],
+                    help="CHAIN=URL, a JSON-RPC endpoint of a public chain (base-sepolia=https://sepolia.base.org, "
+                         "base=https://mainnet.base.org); repeatable, one per chain; a bare URL is base-sepolia. Reads each anchor "
+                         "transaction on that chain (the only network use of this verifier); the RPC must answer the chain's id")
     ap.add_argument("--sealer", action="append", default=[],
-                    help="an address that may have sent the anchor transaction (0x + 40 hex); repeatable; replaces the key "
-                         "list's sealers. With neither, the sender is reported, not checked")
+                    help="[CHAIN=]ADDRESS (0x + 40 hex; a bare address is base-sepolia) that may have sent that chain's anchor "
+                         "transaction; repeatable; replaces the key list's sealers for that chain. With neither, the sender is "
+                         "reported, not checked")
     try:
         a = ap.parse_args(argv)
     except SystemExit as e:  # --help is 0, a usage error 2: argparse's own code
         return e.code if isinstance(e.code, int) else 2
-    if a.rpc is not None and not a.rpc.lower().startswith(("http://", "https://")):
-        print("witness-verify: --rpc must be an http(s) URL", file=sys.stderr)
+    try:
+        rpcs = rpc_map(a.rpc)
+    except ValueError as e:
+        print(f"witness-verify: {e}", file=sys.stderr)
         return 2
     for s in a.sealer:
-        if not _ADDRESS.match(s):
-            print(f"witness-verify: --sealer {s!r} is not an address (0x and 40 hex digits)", file=sys.stderr)
+        chain, addr = _flag_pair(s)
+        if chain not in PUBLIC_CHAINS or not _ADDRESS.match(addr):
+            print(f"witness-verify: --sealer {s!r} is not [CHAIN=]ADDRESS (CHAIN one of {', '.join(PUBLIC_CHAINS)}; an address is "
+                  "0x and 40 hex digits)", file=sys.stderr)
             return 2
     try:  # an evidence path is a file, or a folder whose files are all read (sorted, like a bundle's evidence/)
         files, tar_bytes = [], None
@@ -1421,7 +1495,7 @@ def main(argv=None, out=None):
         print(f"witness-verify: cannot read input: {e}", file=sys.stderr)
         return 2
     r = Report(out)
-    r.rpc, r.sealer_flags = a.rpc, tuple(a.sealer)
+    r.rpc, r.sealer_flags = rpcs, tuple(a.sealer)
     run_checks(r, env, keys_env, trusted, disclosure, agent_key, files, tar_bytes, a.record_id, seal, records, observations,
                actions=actions, agent_keys=agent_keys)
     r.line("RESULT: " + ("FAIL" if r.failed else "PASS"))

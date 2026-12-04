@@ -34,7 +34,8 @@ from .result import Result
 # loading placeholder), 1.21.0: judge.supports 1.8.0, options.screenshot sends the observation's screenshot (its top 2000
 # rows, screenshot_for_model) to a chat model marked images, 1.22.0: judge.supports 1.9.0, options.screenshot also sends a
 # capture: video observation's frames (at most 8, evenly spaced, JPEG up to 1,000,000 bytes, frames_for_model) as image/jpeg
-LIBRARY_VERSION = "1.22.0"
+# 1.23.0: record.valid and record.disclose 1.4.0, Base mainnet ("base", 8453) is a public chain beside base-sepolia (D6)
+LIBRARY_VERSION = "1.23.0"
 POSITIVE, NEGATIVE, NEUTRAL = "positive", "negative", "neutral"
 HEX_COMMIT = re.compile(r"^[0-9a-f]{7,40}$")
 MAX_QUOTE = 4000
@@ -261,14 +262,14 @@ METHODS = {
         "Proves which account key or platform account published the post, not who controls the account. The post time is the "
         "author's own claim.", post_by_author.run, _handle_params, determinism="observed"),
     "record.valid": Method(
-        "record.valid", 1, "1.3.0", NO_PARAMS, {"record": ("record",), "key_list": ("object",)},
+        "record.valid", 1, "1.4.0", NO_PARAMS, {"record": ("record",), "key_list": ("object",)},
         {True: "Record {id} is validly signed under key list {key_list_sha} and sealed.",
          False: "Record {id} is not validly signed under key list {key_list_sha} and sealed."},
         {"record-valid": POSITIVE, "record-invalid": NEGATIVE},
         "Checks signature, key validity and seal under the given key list only, not the record's content.",
         record_valid.run, _no_params),
     "record.disclose": Method(
-        "record.disclose", 1, "1.3.0", NO_PARAMS, {"record": ("record",), "disclosure": ("object",)},
+        "record.disclose", 1, "1.4.0", NO_PARAMS, {"record": ("record",), "disclosure": ("object",)},
         {True: "Record {id}, {sealed}, had the content shown here.", False: None},
         {"disclosed": POSITIVE},
         "Publishes an earlier private record unchanged. No new check was made.", record_disclose.run, _no_params),

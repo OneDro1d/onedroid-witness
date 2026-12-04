@@ -385,7 +385,7 @@ class CheckNotConfigured(ThroughTheApi):
 class Versions(ThroughTheApi):
     def test_versions_and_methods_list(self):
         self.assertEqual(js.VERSION, "1.9.0")
-        self.assertEqual(methods.LIBRARY_VERSION, "1.22.0")
+        self.assertEqual(methods.LIBRARY_VERSION, "1.23.0")
         code, m, _ = self.s.call("GET", "/v1/methods", key=None)
         self.assertEqual(code, 200, m)
         entry = [x for x in m["methods"] if x["id"] == "judge.supports"][0]

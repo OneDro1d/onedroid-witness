@@ -3,7 +3,7 @@
 HttpNotary is the onedroid-audit client (onedroid-audit/notary.py, SITE-21) with this witness's settings:
 
     POST {WITNESS_NOTARY_URL}/notary/v1/seals   Authorization: Bearer <token from WITNESS_NOTARY_TOKEN_FILE>
-         {"profile": "hash/1", "key": "<H(signed batch header) hex>",
+         {"profile": "<WITNESS_NOTARY_PROFILE, default hash/1>", "key": "<H(signed batch header) hex>",
           "payload": "<std base64 of {"label":"claim-witness/batch/1","over":"sha256:<hex>"}>"}
          200 every chain landed; 202 not yet (the same request repeated resumes it); 409 key_conflict
 
@@ -18,7 +18,7 @@ The key is the hash itself, so a repeat (a retry after a 202 or a later sealer t
 the same transactions. A 202, 429, 5xx or no answer is repeated with the same bytes, at most MAX_ATTEMPTS times inside
 WITNESS_NOTARY_TIMEOUT_S (60 s); a 409, any other 4xx, a 200 that is not every chain landed, or a certificate that does not
 verify ends it at once. Own model key (C2): own_from_env builds the client for own batches, the same request with profile
-WITNESS_NOTARY_OWN_PROFILE (hash/1-own; never hash/1) and WITNESS_NOTARY_OWN_TOKEN_FILE (required: never the public token). TLS is always verified (WITNESS_NOTARY_CA_FILE, else the system's trust). The token is read from its
+WITNESS_NOTARY_OWN_PROFILE (hash/1-own; never hash/1 or the public profile) and WITNESS_NOTARY_OWN_TOKEN_FILE (required: never the public token). TLS is always verified (WITNESS_NOTARY_CA_FILE, else the system's trust). The token is read from its
 file for each seal, sent only in the Authorization header, and never logged or returned; no free text from the notary is kept.
 """
 import base64
@@ -33,7 +33,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
-PROFILE = "hash/1"
+PROFILE = "hash/1"  # the default public profile; WITNESS_NOTARY_PROFILE names another (D6: prod hash/1-base, lab-qbft + base)
 OWN_PROFILE = "hash/1-own"  # own model key (C2): armarium's profile anchoring on lab-qbft only; WITNESS_NOTARY_OWN_PROFILE
 OWN_CHAIN = "lab-qbft"  # the one chain an own batch may be anchored on
 LABEL = "claim-witness/batch/1"  # hash/1's optional label: ^[A-Za-z0-9][A-Za-z0-9.:/_-]{0,63}$
@@ -93,9 +93,25 @@ def tls_context(ca_file):
     return ctx
 
 
+def public_profile(env):
+    """D6: the profile public batches are sealed with: WITNESS_NOTARY_PROFILE, default hash/1 (dev: Base Sepolia; prod sets
+    hash/1-base: lab-qbft + Base mainnet). ValueError on a value that is not a profile name, or that is an own profile
+    (hash/1-own, or WITNESS_NOTARY_OWN_PROFILE's value): a public batch is never sealed own-chain-only by a setting."""
+    raw = env.get("WITNESS_NOTARY_PROFILE")
+    profile = PROFILE if raw is None or not raw.strip() else raw.strip()
+    if not IDENT_PROFILE.fullmatch(profile):
+        raise ValueError("WITNESS_NOTARY_PROFILE: a profile name like hash/1 or hash/1-base")
+    own = (env.get("WITNESS_NOTARY_OWN_PROFILE") or "").strip()
+    if profile == OWN_PROFILE or (own and profile == own):
+        raise ValueError("WITNESS_NOTARY_PROFILE: an own profile (own chain only) is never the public one")
+    return profile
+
+
 def settings(env):
-    """None (off) when WITNESS_NOTARY_TOKEN_FILE is unset; else {url, token_file, ca_file, timeout_s}. ValueError on a bad
-    value: an https URL, a token file holding one token, a loadable CA file, a timeout above 0."""
+    """None (off) when WITNESS_NOTARY_TOKEN_FILE is unset; else {url, token_file, ca_file, timeout_s, profile}. ValueError on
+    a bad value: an https URL, a token file holding one token, a loadable CA file, a timeout above 0, a public profile
+    (public_profile)."""
+    profile = public_profile(env)
     token_file = (env.get("WITNESS_NOTARY_TOKEN_FILE") or "").strip()
     if not token_file or not os.path.exists(token_file):
         return None  # unset, or an optional Secret volume not created yet: the notary is off
@@ -121,7 +137,7 @@ def settings(env):
             raise ValueError("WITNESS_NOTARY_TIMEOUT_S: not a number") from None
         if not math.isfinite(timeout) or timeout <= 0:
             raise ValueError("WITNESS_NOTARY_TIMEOUT_S: a number of seconds above 0")
-    return {"url": url, "token_file": token_file, "ca_file": ca_file, "timeout_s": timeout}
+    return {"url": url, "token_file": token_file, "ca_file": ca_file, "timeout_s": timeout, "profile": profile}
 
 
 def from_env(env):
@@ -139,14 +155,16 @@ def own_settings(env):
     profile = OWN_PROFILE if raw is None else raw.strip()
     if profile in ("", "off"):
         return None
-    if profile == PROFILE:
-        raise ValueError("WITNESS_NOTARY_OWN_PROFILE: hash/1 anchors on a public chain; own batches never use it")
+    pub = (env.get("WITNESS_NOTARY_PROFILE") or "").strip() or PROFILE
+    if profile in (PROFILE, pub):  # D6: hash/1 and the configured public profile (hash/1-base) anchor on a public chain
+        raise ValueError(f"WITNESS_NOTARY_OWN_PROFILE: {profile} anchors on a public chain; own batches never use it")
     if not IDENT_PROFILE.fullmatch(profile):
         raise ValueError("WITNESS_NOTARY_OWN_PROFILE: a profile name like hash/1-own")
     own_token = (env.get("WITNESS_NOTARY_OWN_TOKEN_FILE") or "").strip()
     if not own_token or not os.path.exists(own_token):
         return None
-    cfg = settings(dict(env, WITNESS_NOTARY_TOKEN_FILE=own_token))
+    # the URL, CA and timeout of the notary's settings; the public profile setting is not this client's
+    cfg = settings(dict({k: v for k, v in env.items() if k != "WITNESS_NOTARY_PROFILE"}, WITNESS_NOTARY_TOKEN_FILE=own_token))
     if cfg is None:
         return None
     return dict(cfg, profile=profile)

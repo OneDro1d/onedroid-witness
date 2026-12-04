@@ -419,7 +419,7 @@ class Witness:
         return {"witness_id": self.cfg.witness_id, "key_list_seq": latest["seq"], "key_list": latest["envelope"],
                 "key_list_sha256": latest["sha256"], "batch_interval_s": self.cfg.batch_interval_s,
                 "sealers": pred.get("sealers", []), "trust_list": list(self.cfg.trust_list),
-                "seal": {"profile": "hash/1", "notary": self.cfg.notary is not None, "batch_max_leaves": self.cfg.batch_max_leaves,
+                "seal": {"profile": getattr(self.cfg.notary, "profile", None) or "hash/1", "notary": self.cfg.notary is not None, "batch_max_leaves": self.cfg.batch_max_leaves,
                          "leaf": "H(0x00 || payload)", "tree": "RFC 9162 section 2.1",
                          "over": "sha256:H(canonical signed batch header)"},
                 "ndim": {"configured": self.cfg.armarium is not None, "store_evidence": self.cfg.ndim_store_evidence}}

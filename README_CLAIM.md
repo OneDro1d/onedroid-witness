@@ -484,7 +484,9 @@ price: {credits, lines: [{item, credits, model?}, ...], fresh_observations?, reu
   - With billing own-key a judge.supports claim's judgment line is 0 credits; it pays the run fee (2, one per claim) only
     when the caller named an unlisted model in `options.models.ids`, so listed models only cost 0 (decision 248).
 - Sealing costs 0 credits while records are anchored on Base Sepolia (a test network). On Base mainnet a seal will cost 3x
-  the anchor's exact gas fee, shared over the batch's records, at least 1 credit. (A stated rule: no charge is coded.)
+  the anchor's exact gas fee, shared over the batch's records, at least 1 credit. (A stated rule: no charge is coded. Michal
+  decided it on 28 Nov 2026; coding it waits for an ETH-to-US$ rate and a charge settled after the seal lands. Until then a
+  seal costs 0 on Base mainnet too: decision 256.)
 - An answer from the object-only idempotency rule (item 5 under the order of checks) is a replay: `"replayed": true` beside
   the envelope and `price: {credits: 0, lines: []}`, since its record was already priced and the BFF charges a record once.
 - A mechanical check whose evidence includes a `url` or an `observation` has no `check` line: BD3 prices a check over objects
@@ -2792,3 +2794,25 @@ Secret) is loom-armarium's.
      the rule is there for the day an unlisted model can read images. What a run is charged is still its `usage.cost`.
      A call without `options.screenshot`, or with it on page observations only, is 1.8.0's in every byte but the version.
      The six 1.8.0 prompts are renamed 1.9.0 byte for byte. Tests (RED first): `tests_claim/test_judge_video_frames.py`.
+256. **Base mainnet is a public chain (D6, Michal, 4 Dec 2026: "let's enable Base mainnet"; record.valid and record.disclose
+     1.4.0, library 1.23.0).** (1) `WITNESS_NOTARY_PROFILE` names the profile public batches are sealed with (default
+     `hash/1`: lab-qbft + Base Sepolia). Prod will set `hash/1-base` (lab-qbft + Base mainnet), and dev keeps `hash/1`, so dev
+     never spends real ETH. `/.well-known/witness.json` reports the profile in use as `seal.profile`. An own profile is never
+     the public one, either way round: `WITNESS_NOTARY_PROFILE` may not be `hash/1-own` or `WITNESS_NOTARY_OWN_PROFILE`'s
+     value, and `WITNESS_NOTARY_OWN_PROFILE` may not be `hash/1` or the configured public profile. The sealer also refuses an
+     own client with the public profile, and an own answer for it (`own_seal_guard`). (2) `base` (chain id 8453) is a public
+     chain beside `base-sepolia` (84532): `recordcheck.PUBLIC_CHAINS` and `verify.PUBLIC_CHAINS` (pinned equal). A base anchor
+     gives the public time, a landed one must carry a block time, and a base anchor on an own batch fails the seal, as
+     base-sepolia always did. The two record methods read recordcheck, so they move to 1.4.0. A key list may name a `base`
+     sealer (`signer.SEALER_CHAINS`), so a key-list rotation can add the mainnet signer. (3) witness-verify reads each public
+     anchor through its own chain's RPC: `--rpc CHAIN=URL`, repeatable (`--rpc base=https://mainnet.base.org --rpc
+     base-sepolia=https://sepolia.base.org`). A bare URL is base-sepolia, the form before D6. Before reading a transaction,
+     the RPC must answer `eth_chainId` with that chain's id; an RPC for another chain is `FAIL seal-chain` by name. A public
+     anchor whose chain has no RPC given is `SKIP seal-chain` naming the missing `--rpc CHAIN=URL`. The sender is judged against
+     that chain's sealers only: the key list's entries for the chain, or `--sealer CHAIN=ADDRESS` (a bare address is
+     base-sepolia). (4) The seal price stays uncoded (line 486). Michal decided it on 28 Nov 2026 (#loom-notepad-claims-
+     verification, thread 1795859582.798959, message 1795894038.644049): "zero until mainnet, 3x the exact amount, with a 1
+     credit minimum". Coding the charge needs two things that decision does not settle: an ETH-to-US$ rate (gas is paid in
+     ETH, a credit is US$0.001), and a charge settled after the answer (a seal lands when its batch closes, after the answer
+     was priced; the BFF holds and settles credits). Until those are decided, a seal costs 0 credits on either chain. Tests
+     (RED first): `tests_claim/test_base_mainnet.py`.

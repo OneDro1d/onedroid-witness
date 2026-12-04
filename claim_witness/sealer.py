@@ -58,18 +58,21 @@ def anchoring_of(header):
     return (header or {}).get("anchoring", "public")
 
 
-def own_seal_guard(res, signed_header):
-    """Own model key (C2): a notary answer for an own batch that names any chain other than lab-qbft (or answers for the public
-    profile) is a failed seal, never an anchor: status failed, no anchors kept, the reason naming the chain. The batch stays
-    pending and is asked again on the next tick, with the own client only."""
+def own_seal_guard(res, signed_header, public_profile=notary_mod.PROFILE):
+    """Own model key (C2): a notary answer for an own batch that names any chain other than lab-qbft (base and base-sepolia
+    included, D6) or answers for a public profile (hash/1, or the configured `public_profile`, e.g. hash/1-base) is a failed
+    seal, never an anchor: status failed, no anchors kept, the reason naming the chain. The batch stays pending and is asked
+    again on the next tick, with the own client only."""
     if not isinstance(res, dict):
         return res
     anchors = res.get("anchors") or []
     other = sorted({str(a.get("chain")) for a in anchors if isinstance(a, dict) and a.get("chain") != notary_mod.OWN_CHAIN})
-    if not other and res.get("profile") != notary_mod.PROFILE:
+    public = res.get("profile") in (notary_mod.PROFILE, public_profile)
+    if not other and not public:
         return res
     why = (f"own_chain: the notary answered {', '.join(other)} for an own batch; an own batch is anchored on "
-           f"{notary_mod.OWN_CHAIN} only") if other else "own_chain: the notary answered for profile hash/1 for an own batch"
+           f"{notary_mod.OWN_CHAIN} only") if other else (f"own_chain: the notary answered for the public profile "
+                                                         f"{res.get('profile')} for an own batch")
     return {"status": "failed", "profile": res.get("profile"), "over": res.get("over") or "sha256:" + over_of(signed_header),
             "key": res.get("key") or over_of(signed_header), "anchors": [], "reason": why}
 
@@ -143,9 +146,14 @@ class Sealer:
         if tier != "own":
             return cfg.notary
         own = getattr(cfg, "notary_own", None)
-        if own is None or getattr(own, "profile", notary_mod.PROFILE) == notary_mod.PROFILE or own is cfg.notary:
+        if own is None or own is cfg.notary or getattr(own, "profile", notary_mod.PROFILE) in (notary_mod.PROFILE,
+                                                                                               self.public_profile()):
             return None
         return own
+
+    def public_profile(self):
+        """D6: the profile of the public notary client (WITNESS_NOTARY_PROFILE, default hash/1)."""
+        return getattr(getattr(self.w.cfg, "notary", None), "profile", None) or notary_mod.PROFILE
 
     def _close(self, rows, now, tier="public"):
         cfg, st = self.w.cfg, self.w.storage
@@ -176,7 +184,7 @@ class Sealer:
                    "over": "sha256:" + over_of(signed_header), "key": over_of(signed_header), "anchors": [],
                    "reason": f"error: {type(e).__name__}"}
         if tier == "own":
-            res = own_seal_guard(res, signed_header)
+            res = own_seal_guard(res, signed_header, self.public_profile())
         self.w.storage.update_batch(batch_id, notary=res, state="anchored" if notary_mod.all_final(res) else "pending")
 
     def _retry_notary(self):

@@ -276,8 +276,8 @@ class PromptAndVocabulary(unittest.TestCase):
     def test_versions(self):
         from claim_witness import methods, tarball
         self.assertEqual(js.VERSION, "1.9.0")
-        self.assertEqual(methods.LIBRARY_VERSION, "1.22.0")
-        self.assertEqual(tarball.tarball_name(), "witness-methods-1.22.0.tar.gz")
+        self.assertEqual(methods.LIBRARY_VERSION, "1.23.0")
+        self.assertEqual(tarball.tarball_name(), "witness-methods-1.23.0.tar.gz")
         d = h.ROOT / "claim_witness" / "methods" / "prompts"
         self.assertEqual(sorted(p.name for p in d.iterdir()),
                          ["judge.supports-1.9.0-exceptions.txt", "judge.supports-1.9.0-others.txt", "judge.supports-1.9.0-second-question.txt", "judge.supports-1.9.0-shows.txt", "judge.supports-1.9.0-stage.txt", "judge.supports-1.9.0.txt"])
