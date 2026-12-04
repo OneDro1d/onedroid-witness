@@ -56,7 +56,7 @@ class Storage:
     # decision 258, the seal charge (migration 012): the account of a claim record's log row until its charge is signed
     def set_log_account(self, seq, account): raise NotImplementedError
     def clear_log_account(self, seq): raise NotImplementedError
-    def uncharged_rows(self, limit): raise NotImplementedError  # rows with an account and a batch, oldest first
+    def uncharged_rows(self, limit): raise NotImplementedError  # rows with an account whose batch is no longer pending, oldest first
     def put_seal_charge(self, charge_id, record_id, batch_id, envelope, at): raise NotImplementedError  # True when new
     def has_seal_charge(self, charge_id): raise NotImplementedError
     def seal_charges(self, after, limit): raise NotImplementedError  # [{seq, charge_id, envelope}] with seq > after
@@ -360,7 +360,8 @@ class MemoryStorage(Storage):
 
     def uncharged_rows(self, limit):
         with self.lock:
-            return [dict(r) for r in self.log if r.get("account") and r.get("batch_id")][:limit]
+            return [dict(r) for r in self.log if r.get("account") and r.get("batch_id")
+                    and (self.batch_rows.get(r["batch_id"]) or {}).get("state") not in (None, "pending")][:limit]
 
     def put_seal_charge(self, charge_id, record_id, batch_id, envelope, at):
         with self.lock:

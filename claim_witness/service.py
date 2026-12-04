@@ -651,14 +651,15 @@ class Witness:
         return self._witness_keys()
 
     def rotate_witness_key(self, account, body):
-        """POST /v1/admin/witness-keys/rotate {reason?, revoke?} (C4): the signer makes and switches to a new key (C2); the
+        """POST /v1/admin/witness-keys/rotate {reason?, revoke?, sealers?} (C4; sealers W-9): the signer makes and switches to a new key (C2); the
         answer is the GET view plus the new key list envelope and the witness-key-rotate receipt, signed by the NEW key. The
         receipt follows the rotation (it needs the new key), so this action is the one B2 order cannot apply to. One rotation
         at a time here; the signer's lock and the key list's primary key keep two rotations from sharing a seq anywhere."""
         self._operator(account)
         body = body if body is not None else {}
         if not isinstance(body, dict) or set(body) - {"reason", "revoke", "sealers"}:
-            raise WitnessError(422, "invalid-request", "a rotation is {reason?: text up to 500 characters, revoke?: true|false}")
+            raise WitnessError(422, "invalid-request", "a rotation is {reason?: text up to 500 characters, revoke?: true|false, "
+                                                       "sealers?: [{chain, address, valid_from, valid_to}]}")
         reason, revoke = body.get("reason"), body.get("revoke", False)
         if reason is not None and not (isinstance(reason, str) and 1 <= len(reason) <= 500):
             raise WitnessError(422, "invalid-request", "reason: 1 to 500 characters")
