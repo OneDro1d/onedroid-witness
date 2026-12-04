@@ -2678,3 +2678,16 @@ Secret) is loom-armarium's.
      template example in a real page, or the word "loading" in a long one, is judged as before; an observation from an older
      fetcher (no `render`) is decided on its text alone. The six 1.6.0 prompts are renamed 1.7.0 byte for byte (their
      sha256 are pinned in the test). Tests (RED first): `tests_claim/test_page_not_loaded.py`.
+
+     **What page-not-loaded does not do (1.7.0's limits, from trilix's review of #32).** The text rules are a short list
+     of shapes, not a judgment that a page loaded:
+     - **Held back although it loaded:** a real tutorial page that shows two template examples (`{{ user.name }}`,
+       `{{ user.email }}`) is `unfilled-template`. That is a judgment the witness does not make (CANNOT_WITNESS), never a
+       wrong finding.
+     - **Not caught, so the text goes to the model as before:** "Loading data, please wait..." (the comma breaks the
+       loading-line rule), JavaScript template literals (`${stats.members}`), Handlebars blocks (`{{#if stats}}`,
+       `{{#each rows}}`), and skeleton values such as `--` on a capture that ended `network-idle`. Only the settle
+       deadline label is reliable for a page that builds its numbers from a data request; the text rules catch the common
+       unfilled shapes and nothing more.
+     - **Judged on purpose:** a long loaded page with one loading line in it ("Loading comments..." under an article): the
+       loading-placeholder rule applies only when the whole visible text is at most `PLACEHOLDER_MAX_CHARS` (200).
