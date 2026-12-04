@@ -421,7 +421,11 @@ def test_a_deadline_capture_logs_why_without_a_url(site_factory, caplog):
               if r.name == "claim_fetcher" and r.getMessage().startswith("{") and "settle-deadline" in r.getMessage()]
     assert len(events) == 1, events
     ev = events[0]
-    assert set(ev) == {"event", "open", "text_quiet_ms", "net_quiet_ms", "settle_ms"}
+    assert set(ev) == {"event", "open", "text_quiet_ms", "net_quiet_ms", "settle_ms", "proxy"}
+    # the egress proxy's view of the same capture, no host or IP: [kind, first|third, port, result | "pending", bytes down]
+    assert ev["proxy"] and all(len(p) == 5 and p[0] in ("connect", "http", "origin-form") and p[1] in ("first", "third")
+                               and isinstance(p[2], (int, type(None))) and isinstance(p[4], int) for p in ev["proxy"]), ev
+    assert any(p[3] == "ok" and p[1] == "first" for p in ev["proxy"]), ev
     assert any(r[0] in sandbox.DATA_TYPES and r[1] >= 1000 and r[2] == "first" for r in ev["open"]), ev
     assert all(len(r) == 5 and isinstance(r[3], bool) and isinstance(r[4], int) for r in ev["open"]), ev
     text = json.dumps(ev)
