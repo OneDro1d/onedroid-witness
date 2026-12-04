@@ -27,6 +27,7 @@ import socket
 import struct
 import sys
 import time
+import urllib.parse
 
 from . import FETCHER_ID, VERSION, robots, wacz
 
@@ -318,7 +319,12 @@ async def settle(page, rec, cap_s):
         by = settle_decision(int((now - t0) * 1000), int(cap_s * 1000), open_ms, int(net_quiet_s * 1000),
                              int((now - text_at) * 1000))
         if by:
-            return {"settled_by": by, "settle_ms": int((now - t0) * 1000)}
+            out = {"settled_by": by, "settle_ms": int((now - t0) * 1000)}
+            if by == "deadline":  # for the fetcher's log only: build_manifest signs settled_by and settle_ms alone
+                host = urllib.parse.urlsplit(rec.chain[-1] if rec.chain else page.url).hostname
+                out["deadline_detail"] = {"open": rec.open_detail(now, host), "text_quiet_ms": int((now - text_at) * 1000),
+                                          "net_quiet_ms": int(net_quiet_s * 1000)}
+            return out
         await asyncio.sleep(max(0.0, min(SETTLE_POLL_S, cap_s - (now - t0))))
 
 
@@ -366,6 +372,19 @@ class Recorder:
         """(ms open, CDP resource type) of each counted request still open (a missing type counts as Other)."""
         return [(int((now - e["t0"]) * 1000), e.get("type") or "Other") for e in self.req.values()
                 if not e["finished"] and not e["failed"] and e.get("type") not in UNCOUNTED_TYPES]
+
+    def open_detail(self, now, page_host, limit=20):
+        """Why a capture ended on its deadline, for the log only (never signed, never a URL or host): [type, ms open,
+        "first" | "third"] of each counted request still open, oldest first, at most `limit`. First party: the request's
+        host ends in the same last two labels as page_host."""
+        def site(host):
+            return ".".join((host or "").lower().rstrip(".").split(".")[-2:])
+        mine = site(page_host)
+        rows = [[e.get("type") or "Other", int((now - e["t0"]) * 1000),
+                 "first" if site(urllib.parse.urlsplit(e.get("url") or "").hostname) == mine else "third"]
+                for e in self.req.values()
+                if not e["finished"] and not e["failed"] and e.get("type") not in UNCOUNTED_TYPES]
+        return sorted(rows, key=lambda r: -r[1])[:limit]
 
     def on_response(self, p):
         e = self.req.get(p["requestId"])
