@@ -566,8 +566,8 @@ class OwnKey(Base):
 # ============================================================================================================ M5: library, verify
 class Library(unittest.TestCase):
     def test_library_moves_to_1_10_0_and_ships_the_method(self):
-        self.assertEqual(methods.LIBRARY_VERSION, "1.25.0")
-        self.assertEqual(tarball.tarball_name(), "witness-methods-1.25.0.tar.gz")
+        self.assertEqual(methods.LIBRARY_VERSION, "1.26.0")
+        self.assertEqual(tarball.tarball_name(), "witness-methods-1.26.0.tar.gz")
         lib = verify._load_methods(tarball.build_methods_tarball())
         self.assertEqual(lib.get("match.image-text").version, "1.0.0")
         self.assertEqual(lib.match_image_text.PROMPT_SHA256, PROMPT_SHA256)
@@ -576,7 +576,7 @@ class Library(unittest.TestCase):
         idx = json.loads((pathlib.Path(tarball.__file__).parent / "methods_archive" / "index.json").read_text())
         by_sha = {e["sha256"]: e for e in idx["entries"]}
         self.assertEqual(by_sha["518c3fe1da5ade591d51fa27165526fcbb2428ea7c6fcc815ca8596967988140"]["library_version"], "1.9.0")
-        self.assertEqual(by_sha[tarball.methods_code_sha256()]["library_version"], "1.25.0")
+        self.assertEqual(by_sha[tarball.methods_code_sha256()]["library_version"], "1.26.0")
 
 
 class Verify(Base):

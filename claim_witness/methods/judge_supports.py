@@ -114,6 +114,11 @@ The witness's model backend (claim_witness/judge.py) calls the models; everythin
      not from the public regression set). The 1.10.0 check fired on "with our partners" beside "the CDC launched the
      campaign" (record 917e5ad8). Everything else in that prompt, the five other prompts and all code are 1.10.0's; a record
      shows the change as exception_check.prompt_sha256.
+ 21. the exception check does not quote a passage that restates the claim (method 1.12.0, library 1.26.0, D106 run 3 point 2):
+     the exception prompt's carve-out also names "where something came from (its source or origin)", and right after its
+     example one test the model applies before quoting: "if the passage is true, is every word of the STATEMENT still true?
+     If yes, do not quote it." Run 3's two wrong quotes were the page passages that SAY the claim (one with an origin added,
+     one a lone heading word). Everything else in that prompt, the five other prompts and all code are 1.11.0's.
 """
 import hashlib
 import html.parser
@@ -126,7 +131,7 @@ import zlib
 
 from . import canon
 
-VERSION = "1.11.0"
+VERSION = "1.12.0"
 PROMPT_FILE = pathlib.Path(__file__).resolve().parent / "prompts" / f"judge.supports-{VERSION}.txt"
 SECOND_QUESTION_FILE = pathlib.Path(__file__).resolve().parent / "prompts" / f"judge.supports-{VERSION}-second-question.txt"
 EXCEPTION_PROMPT_FILE = pathlib.Path(__file__).resolve().parent / "prompts" / f"judge.supports-{VERSION}-exceptions.txt"

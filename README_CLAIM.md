@@ -2945,6 +2945,38 @@ Secret) is loom-armarium's.
      network-idle floor's timer limit). No witness change: `settled_by` keeps its three values. Tests (RED first):
      `tests_fetcher/test_settle.py` (four unit tests and `test_a_loaded_page_with_a_heartbeat_settles_text_stable`, a synthetic
      page: static text and `fetch('/beat')` every 200 ms, which ended `deadline` at 10001 ms before the change).
+261. **The exception check does not quote a passage that restates the claim (judge.supports 1.12.0, library 1.26.0; D106 run
+     3, trilix a89d9aec, point 2).** Run 3 turned two judged-supports claims down to `judged-partly-supported`
+     (NOT_SUPPORTED) on a check quote that limits nothing. In both, the page says the statement and the check quoted the
+     passage that says it: once with an origin added (where the claim's own fixes came from, a kind of passage 1.11.0's
+     carve-out did not name), once a lone word of a heading above the restated line. Both reproduced on dev's check model
+     (google/gemma-4-31b-it) 3 of 3 with the 1.11.0 prompt. 1.12.0 makes two changes to the exception prompt: the
+     carve-out list ends "a means, a place, or where something came from (its source or origin)", and right after the
+     example one test the model applies before quoting: "Before you quote a passage, ask: if the passage is true, is every
+     word of the STATEMENT still true? If yes, do not quote it." The five other prompts and all code are 1.11.0's. Probes on
+     dev's check model, 4 Dec, 3 tries a row unless said: the heading case is fixed (0 of 3 fire; 1.11.0 3 of 3); the
+     origin case is NOT (3 of 3 still fire: the model reads "from <a beta release>" as narrowing which fixes); the public
+     set's new row `restated-with-origin` (written for the set in that shape) fires 2 of 3 (1.11.0 3 of 3);
+     `restated-number-change` stays silent; the five older rows and the eight written falsifying candidates of decision
+     255 behave as with 1.11.0 (every must-fire row fires, 2 of 2 on the candidates; the CDC row stays silent). Ten other
+     wordings were measured and rejected: none stopped the origin case on this model, and one that asked the model to name
+     the statement's over-claiming words made it quote the restated line in the heading case. A check model of another
+     maker (qwen/qwen3-235b-a22b-2507) with this prompt stopped the origin case 3 of 3 but fired on the restated line in
+     the heading case 2 of 3: the model choice is a separate setting (`WITNESS_JUDGE_CHECK_MODEL`), not this method. The
+     run-3 cases are private (trilix's file) and are in no file of this repository; this is measured on public cases and
+     two private ones, which is not a quality measure; trilix's D106 re-run measures it. Tests (RED first):
+     `tests_claim/test_judge_exception_restated.py`, and the two rows in `tests_claim/fixtures/judge_regression/cases.jsonl`. trilix's review of #54 (4 Dec): the origin
+     case is accepted as a known miss of this version (its record says partly supported), and the check model stays as it
+     is (qwen fixes the origin case but breaks the heading case). Asked whether naming "where something came from" makes
+     the check skip an attribution hedge, measured on the same harness, 3 tries a row: "The manufacturer says ..." and
+     "..., according to a reseller's forum post" beside a statement without them fire 0 of 3 with 1.12.0 AND with 1.11.0
+     (written verbatim, the self-reference rule also masks the restated words; reworded, still 0 of 3): the check has never
+     caught an attribution hedge, so the carve-out is not what lets one through. "(source: city archive)" stays silent, as it
+     should. Narrowing the carve-out to "where the thing itself came from" changed nothing on the hedges and brought the
+     heading case back (2 of 3): rejected. An attribution hedge is a known gap of the exception check, not of this version.
+     **Known limit of judge.supports:** a claim that drops an attribution ("the manufacturer says", "according to a forum
+     post") can be judged SUPPORTED, because the exception check does not take an attribution as a limit on the claim; the
+     record then shows the claim as supported by a source that only reports someone saying it.
 262. **The price list's seal sentence follows `WITNESS_SEAL_CHARGE` (trilix's seal-charge launch gate, 4 Dec 2026, under
      Michal's 28 Nov rule and decisions 256-259).** Before, GET /v1/price said sealing costs 0 credits "while records are
      anchored on Base Sepolia" and that a Base mainnet seal "will" cost 3x, while production already anchored on Base

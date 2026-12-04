@@ -110,7 +110,7 @@ def sha(text):
 
 
 def prompt_file(suffix):
-    return PROMPTS / f"judge.supports-1.11.0{suffix}.txt"
+    return PROMPTS / f"judge.supports-1.12.0{suffix}.txt"
 
 
 def prompt_sha(suffix):
@@ -191,22 +191,24 @@ def outcome(d):
 
 class VersionsAndPrompts(unittest.TestCase):
     def test_versions(self):
-        self.assertEqual(js.VERSION, "1.11.0")
-        self.assertEqual(methods.LIBRARY_VERSION, "1.25.0")
+        self.assertEqual(js.VERSION, "1.12.0")
+        self.assertEqual(methods.LIBRARY_VERSION, "1.26.0")
 
     def test_my_copy_of_the_measured_preamble_is_the_one_in_the_exception_prompt(self):
         # guard on this file's own constants: the 1.3.0 exception prompt (PR 1, measured) starts with PREAMBLE
         self.assertTrue(js.exception_prompt_text().startswith(PREAMBLE))
 
     def test_the_1_3_0_prompts_are_renamed_to_1_4_0_byte_for_byte(self):
-        # 1.11.0 changes the exceptions prompt by one sentence on purpose (test_judge_exception_context): it is 1.3.0's text
-        # with that sentence; the other prompts are 1.3.0's byte for byte
+        # 1.11.0 changes the exceptions prompt by one sentence on purpose (test_judge_exception_context), and 1.12.0 by two
+        # more changes (test_judge_exception_restated): undoing both gives 1.3.0's text; the other prompts are 1.3.0's byte
+        # for byte
         from tests_claim.test_judge_exception_context import SENTENCE
+        from tests_claim.test_judge_exception_restated import text_1_11_0
         for suffix, want in SHA_1_3_0.items():
             with self.subTest(suffix=suffix):
                 self.assertTrue(prompt_file(suffix).is_file(), prompt_file(suffix))
                 if suffix == "-exceptions":
-                    text = prompt_file(suffix).read_bytes().decode("utf-8")
+                    text = text_1_11_0(prompt_file(suffix).read_bytes().decode("utf-8"))
                     self.assertEqual(hashlib.sha256(text.replace(SENTENCE, "").encode("utf-8")).hexdigest(), want)
                 else:
                     self.assertEqual(prompt_sha(suffix), want)
@@ -531,7 +533,7 @@ class DefaultOff(CascadeBase):
         self.assertEqual((p["finding"], p["outcome"]), ("judged-supports", "SUPPORTED"))
         self.assertNotIn("cascade", p["judgment"])
         self.assertNotIn("cascade", p["options_used"])
-        self.assertEqual(p["method"]["version"], "1.11.0")
+        self.assertEqual(p["method"]["version"], "1.12.0")
         self.assertEqual(p["judgment"]["prompt_sha256"], SHA_1_3_0[""])
 
     def test_cascade_false_is_a_plain_call(self):
@@ -571,7 +573,7 @@ class Stage1ThroughTheApi(CascadeBase):
             self.assertEqual(len(s["raw_output_sha256"]), 64)
         self.assertEqual((c["check"]["direction"], c["check"]["verified"]), ("exceptions", []))
         self.assertIs(p["options_used"]["cascade"], True)
-        self.assertEqual(p["method"]["version"], "1.11.0")
+        self.assertEqual(p["method"]["version"], "1.12.0")
 
     def test_shows_direction_on_unanimous_contradicts(self):
         self.stage1("contradicts", "contradicts", "contradicts")
@@ -860,7 +862,7 @@ class MethodsList(CascadeBase):
         code, m, _ = self.s.call("GET", "/v1/methods", key=None)
         self.assertEqual(code, 200, m)
         entry = [x for x in m["methods"] if x["id"] == "judge.supports"][0]
-        self.assertEqual(entry["version"], "1.11.0")
+        self.assertEqual(entry["version"], "1.12.0")
         self.assertEqual(entry["cascade"], {"stage1": S1, "stage2": S2, "stage3": S3})
         self.assertEqual(entry["check_model"], CHECK)
         values = strings_in(entry)
