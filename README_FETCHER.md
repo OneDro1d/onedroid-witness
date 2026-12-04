@@ -221,7 +221,7 @@ number of frame files. `files`: `transcript.txt` (`text/plain; charset=utf-8`), 
 
 | situation | result |
 |---|---|
-| a YouTube URL (host `youtube.com`, `youtube-nocookie.com`, `youtu.be` or a subdomain of one: `www.`, `m.`, `music.`, `gaming.`) | `bad-request` (`youtube-needs-witness-apify-key: …`) before any request; the witness never sends one |
+| a YouTube URL (host `youtube.com`, `youtube-nocookie.com`, `youtu.be`, `youtubekids.com`, `youtube.googleapis.com` or a subdomain of one: `www.`, `m.`, `music.`, `gaming.`) | `bad-request` (`youtube-needs-witness-apify-key: …`) before any request; the witness never sends one |
 | any other URL that yt-dlp resolves to YouTube (its metadata's `extractor_key`/`extractor` starts with `youtube`: an embedded player, a redirecting short link) | `bad-request` (`youtube-needs-witness-apify-key: yt-dlp resolved this URL to YouTube …`) after the metadata call, nothing downloaded; the witness answers it as a typed YouTube URL |
 | yt-dlp reaches for any YouTube host (`youtube.com`, `youtube-nocookie.com`, `youtu.be`, `googlevideo.com`, `ytimg.com` or a subdomain of one: its metadata step, the media, a thumbnail) | the capture's egress proxy refuses the name before it is even resolved (`denied-host`), so YouTube gets no request at all from the witness; the capture is `bad-request` (`youtube-needs-witness-apify-key: this video is served from YouTube (<host>) …`) |
 | robots.txt disallows the URL's path | `robots-disallowed`, nothing downloaded |

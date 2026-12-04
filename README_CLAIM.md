@@ -2751,7 +2751,8 @@ Secret) is loom-armarium's.
      - takes `POST /v1/observe {url, capture: "video"}` and url evidence `{kind: "url", url, capture: "video"}` wherever
        `capture: "page"` is taken (not post.by-author, which observes with `capture: post` only); a video observation is
        reused only for a video request (the capture is in the lookup tag);
-     - answers a YouTube URL (host `youtube.com`, `youtube-nocookie.com` or `youtu.be`, or any subdomain of them: `www.`,
+     - answers a YouTube URL (host `youtube.com`, `youtube-nocookie.com`, `youtu.be`, `youtubekids.com` or
+       `youtube.googleapis.com`, or any subdomain of them: `www.`,
        `m.`, `music.`, `gaming.`) without calling the fetcher: YouTube needs a witness-owned Apify key, a spend item for
        Michal that is not built. `POST /v1/observe` is 422 `method-not-applicable` with detail
        `youtube-needs-witness-apify-key`; a claim is CANNOT_WITNESS `method-not-applicable` with
