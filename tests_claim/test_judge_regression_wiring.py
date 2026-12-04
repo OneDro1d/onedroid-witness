@@ -14,7 +14,7 @@ import pathlib
 import unittest
 
 from tests_claim import fake_models as fm
-from tests_claim.test_d122_judge_a import CHECK, JUDGE, ThroughTheApi, chat, exceptions, q
+from tests_claim.test_d122_judge_a import CHECK, JUDGE, ThroughTheApi, chat, claim, exceptions, obj_item, q, request
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 spec = importlib.util.spec_from_file_location("judge_regression", ROOT / "tools" / "judge_regression.py")
@@ -30,11 +30,14 @@ def span_text(row, key):
 
 class SetWiring(ThroughTheApi):
     def run_row(self, row, supporting, check_answer):
-        text = row["evidence"]["text"]
-        items = [{"visible": fm.visible_of(text.encode(), "text/plain")}]
+        text, media_type = row["evidence"]["text"], row["evidence"]["media_type"]  # sent as the live run sends it
+        items = [{"visible": fm.visible_of(text.encode(), media_type)}]
         self.fake.script(JUDGE, fm.content(chat("judged-supports", [q(items, supporting)])))
         self.fake.script(CHECK, fm.content(check_answer))
-        code, out = self.call(page=text, statement=row["statement"])
+        body = request(claim("judge.supports", {}, True, row["statement"]),
+                       [obj_item("evidence", text.encode(), media_type, row["evidence"]["name"])], "public",
+                       models={"ids": [JUDGE]})
+        code, out, _ = self.s.witness_call(body)
         self.assertEqual(code, 200, out)
         return self.pred(out)
 

@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """Run the public judge regression set (tests_claim/fixtures/judge_regression/cases.jsonl) on a witness and compare.
 
-usage: python3 tools/judge_regression.py --base URL --key-file FILE [--cases PATH] [--only ID ...]
+usage: python3 tools/judge_regression.py --base URL --key-file FILE [--cases PATH] [--only ID ...] [--keep]
 
-Each case is one judge.supports call (a public record, not kept: a private one keeps the quotes and exception spans out of
+Each case is one judge.supports call (a public record, not kept unless --keep: a private one keeps the quotes and exception spans out of
 its payload; the case's models, default google/gemma-4-31b-it) on the case's inline evidence text, which is public by the
 folder's rule. A case MATCHes when the record's outcome is the expected one and:
 - must_quote: some model run's quote overlaps that span of the evidence text;
@@ -132,6 +132,9 @@ def main(argv=None, out=sys.stdout):
     ap.add_argument("--cases", default=DEFAULT_CASES)
     ap.add_argument("--cases-b64", help="the cases file as base64 (piped into a pod whose filesystem is read-only)")
     ap.add_argument("--only", nargs="*")
+    ap.add_argument("--keep", action="store_true",
+                    help="keep each record (POST /v1/records/<id>/keep with its envelope), so others can read it later; "
+                         "an unkept record answers 404 once it expires")
     a = ap.parse_args(argv)
     key, base = read_key(a.key_file), a.base.rstrip("/")
     if a.cases_b64:
@@ -154,9 +157,15 @@ def main(argv=None, out=sys.stdout):
         ok, why = compare(c, pred)
         bad += 0 if ok else 1
         mode = "  [outcome_only]" if c.get("outcome_only") else ("  [strict]" if c.get("must_exception") else "")
+        kept = ""
+        if a.keep:
+            kc, _ = call(base, key, "POST", f"/v1/records/{rec['record_id']}/keep", {"envelope": rec["envelope"]})
+            kept = f" | keep HTTP {kc}"
+            if kc != 200:
+                bad += 1
         print(f"{c['id']}{mode}  expected {c['expected']}  got {pred.get('outcome')} ({pred.get('reason')})  "
               f"{'MATCH' if ok else 'MISMATCH'}  {why}  | record {rec['record_id']} | judge.supports "
-              f"{(pred.get('method') or {}).get('version')} | credits {credits}", file=out)
+              f"{(pred.get('method') or {}).get('version')} | credits {credits}{kept}", file=out)
     print(f"{len(cases) - bad} of {len(cases)} match | credits {total}", file=out)
     return 1 if bad else 0
 

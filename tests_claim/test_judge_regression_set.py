@@ -27,7 +27,8 @@ class TheSet(unittest.TestCase):
             self.assertIn(r["expected"], ("SUPPORTED", "NOT_SUPPORTED", "CANNOT_WITNESS"), r["id"])
             self.assertTrue(r["why"].strip() and r["statement"].strip(), r["id"])
             self.assertIsInstance(r["evidence"]["text"], str)
-            self.assertEqual(r["evidence"].get("media_type"), "text/plain", r["id"])
+            # text/plain for written text; application/json for a real API response kept whole (c828-run-fee)
+            self.assertIn(r["evidence"].get("media_type"), ("text/plain", "application/json"), r["id"])
             for k in ("must_quote", "must_not_exception", "must_exception"):
                 s = r.get(k)
                 if s is not None:
@@ -42,6 +43,24 @@ class TheSet(unittest.TestCase):
         self.assertEqual(t[slice(*r["must_not_exception"])],
                          "with our partners at the American Medical Association, American Diabetes Association and the ADD Council")
         self.assertEqual(r["must_not_exception"], [1299, 1403])
+
+    def test_the_c828_row_is_strict_on_the_kept_bytes(self):
+        """trilix's DECISION (A) on C-828 (4 Dec 2026): the price list's bytes inline (never the live URL), the check must
+        verify the run-fee span itself (strict), on drex-max, the model whose runs judged it supports."""
+        import hashlib
+        r = next(x for x in self.rows if x["id"] == "c828-run-fee")
+        t = r["evidence"]["text"]
+        self.assertEqual(hashlib.sha256(t.encode("utf-8")).hexdigest(),
+                         "ca5cbe05e73eddcd0a067d9bd174e7f547798e84b16fd038766aa87af218a4f1")
+        self.assertEqual(r["evidence"]["media_type"], "application/json")
+        self.assertEqual((r["kind"], r["expected"]), ("falsifying-exception", "NOT_SUPPORTED"))
+        self.assertNotIn("outcome_only", r)
+        self.assertEqual(r["models"], ["nace-ai/drex-max"])
+        self.assertTrue(r["source_record"].startswith("27f5bdc8"))
+        self.assertEqual(r["must_exception"], [2540, 2558])
+        self.assertEqual(t[slice(*r["must_exception"])], "plus the run fee 2")
+        self.assertEqual(t[slice(*r["rule"])], "twice what its model calls cost us, with OpenRouter's 5.5% fee, at least 10 credits")
+        self.assertIn("ideas/judge-diagnosis-2026-11-30/out-g1.jsonl", r["why"])
 
     def test_every_must_not_exception_row_has_a_guard_that_must_fire(self):
         """trilix: a fix that switches the exception check off must fail a guard row."""
@@ -70,7 +89,7 @@ class TheSet(unittest.TestCase):
         from claim_witness.methods import judge_supports as js
         for r in self.rows:
             t = r["evidence"]["text"]
-            self.assertEqual(js.item_from_object(t.encode("utf-8"), "text/plain")["visible"], t, r["id"])
+            self.assertEqual(js.item_from_object(t.encode("utf-8"), r["evidence"]["media_type"])["visible"], t, r["id"])
 
     def test_the_statement_masks_nothing_in_its_evidence(self):
         """The self-reference rule masks evidence text that repeats the statement; a guard whose rule is masked never shows
@@ -149,6 +168,41 @@ class Compare(unittest.TestCase):
         self.assertIn("the exception check did not run", why)
         p["outcome"], p["reason"] = "SUPPORTED", "judged-supports"
         self.assertFalse(jr.compare(dict(strict, outcome_only=True), p)[0])
+
+    def run_main(self, extra):
+        """main() on the first row with the network faked: returns (exit code, the calls made, printed text)."""
+        import base64
+        import io
+        import tempfile
+        calls = []
+        env = {"payload": base64.b64encode(json.dumps({"predicate": self.pred()}).encode()).decode()}
+
+        def fake(base, key, method, path, body=None):
+            calls.append((method, path, body))
+            if path == "/v1/witness":
+                return 200, {"record_id": "r1", "envelope": env, "price": {"credits": 12}}
+            return 200, {}
+        with tempfile.NamedTemporaryFile("w", suffix=".key", delete=False) as f:
+            f.write("k\n")
+        real, jr.call = jr.call, fake
+        try:
+            buf = io.StringIO()
+            code = jr.main(["--base", "http://x", "--key-file", f.name, "--cases", str(CASES), "--only",
+                            jr.load_cases(CASES)[0]["id"]] + extra, out=buf)
+        finally:
+            jr.call = real
+        return code, calls, buf.getvalue()
+
+    def test_keep_keeps_each_record_with_its_envelope(self):
+        """trilix needs a record it can read later (an unkept one answers 404): --keep posts the envelope to its keep."""
+        _, calls, text = self.run_main(["--keep"])
+        self.assertEqual([c[1] for c in calls], ["/v1/witness", "/v1/records/r1/keep"])
+        self.assertEqual(calls[1][0], "POST")
+        self.assertEqual(set(calls[1][2]), {"envelope"})
+        self.assertIn("keep HTTP 200", text)
+        _, calls, text = self.run_main([])
+        self.assertEqual([c[1] for c in calls], ["/v1/witness"])
+        self.assertNotIn("keep", text)
 
     def test_request_is_public_with_inline_bytes(self):
         """Public: a private record keeps the quotes and exception spans out of its payload, so the span checks need a

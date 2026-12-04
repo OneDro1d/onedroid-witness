@@ -46,12 +46,21 @@ fires on the span, so a fix that switches the check off fails it. A row marked `
 judge's own runs already contradict the claim (judged-contradicted), and its line says `[outcome_only]`: it guards the
 outcome, not the check. Never relax this globally.
 
-**Today no row exercises the check catching a falsifying exception.** Both guards here are outcome_only. On 4 Dec 2026,
-eight more written candidates (explicit exceptions buried in another section; implicit ones: a server round trip, an
-accrual rate, a region status, a checkout line) all came back judged-contradicted on google/gemma-4-31b-it, and
-nace-ai/drex-max never judged-supports on the explicit four, and all four decision models (drex-max, mammoth-1,
-pplx-decider-v1.2, reflex) judged guard-own-key-zero contradicted: the runs catch these themselves, so the check never runs.
-A rubric change to the exception check must not merge until a strict row is in this set and MATCHes (trilix's rule).
+**One strict row: c828-run-fee.** The two written guards are outcome_only. On 4 Dec 2026, eight more written candidates
+(explicit exceptions buried in another section; implicit ones: a server round trip, an accrual rate, a region status, a
+checkout line) all came back judged-contradicted on google/gemma-4-31b-it, nace-ai/drex-max never judged-supports on the
+explicit four, and all four decision models (drex-max, mammoth-1, pplx-decider-v1.2, reflex) judged guard-own-key-zero
+contradicted: the runs catch these themselves, so the check never runs. Only a real published claim exercised the check:
+C-828 (prod record 27f5bdc8, judged SUPPORTED by judge.supports 1.1.0, before the check existed). On the price list it
+was judged against, drex-max's runs judge it supports and the check verifies "plus the run fee 2", so the record comes
+out judged-partly-supported. Its evidence is the whole price-list response kept inline (`application/json`, sha256
+`ca5cbe05...`, fetched 4 Dec), never the live URL, which changes. A rubric change to the exception check must not merge
+until this strict row MATCHes (trilix's rule).
+
+**The check names the first exception it finds, not every one.** On C-828 it verified only the run fee. It did not quote
+the own-key passage ("... the judgment costs 0 credits") or the failed-run passage ("... costs the run fee only"), though
+both also break "at least 10". So a row's `must_exception` is the passage the check is required to find. The row does
+not require the check to stay silent on the other passages, and it does not require the check to find every exception.
 
 **The wiring is tested mechanically** in `tests_claim/test_judge_regression_wiring.py` (fake models): runs that answer
 judged-supports, a check that quotes each falsifying-exception row's must_exception passage -> judged-partly-supported with
