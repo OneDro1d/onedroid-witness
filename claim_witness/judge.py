@@ -576,13 +576,17 @@ class Backend:
         """The chat request body. `images` (judge.supports 1.8.0, options.screenshot): image bytes, each an image_url part (a
         data URL) after the text part of the user message; without images the user content is the string, as before. 1.9.0:
         each data URL carries the image's own media type, detected from its bytes (js.image_media_type: image/jpeg for a
-        video frame, image/png for a screenshot)."""
+        video frame, image/png for a screenshot). 1.10.0: an image given as a (label, bytes) pair (what the witness sends:
+        js.image_label) has its label as a text part immediately before its image_url part."""
         content = user
         if images:
-            content = [{"type": "text", "text": user}] + [
-                {"type": "image_url", "image_url": {"url": "data:" + js.image_media_type(img) + ";base64," +
-                                                           base64.b64encode(img).decode("ascii")}}
-                for img in images]
+            content = [{"type": "text", "text": user}]
+            for img in images:
+                if isinstance(img, tuple):  # 1.10.0: (label, bytes)
+                    label, img = img
+                    content.append({"type": "text", "text": label})
+                content.append({"type": "image_url", "image_url": {"url": "data:" + js.image_media_type(img) + ";base64," +
+                                                                          base64.b64encode(img).decode("ascii")}})
         body = {"model": spec.id, "messages": [{"role": "system", "content": system}, {"role": "user", "content": content}],
                 "temperature": 0, "max_tokens": max_tokens}
         if getattr(spec, "reasoning", None) is False:  # BRIEF-W3: listed with "reasoning": false; added last, nothing else
@@ -656,7 +660,7 @@ class Backend:
         no-content; status is the HTTP status of an error answer (else None); cost is usage.cost (US$) when the answer
         carries it. The whole call, connect to last byte, is held to spec.timeout (or `timeout`, judge.supports 1.6.0: the
         call's share of the deadline). `api_key`: the own model key for this call (C1), else the configured key.
-        `max_tokens`: this call's, else the configured one. `images` (1.8.0): PNG bytes after the text (chat_body)."""
+        `max_tokens`: this call's, else the configured one. `images` (1.8.0): images after the text (chat_body)."""
         return self._timed(spec, lambda: self._call(spec, system, user, api_key, max_tokens, timeout, images),
                            {"text": None, "served_model": None, "provider": None, "cost": None}, timeout)
 
@@ -997,7 +1001,8 @@ class Judge:
         the text to every chat run whose model is marked images; `saw_image` lists those models (never the exception check,
         a decision model or a model not marked). Without images every request is 1.7.0's. 1.9.0: the images are screenshots
         (PNG) and video frames (JPEG), in the order given; an unlisted model's over-cap estimate counts
-        IMAGE_TOKENS_ESTIMATE per image when that model is marked images (estimate)."""
+        IMAGE_TOKENS_ESTIMATE per image when that model is marked images (estimate). 1.10.0: the witness gives each image as
+        a (label, bytes) pair (js.image_label); chat_body sends the label as a text part right before its image."""
         vars_ = {"statement": statement}
         saw_image = []
         dl = Deadline(self.deadline_s)
