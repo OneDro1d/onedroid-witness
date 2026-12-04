@@ -35,10 +35,11 @@ def datablock(over=OVER, mode="hash"):
 
 
 class FakeRpc:
-    """A JSON-RPC server on 127.0.0.1 answering eth_getTransactionByHash and eth_getBlockByNumber from dicts, and eth_chainId."""
+    """A JSON-RPC server on 127.0.0.1 answering eth_getTransactionByHash, eth_getBlockByNumber and eth_getTransactionReceipt
+    from dicts (an unknown hash or block answers null, as a real node does), and eth_chainId."""
 
     def __init__(self):
-        self.txs, self.blocks, self.calls, self.error = {}, {}, [], None
+        self.txs, self.blocks, self.receipts, self.calls, self.error = {}, {}, {}, [], None
         self.chain_id = 84532  # D6: eth_chainId answers this (base-sepolia; a test of a base anchor sets 8453)
         outer = self
 
@@ -61,6 +62,8 @@ class FakeRpc:
                     body = {"jsonrpc": "2.0", "id": req["id"], "result": outer.txs.get(req["params"][0])}
                 elif req["method"] == "eth_getBlockByNumber":
                     body = {"jsonrpc": "2.0", "id": req["id"], "result": outer.blocks.get(req["params"][0])}
+                elif req["method"] == "eth_getTransactionReceipt":
+                    body = {"jsonrpc": "2.0", "id": req["id"], "result": outer.receipts.get(req["params"][0])}
                 elif req["method"] == "eth_chainId":
                     body = {"jsonrpc": "2.0", "id": req["id"], "result": hex(outer.chain_id)}
                 else:
