@@ -200,16 +200,21 @@ def model_sha256(path):
     return _MODEL_SHA[key]
 
 
-def build_manifest(requested_url, fetched_at, fetch_ms, resolved_ips, robots_decision, ytdlp_version, files, video):
+def build_manifest(requested_url, fetched_at, fetch_ms, resolved_ips, robots_decision, ytdlp_version, files, video,
+                   image=None):
     """A video capture's manifest: the page manifest's fields (redirects empty, tls null, status 200: the media was fetched),
-    fetcher.browser naming the downloader, viewport empty, and `video`."""
-    return {"requested_url": requested_url, "final_url": requested_url, "redirects": [], "fetched_at": fetched_at,
-            "fetch_ms": int(fetch_ms), "status": 200, "resolved_ips": list(resolved_ips), "tls": None,
-            "robots": robots_decision,
-            "fetcher": {"id": FETCHER_ID, "version": VERSION,
-                        "browser": f"yt-dlp {ytdlp_version}" if ytdlp_version else "yt-dlp", "viewport": [],
-                        "user_agent": None, "isolation": ISOLATION},
-            "files": file_entries(files), "video": video}
+    fetcher.browser naming the downloader, viewport empty, and `video`. `image`: the running image's digest
+    (Settings.image_digest), fetcher.image; None leaves the key out."""
+    out = {"requested_url": requested_url, "final_url": requested_url, "redirects": [], "fetched_at": fetched_at,
+           "fetch_ms": int(fetch_ms), "status": 200, "resolved_ips": list(resolved_ips), "tls": None,
+           "robots": robots_decision,
+           "fetcher": {"id": FETCHER_ID, "version": VERSION,
+                       "browser": f"yt-dlp {ytdlp_version}" if ytdlp_version else "yt-dlp", "viewport": [],
+                       "user_agent": None, "isolation": ISOLATION},
+           "files": file_entries(files), "video": video}
+    if image is not None:
+        out["fetcher"]["image"] = image
+    return out
 
 
 # the service side ---------------------------------------------------------------------------------------------------------
@@ -313,7 +318,7 @@ async def capture_video(url, settings=None, resolver=None, connector=None):
                  "frames": sum(1 for n in files if FRAME_RE.match(n)),
                  "transcriber": {"engine": "whisper.cpp", "model": model_name(model), "model_sha256": model_sha}}
         manifest = build_manifest(url, fetched_at, (time.monotonic() - t0) * 1000, proxy.resolved.get(host) or ips,
-                                  decision, res.get("ytdlp_version"), files, video)
+                                  decision, res.get("ytdlp_version"), files, video, image=settings.image_digest)
         return Result(manifest, files, list(proxy.log))
     except CaptureError as e:
         if e.manifest is None:
