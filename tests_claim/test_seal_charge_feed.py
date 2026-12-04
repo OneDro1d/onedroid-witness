@@ -16,6 +16,7 @@ Every test runs with no network."""
 import base64
 import json
 import unittest
+from unittest import mock
 
 from claim_witness import crypto, dsse, ids, jcs, receipts, schemas
 from tests_claim import helpers as h
@@ -164,6 +165,46 @@ class Feed(unittest.TestCase):
         self.notary.final = True
         s.witness.sealer.tick()
         self.assertEqual(len(self.feed(s)[1]["items"]), 1)
+
+    def test_a_pending_batch_never_holds_up_a_later_anchored_one(self):
+        """trilix 081fd49e: the sweep reads at most CHARGE_SWEEP_ROWS rows, so rows of a pending batch must not fill that
+        window. With a window of 1 row, an older pending batch's row and a newer anchored batch's row: the newer one is
+        charged now, the older one keeps its account."""
+        s = self.stack()
+        self.notary.final = False
+        a = check(s)
+        self.close(s)
+        over_a = self.notary.calls[-1]
+        seal = self.notary.seal
+
+        def a_stays_pending(over_hex):
+            res = seal(over_hex)
+            if over_hex == over_a:
+                for x in res["anchors"]:
+                    x["final"] = False
+            return res
+
+        self.notary.seal = a_stays_pending
+        self.notary.final = True
+        b = check(s, quote="a judge of truth")
+        with mock.patch("claim_witness.sealer.CHARGE_SWEEP_ROWS", 1):
+            self.close(s)
+        bid_a = s.call("GET", f"/v1/records/{a['record_id']}/seal")[1]["batch_header"]["batch_id"]
+        self.assertEqual(s.storage.get_batch(bid_a)["state"], "pending")
+        items = self.feed(s)[1]["items"]
+        self.assertEqual([self.payload(i["envelope"])["predicate"]["record_id"] for i in items], [b["record_id"]])
+        self.assertEqual([r for r in s.storage.signing_log() if r["payload_id"] == a["record_id"]][0]["account"], "acct_a")
+
+    def test_uncharged_rows_leave_out_pending_batches(self):
+        s = self.stack()
+        self.notary.final = False
+        a = check(s)
+        self.close(s)
+        self.assertEqual([r for r in s.storage.uncharged_rows(500) if r["payload_id"] == a["record_id"]], [])
+        self.notary.final = True  # the next tick re-asks the notary; the batch is then anchored
+        with mock.patch("claim_witness.sealer.CHARGE_SWEEP_ROWS", 0):  # the sweep reads nothing, so the account stays
+            s.witness.sealer.tick()
+        self.assertEqual([r["payload_id"] for r in s.storage.uncharged_rows(500)], [a["record_id"]])
 
     def test_a_record_deleted_before_anchoring_is_still_charged(self):
         s = self.stack()

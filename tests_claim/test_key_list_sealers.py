@@ -102,6 +102,13 @@ class AdminRoute(unittest.TestCase):
         self.assertEqual((code, out["error"]), (422, "invalid-request"))
         self.assertEqual(predicate(self.s.storage)["seq"], 2)
 
+    def test_an_unknown_field_is_refused_and_the_answer_names_sealers(self):
+        """The 422 for a body with an unknown field lists every field a rotation takes, sealers included (W-9)."""
+        code, out, _ = self.s.call("POST", "/v1/admin/witness-keys/rotate", {"reason": "x", "sealer": SEALERS}, key=OP)
+        self.assertEqual((code, out["error"]), (422, "invalid-request"), out)
+        self.assertIn("sealers?", out["detail"])
+        self.assertEqual(predicate(self.s.storage)["seq"], 1)
+
 
 class OperatorCommand(unittest.TestCase):
     def test_s4_signer_rotate_over_the_socket(self):
