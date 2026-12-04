@@ -2809,3 +2809,18 @@ Secret) is loom-armarium's.
      order (evidence order, then time order), and `judgment.screenshot` is 1.9.0's. A call without `options.screenshot`, or
      one whose evidence has no image, is 1.9.0's in every byte but the version. The six 1.9.0 prompts are renamed 1.10.0
      byte for byte. Tests (RED first): `tests_claim/test_judge_video_frames.py` (WholeFrame, Labels, LabelledRecord).
+255. **The exception check leaves out context that keeps the claim true (judge.supports 1.11.0, library 1.24.0; trilix's
+     gate on #41).** The 1.10.0 exception prompt asks for every "condition, limit, exception or qualification which the
+     STATEMENT leaves out". It fired, deterministically, on "with our partners at the American Medical Association, ..."
+     beside "The CDC launched its first ever prediabetes awareness campaign in January 2016" (record 917e5ad8, judge.supports
+     1.8.0; regression row `cdc-campaign-with-partners`). A joint launch is still a launch by the CDC. 1.11.0 adds one
+     sentence right after the task: "A passage that only adds detail, context, a co-actor, a partner, a means or a place,
+     while the STATEMENT stays true as worded, is not such a passage", with an example that is not one of the public
+     regression set's cases (the museum and the city grant). The rest of that prompt, the five other prompts and all code are
+     1.10.0's; a record shows which prompt the check used as `exception_check.prompt_sha256`. Why only one sentence: a
+     rewrite that asks for exceptions "which make the STATEMENT false" also stopped the CDC firing, but it moved C-828's
+     quote from "plus the run fee 2" to the formula and the own-key passages, so the strict row `c828-run-fee` stopped
+     matching its span; the one-sentence change kept every row's behaviour except the CDC one (probes on dev's check model
+     google/gemma-4-31b-it, 4 Dec: 3 of 3 tries per row on the set, 2 of 2 on 8 written falsifying candidates, all firing as
+     with 1.10.0). This is measured on public cases, which is not a quality measure; trilix's D106 re-run measures it.
+     Tests (RED first): `tests_claim/test_judge_exception_context.py`.

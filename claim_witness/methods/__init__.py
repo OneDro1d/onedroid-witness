@@ -36,7 +36,7 @@ from .result import Result
 # capture: video observation's frames (at most 8, evenly spaced, JPEG up to 1,000,000 bytes, frames_for_model) as image/jpeg,
 # 1.23.0: judge.supports 1.10.0, a frame is sent only whole (ends FF D9) and of at least 1000 bytes (whole_frame), and each
 # image sent is preceded by a text label, "evidence N, video frame at M:SS" or "evidence N, screenshot" (image_label)
-LIBRARY_VERSION = "1.23.0"
+LIBRARY_VERSION = "1.24.0"
 POSITIVE, NEGATIVE, NEUTRAL = "positive", "negative", "neutral"
 HEX_COMMIT = re.compile(r"^[0-9a-f]{7,40}$")
 MAX_QUOTE = 4000
