@@ -11,6 +11,7 @@ import dataclasses
 import hashlib
 import io
 import json
+import logging
 import os
 import re
 import shutil
@@ -22,6 +23,8 @@ import urllib.parse
 
 from . import FETCHER_ID, VERSION, addr, dnsclient, nsrun, robots
 from .proxy import EgressProxy
+
+log = logging.getLogger("claim_fetcher")
 
 FILE_ORDER = ("capture.wacz", "response.body", "screenshot.png", "rendered.html", "hidden-nodes.json")
 MEDIA = {"capture.wacz": "application/wacz", "screenshot.png": "image/png", "rendered.html": "text/html",
@@ -155,6 +158,17 @@ def file_entries(files, body_media_type=None):
             entry["media_type"] = body_media_type
         entries.append(entry)
     return entries
+
+
+def proxy_summary(entries, page_host):
+    """The egress proxy's log of one capture for the settle-deadline line (never signed): [kind, first|third, port,
+    result | "pending", bytes down] per entry; no host, IP or URL. First party: the same last two host labels as the page;
+    an entry whose host is not known yet counts as third."""
+    def site(h):
+        return ".".join((h or "").lower().rstrip(".").split(".")[-2:])
+    mine = site(page_host)
+    return [[e.get("kind"), "first" if e.get("host") and site(e.get("host")) == mine else "third", e.get("port"),
+             e.get("result") or "pending", int(e.get("bytes_down") or 0)] for e in entries]
 
 
 def build_manifest(requested_url, final_url, redirects, fetched_at, fetch_ms, status, resolved_ips, tls, robots,
@@ -323,6 +337,12 @@ async def capture(url, viewport=(1280, 900), settings=None, resolver=None, conne
             with open(os.path.join(out_dir, name), "rb") as f:
                 files[name] = f.read()
         final_host = _host_of(res["final_url"])
+        render = res.get("render") or {}
+        if isinstance(render.get("deadline_detail"), dict):  # why the wait hit its cap: logged, never signed (no URL)
+            d = render["deadline_detail"]
+            log.info(json.dumps({"event": "settle-deadline", "open": d.get("open") or [],
+                                 "text_quiet_ms": d.get("text_quiet_ms"), "net_quiet_ms": d.get("net_quiet_ms"),
+                                 "settle_ms": render.get("settle_ms"), "proxy": proxy_summary(proxy.log, final_host)}))
         manifest = build_manifest(
             requested_url=url, final_url=res["final_url"], redirects=res.get("redirects") or [],
             fetched_at=fetched_at, fetch_ms=(time.monotonic() - t0) * 1000, status=res.get("status"),

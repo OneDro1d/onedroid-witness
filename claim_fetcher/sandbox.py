@@ -27,6 +27,7 @@ import socket
 import struct
 import sys
 import time
+import urllib.parse
 
 from . import FETCHER_ID, VERSION, robots, wacz
 
@@ -267,14 +268,19 @@ NETWORK_IDLE_FLOOR_MS = 3000
 TEXT_QUIET_MS = 1000
 TEXT_STABLE_MS = 3000
 LONG_REQUEST_MS = 7000
-# D106 run 3 (4 Dec 2026): a loaded page with a heartbeat (a short request always coming and going) is never network-idle and,
-# its requests being data types, never text-stable by the rule above. Text unchanged for BUSY_STABLE_MS while every counted
-# request still open is younger than SHORT_REQUEST_MS ends the wait as text-stable too: a slow data API or a long poll keeps
-# a request open longer than that and still holds the capture to its cap.
-SHORT_REQUEST_MS = 1000
-BUSY_STABLE_MS = 6000
+# (decision 260's busy-stable rule, a third way to end text-stable, is withdrawn by decision 263: it read a data request that
+# had just failed at the cap as a loaded page, and the run-3 pages it was written for were held by link prefetches instead)
 # resource types that are long-lived or never carry the page's text: not counted as open requests
 UNCOUNTED_TYPES = frozenset({"EventSource", "WebSocket", "Ping", "CSPViolationReport", "Media", "Prefetch", "Manifest"})
+# D106 run 3 (4 Dec 2026, README_CLAIM decision 263): Chromium reports a <link rel="prefetch" as="script"> as type Script, so
+# the type alone does not tell it; it gives every link prefetch the priority VeryLow, which nothing that loads this page's data
+# has. A prefetch is for a later navigation: not counted, whatever its type.
+UNCOUNTED_PRIORITY = "VeryLow"
+
+
+def counted(e):
+    """Whether a request can hold the settle wait: not a long-lived or never-data type, and not a link prefetch (VeryLow)."""
+    return e.get("type") not in UNCOUNTED_TYPES and e.get("priority") != UNCOUNTED_PRIORITY
 # counted request types that can carry the page's data: while one is open the capture never ends text-stable
 DATA_TYPES = frozenset({"XHR", "Fetch", "Script", "Document", "Other"})
 SETTLED_BY = ("network-idle", "text-stable", "deadline")
@@ -292,9 +298,6 @@ def settle_decision(elapsed_ms, cap_ms, open_ms, net_quiet_ms, text_quiet_ms):
         return "network-idle"
     if (open_ms and not any(t in DATA_TYPES for _, t in open_ms) and min(ms for ms, _ in open_ms) >= LONG_REQUEST_MS
             and text_quiet_ms >= TEXT_STABLE_MS):
-        return "text-stable"
-    if (text_quiet_ms >= BUSY_STABLE_MS and elapsed_ms >= min(NETWORK_IDLE_FLOOR_MS, cap_ms)
-            and all(ms < SHORT_REQUEST_MS for ms, _ in open_ms)):
         return "text-stable"
     if elapsed_ms >= cap_ms:
         return "deadline"
@@ -318,7 +321,12 @@ async def settle(page, rec, cap_s):
         by = settle_decision(int((now - t0) * 1000), int(cap_s * 1000), open_ms, int(net_quiet_s * 1000),
                              int((now - text_at) * 1000))
         if by:
-            return {"settled_by": by, "settle_ms": int((now - t0) * 1000)}
+            out = {"settled_by": by, "settle_ms": int((now - t0) * 1000)}
+            if by == "deadline":  # for the fetcher's log only: build_manifest signs settled_by and settle_ms alone
+                host = urllib.parse.urlsplit(rec.chain[-1] if rec.chain else page.url).hostname
+                out["deadline_detail"] = {"open": rec.open_detail(now, host), "text_quiet_ms": int((now - text_at) * 1000),
+                                          "net_quiet_ms": int(net_quiet_s * 1000)}
+            return out
         await asyncio.sleep(max(0.0, min(SETTLE_POLL_S, cap_s - (now - t0))))
 
 
@@ -335,6 +343,7 @@ class Recorder:
         self.chain = []
         self.too_large = None
         self.raw = {}  # Network requestId -> the exact bytes of a main-frame document (Fetch domain, Response stage)
+        self.sent = set()  # requestIds Chromium put on the wire (Network.requestWillBeSentExtraInfo), for the deadline log
 
     def on_request(self, p):
         rid = p["requestId"]
@@ -349,7 +358,8 @@ class Recorder:
         entry = {"id": rid, "url": p["request"]["url"], "method": p["request"].get("method", "GET"),
                  "headers": p["request"].get("headers") or {}, "type": p.get("type"), "frame": p.get("frameId"),
                  "wall": p.get("wallTime"), "response": None, "finished": False, "failed": None, "bytes": 0,
-                 "t0": time.monotonic()}
+                 "t0": time.monotonic(), "priority": p["request"].get("initialPriority"),
+                 "initiator": (p.get("initiator") or {}).get("type")}
         self.req[rid] = entry
         self.order.append(entry)
         self._net(entry)
@@ -359,13 +369,32 @@ class Recorder:
             self.chain.append(entry["url"])
 
     def _net(self, e):
-        if e.get("type") not in UNCOUNTED_TYPES:
+        if counted(e):
             self.net_at = time.monotonic()
 
     def open_ms(self, now):
         """(ms open, CDP resource type) of each counted request still open (a missing type counts as Other)."""
         return [(int((now - e["t0"]) * 1000), e.get("type") or "Other") for e in self.req.values()
-                if not e["finished"] and not e["failed"] and e.get("type") not in UNCOUNTED_TYPES]
+                if not e["finished"] and not e["failed"] and counted(e)]
+
+    def open_detail(self, now, page_host, limit=20):
+        """Why a capture ended on its deadline, for the log only (never signed, never a URL or host): [type, ms open,
+        "first" | "third"] of each counted request still open, oldest first, at most `limit`. First party: the request's
+        host ends in the same last two labels as page_host."""
+        def site(host):
+            return ".".join((host or "").lower().rstrip(".").split(".")[-2:])
+        mine = site(page_host)
+        rows = [[e.get("type") or "Other", int((now - e["t0"]) * 1000),
+                 "first" if site(urllib.parse.urlsplit(e.get("url") or "").hostname) == mine else "third",
+                 e.get("response") is not None, int(e.get("bytes") or 0), e.get("id") in self.sent,
+                 e.get("priority"), e.get("initiator")]
+                for e in self.req.values()
+                if not e["finished"] and not e["failed"] and counted(e)]
+        return sorted(rows, key=lambda r: -r[1])[:limit]
+
+    def on_extra(self, p):
+        """Network.requestWillBeSentExtraInfo: Chromium sent this request on the wire (it may come before requestWillBeSent)."""
+        self.sent.add(p.get("requestId"))
 
     def on_response(self, p):
         e = self.req.get(p["requestId"])
@@ -468,6 +497,7 @@ async def capture(req):
                 cdp.on("Network.dataReceived", rec.on_data)
                 cdp.on("Network.loadingFinished", rec.on_finished)
                 cdp.on("Network.loadingFailed", rec.on_failed)
+                cdp.on("Network.requestWillBeSentExtraInfo", rec.on_extra)
                 await cdp.send("Network.enable", {"maxTotalBufferSize": 200 * 1024 * 1024,
                                                   "maxResourceBufferSize": req["max_response_bytes"] + 1024 * 1024})
                 nav_error = None
