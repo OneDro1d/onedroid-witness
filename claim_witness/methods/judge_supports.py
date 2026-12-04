@@ -98,6 +98,16 @@ The witness's model backend (claim_witness/judge.py) calls the models; everythin
      sent, frame the file name, second its integer second); a page observation's item is item 17's. An observation with no
      frames (audio only) sends none. The prompts are 1.8.0's byte for byte, renamed; a call without the option, or with it
      on page observations only, is 1.8.0's in every byte but the version.
+ 19. whole frames and labelled images (method 1.10.0, library 1.23.0, brief J110, trilix's review of #39): a frame is sent
+     only if it is a whole JPEG of a plausible size (frames_for_model: it starts FF D8 FF and ends FF D9, the JPEG end
+     marker, and is VIDEO_FRAME_MIN_BYTES to VIDEO_FRAME_MAX_BYTES long; a failing file is skipped and does not count
+     toward VIDEO_FRAMES_MAX, the even spacing is over the frames that pass). Every image sent to a model is immediately
+     preceded, in the same user message, by a text part that labels it (image_label, pure): "evidence N, video frame at
+     M:SS" for a frame (N the item's number in the prompt's EVIDENCE N lines, from 0; M:SS its second, minutes unpadded,
+     seconds two digits) and "evidence N, screenshot" for item 17's screenshot. The label is a function of the item's
+     {source, second} in judgment.screenshot.items, so the record reproduces it as it reproduces the image bytes;
+     judgment.screenshot is item 18's. Same models, same order. The prompts are 1.9.0's byte for byte, renamed; a call
+     without the option, or whose evidence has no image, is 1.9.0's in every byte but the version.
 """
 import hashlib
 import html.parser
@@ -110,7 +120,7 @@ import zlib
 
 from . import canon
 
-VERSION = "1.9.0"
+VERSION = "1.10.0"
 PROMPT_FILE = pathlib.Path(__file__).resolve().parent / "prompts" / f"judge.supports-{VERSION}.txt"
 SECOND_QUESTION_FILE = pathlib.Path(__file__).resolve().parent / "prompts" / f"judge.supports-{VERSION}-second-question.txt"
 EXCEPTION_PROMPT_FILE = pathlib.Path(__file__).resolve().parent / "prompts" / f"judge.supports-{VERSION}-exceptions.txt"
@@ -315,7 +325,9 @@ def screenshot_for_model(png):
 
 VIDEO_FRAMES_MAX = 8  # 1.9.0: the most frames of one video observation sent to a model
 VIDEO_FRAME_MAX_BYTES = 1_000_000  # 1.9.0: a frame larger than this is not sent
+VIDEO_FRAME_MIN_BYTES = 1000  # 1.10.0: a frame smaller than this is not sent (no real frame of a video is this small)
 _JPEG_SIG = b"\xff\xd8\xff"
+_JPEG_EOI = b"\xff\xd9"  # 1.10.0: the JPEG end marker; a frame that does not end with it is not whole and is not sent
 _FRAME_NAME = re.compile(r"^frame-([0-9]{6})\.jpg\Z")  # claim_fetcher/video.py FRAME_RE: frame-<second, 6 digits>.jpg
 
 
@@ -325,19 +337,38 @@ def image_media_type(data):
     return "image/jpeg" if bytes(data[:3]) == _JPEG_SIG else "image/png"
 
 
+def whole_frame(data):
+    """1.10.0: True for a video frame judge.supports may send: bytes that start FF D8 FF (1.9.0), end FF D9 (the JPEG end
+    marker: a frame cut short does not) and are VIDEO_FRAME_MIN_BYTES to VIDEO_FRAME_MAX_BYTES (1.9.0) long. Pure."""
+    return (isinstance(data, (bytes, bytearray)) and VIDEO_FRAME_MIN_BYTES <= len(data) <= VIDEO_FRAME_MAX_BYTES and
+            bytes(data[:3]) == _JPEG_SIG and bytes(data[-2:]) == _JPEG_EOI)
+
+
+def image_label(source, second=None):
+    """1.10.0: the text part sent right before an image: "evidence N, video frame at M:SS" for a video frame at `second`
+    (minutes unpadded, seconds two digits: 0 -> 0:00, 75 -> 1:15, 600 -> 10:00), "evidence N, screenshot" for a page
+    screenshot (second None). N is `source`, the evidence item's index, the number build_input gives it (EVIDENCE N, from
+    0) and the `source` of its judgment.screenshot item. Pure."""
+    if second is None:
+        return f"evidence {source}, screenshot"
+    return f"evidence {source}, video frame at {second // 60}:{second % 60:02d}"
+
+
 def frames_for_model(files):
     """[(jpeg bytes, name, second)] of a capture: video observation's files as judge.supports 1.9.0 sends them: the files named
     frame-NNNNNN.jpg in time order (the name's second, six digits), keeping only those that are JPEGs (start FF D8 FF) of at
     most VIDEO_FRAME_MAX_BYTES (a file that fails is skipped and does not count), then at most VIDEO_FRAMES_MAX of them,
     evenly spaced: with n frames and k = min(n, VIDEO_FRAMES_MAX), the indices round(i*(n-1)/(k-1)) for i in 0..k-1 (k = 1:
     the first frame). The denominator is n-1 or VIDEO_FRAMES_MAX-1 = 7, so no index is ever a half and round() has no tie
-    to break. No frames (an audio-only video, any other observation) -> []. Pure."""
+    to break. No frames (an audio-only video, any other observation) -> []. Pure. 1.10.0: a frame must also be whole (end
+    FF D9, the JPEG end marker) and at least VIDEO_FRAME_MIN_BYTES long (whole_frame); a file that fails is skipped and does
+    not count, as before."""
     if not isinstance(files, dict):
         return []
     ok = []
     for name in sorted(n for n in files if isinstance(n, str) and _FRAME_NAME.match(n)):
         data = files[name]
-        if isinstance(data, (bytes, bytearray)) and bytes(data[:3]) == _JPEG_SIG and len(data) <= VIDEO_FRAME_MAX_BYTES:
+        if whole_frame(data):
             ok.append((bytes(data), name, int(_FRAME_NAME.match(name).group(1))))
     n = len(ok)
     k = min(n, VIDEO_FRAMES_MAX)

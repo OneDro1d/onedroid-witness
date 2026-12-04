@@ -2792,3 +2792,22 @@ Secret) is loom-armarium's.
      the rule is there for the day an unlisted model can read images. What a run is charged is still its `usage.cost`.
      A call without `options.screenshot`, or with it on page observations only, is 1.8.0's in every byte but the version.
      The six 1.8.0 prompts are renamed 1.9.0 byte for byte. Tests (RED first): `tests_claim/test_judge_video_frames.py`.
+254. **Whole frames and labelled images (judge.supports 1.10.0, library 1.23.0; brief J110, trilix's two non-blocking
+     points on #39).** (1) A video frame is sent only if it is a whole JPEG of a plausible size
+     (`judge_supports.whole_frame`, used by `frames_for_model`): its bytes start `FF D8 FF` (1.9.0), end `FF D9` (the JPEG
+     end marker, which a frame cut short lacks) and number at least `VIDEO_FRAME_MIN_BYTES` (1000) and at most
+     `VIDEO_FRAME_MAX_BYTES` (1,000,000). A file that fails any of these is skipped and does not count toward
+     `VIDEO_FRAMES_MAX` (8); the even spacing of decision 253 is over the frames that pass. A page screenshot (PNG,
+     decision 251) is unchanged. (2) Every image sent to a model is immediately preceded, in the same user message, by a
+     text part that labels it (`judge_supports.image_label`, pure): `evidence N, video frame at M:SS` for a frame (minutes
+     unpadded, seconds two digits: second 0 is `0:00`, 75 is `1:15`, 600 is `10:00`) and `evidence N, screenshot` for a
+     page screenshot. N is the number the input already gives that item (`EVIDENCE N` in `build_input`, counted from 0),
+     which is also the `source` of its `judgment.screenshot` item. The user message is then
+     `[text: the input, text: label 1, image 1, text: label 2, image 2, ...]`. What the record covers is unchanged in kind:
+     `prompt_sha256` is the system prompt's, `input_sha256` the input text's, and each image's `sha256` is in
+     `judgment.screenshot.items`; a label is a pure function of its item's `source` and `second` (none for a screenshot),
+     so anyone holding the record and the methods tarball (`code_sha256`) rebuilds every label exactly as they rebuild the
+     data URLs from the image bytes. The same models get images (chat models marked `"images": true` only), in the same
+     order (evidence order, then time order), and `judgment.screenshot` is 1.9.0's. A call without `options.screenshot`, or
+     one whose evidence has no image, is 1.9.0's in every byte but the version. The six 1.9.0 prompts are renamed 1.10.0
+     byte for byte. Tests (RED first): `tests_claim/test_judge_video_frames.py` (WholeFrame, Labels, LabelledRecord).
