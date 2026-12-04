@@ -17,7 +17,7 @@ time (`no-block-time`), or an answer older than 2 x the feed's heartbeat (STALE_
 
 The witness reports the charge; it holds no balance. The BFF settles it as the record's own ledger line (BD3)."""
 import datetime as dt
-from decimal import ROUND_CEILING, Context, Decimal, InvalidOperation
+from decimal import Context, Decimal, InvalidOperation
 
 from . import verify
 
