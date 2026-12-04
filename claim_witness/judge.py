@@ -443,8 +443,21 @@ UNLISTED_RULE = ("Any other plain OpenRouter model id may be named in options.mo
 OWN_KEY_RULE = ("With your own key (billing own-key) every model call goes on your OpenRouter key and the judgment costs 0 "
                 "credits: a claim with listed models only costs 0 credits, and a claim pays the run fee (2 credits) when you name "
                 "models that are not on the list in options.models.ids (one run fee per claim, however many you name).")
-SEAL_RULE = ("Sealing costs 0 credits while records are anchored on Base Sepolia (a test network). On Base mainnet a seal will "
-             "cost 3x the anchor's exact gas fee, shared over the batch's records, at least 1 credit.")
+# The price list's seal sentence follows WITNESS_SEAL_CHARGE (decisions 257-259, README_CLAIM decision 262): GET /v1/price and
+# GET /v1/models serve seal_rule(cfg.seal_charge). The off sentence names no chain the records are on (dev anchors on Base
+# Sepolia, prod on Base mainnet); the on sentence says what service.py charges (every public-tier record of a batch with a
+# landed Base mainnet anchor, free-allowance checks included) and what it does not.
+SEAL_RULE_OFF = ("Sealing costs 0 credits: the seal charge is not switched on. Once it is, a public record sealed in a batch "
+                 "anchored on Base mainnet will cost 3x its exact share of the anchor's gas fee, at least 1 credit, and this "
+                 "line will say so.")
+SEAL_RULE_ON = ("A public record sealed in a batch anchored on Base mainnet costs 3x its exact share of the anchor's gas fee, at "
+                "least 1 credit, including checks made under a free allowance. Records sealed only on Base Sepolia or on "
+                "OneDroid's own chain, and own-tier records (your own model key), cost 0 for sealing.")
+
+
+def seal_rule(charge_on):
+    """The seal sentence GET /v1/price and GET /v1/models serve: SEAL_RULE_ON with WITNESS_SEAL_CHARGE=1, else SEAL_RULE_OFF."""
+    return SEAL_RULE_ON if charge_on else SEAL_RULE_OFF
 
 
 def listed_terms():
