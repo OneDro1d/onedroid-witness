@@ -22,9 +22,33 @@ from test_isolation import fixture_capture, page
 
 
 def decide(**kw):
-    args = {"elapsed_ms": 1000, "cap_ms": 10000, "open_ms": [], "net_quiet_ms": 0, "text_quiet_ms": 0}
+    # elapsed 3000 ms: past the network-idle floor, so each test below checks only its own rule (the floor has its own tests)
+    args = {"elapsed_ms": 3000, "cap_ms": 10000, "open_ms": [], "net_quiet_ms": 0, "text_quiet_ms": 0}
     args.update(kw)
     return sandbox.settle_decision(**args)
+
+
+# the network-idle floor (trilix's decision on the dev evidence, 4 Dec 2026: page A, numbers written by a 2.5 s timer with no
+# request, settled network-idle at 1019 ms over the zeros and was judged contradicted)
+
+def test_network_idle_waits_for_the_floor():
+    assert sandbox.NETWORK_IDLE_FLOOR_MS == 3000
+    quiet = {"open_ms": [], "net_quiet_ms": 1500, "text_quiet_ms": 1500}
+    assert decide(elapsed_ms=1500, **quiet) is None
+    assert decide(elapsed_ms=2999, **dict(quiet, net_quiet_ms=2999, text_quiet_ms=2999)) is None
+    assert decide(elapsed_ms=3000, **quiet) == "network-idle"
+
+
+def test_the_floor_never_outlasts_the_cap():
+    # a cap set below the floor (FETCHER_SETTLE_MS=2000) must not turn every quiet page into a deadline (page-not-loaded)
+    assert decide(elapsed_ms=2000, cap_ms=2000, open_ms=[], net_quiet_ms=2000, text_quiet_ms=2000) == "network-idle"
+
+
+def test_the_floor_does_not_touch_text_stable_or_deadline():
+    assert decide(elapsed_ms=8000, open_ms=[(sandbox.LONG_REQUEST_MS + 100, "Image")], net_quiet_ms=8000,
+                  text_quiet_ms=sandbox.TEXT_STABLE_MS + 100) == "text-stable"
+    assert decide(elapsed_ms=2000, cap_ms=2000, open_ms=[(2000, "Fetch")], net_quiet_ms=2000,
+                  text_quiet_ms=2000) == "deadline"
 
 
 def test_idle_network_and_quiet_text_is_network_idle():
@@ -252,6 +276,36 @@ def test_a_fetch_long_poll_ends_on_deadline(site_factory):
     site = site_factory({"/": page(body), "/poll": (200, {"Content-Type": "text/plain"}, hang(14))})
     res = fixture_capture(site, "/")
     assert res.manifest["render"]["settled_by"] == "deadline", res.manifest["render"]
+
+
+TIMER_BUILT = """
+<h1>Downloads</h1><p>Total downloads: <span id="n">0</span></p>
+<script>setTimeout(() => { document.getElementById('n').textContent = '48213'; }, 2500);</script>
+"""
+
+
+@pytest.mark.integration
+def test_numbers_written_by_a_timer_with_no_request_are_waited_for(site_factory):
+    """Page A of the dev evidence (record b9a94193 on evidence-dev): no request, the numbers written 2.5 s after load. The
+    network-idle floor holds the capture until they are on the page."""
+    need_sandbox()
+    site = site_factory({"/": page(TIMER_BUILT)})
+    res = fixture_capture(site, "/")
+    render = res.manifest["render"]
+    assert render["settled_by"] == "network-idle", render
+    assert render["settle_ms"] >= sandbox.NETWORK_IDLE_FLOOR_MS, render
+    assert "48213" in res.files["rendered.html"].decode()
+
+
+@pytest.mark.integration
+def test_a_static_page_settles_just_after_the_floor(site_factory):
+    """What the floor costs: a page with nothing to wait for settles at the floor, not before and not much after."""
+    need_sandbox()
+    site = site_factory({"/": page("<h1>Static</h1><p>Nothing here loads later.</p>")})
+    res = fixture_capture(site, "/")
+    render = res.manifest["render"]
+    assert render["settled_by"] == "network-idle", render
+    assert 3000 <= render["settle_ms"] < 4000, render
 
 
 @pytest.mark.integration
