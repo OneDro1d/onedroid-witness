@@ -252,7 +252,11 @@ Observations of web pages through the fetcher (`claim_fetcher`, branch v1/claim-
 - The witness computes `text.canonical.txt` itself: canon/1 of `rendered.html` at the rendered layer, so every element the
   fetcher marked `data-witness-hidden` is left out with its text. A page with no `rendered.html` (not HTML) takes its text
   from `response.body`. `hidden-nodes.json` is kept as the fetcher wrote it.
-- The manifest is the §2.3 predicate with exactly its fields. `fetcher` is `{id, version, browser, viewport}`. `files` lists
+- The manifest is the §2.3 predicate with exactly its fields. `fetcher` is `{id, version, browser, viewport}`, plus `image`
+  (brief FBID: the digest of the fetcher image that made the capture, `sha256:<64 lowercase hex>`, README_FETCHER.md
+  `FETCHER_IMAGE_DIGEST`) when the fetcher sent one; without it the block keeps exactly those four fields, so older
+  observations, their ids and the vectors do not move. The signer refuses any other `image` value; a malformed one from the
+  fetcher is dropped, never signed. `files` lists
   `capture.wacz`, `response.body`, `screenshot.png`, `rendered.html`, `hidden-nodes.json` and `text.canonical.txt`, each with
   `sha256`, `size` and `media_type`. `canonicaliser` is `canon/1`, `platform` is null.
 - `render {settled_by, settle_ms}` (present when the fetcher sent it; an observation from an older fetcher has no `render`
@@ -268,7 +272,8 @@ Observations of web pages through the fetcher (`claim_fetcher`, branch v1/claim-
   `video` with other keys or values (README_FETCHER.md, capture: video); a malformed one from the fetcher is dropped.
 - Public: subject `[{name: final URL, digest: H(canonical manifest)}]` (the signer refuses any other digest). Private (made for
   a private claim, or `POST /v1/observe` with `visibility: private`, the default): the payload is `{visibility,
-  body_commitment, fetched_at, fetcher: {id, version}}` and the subject is `observation` with the body commitment.
+  body_commitment, fetched_at, fetcher: {id, version, image?}}` (`image` when the public form would carry it) and the subject
+  is `observation` with the body commitment.
 - Signed by the signer sidecar as `https://onedroid.ai/witness/observation/v1`; one signing-log row each.
 - Stored in Postgres with its files for 24 h (`observation_ttl`), unless a kept record uses them (S3). A private
   observation's body and files are sealed (AES-256-GCM under keys derived from the master key, BD1). The reuse lookup is a
@@ -373,7 +378,8 @@ Slots `submitted` (an image object, so private claims only: VR-21 refuses images
   (the setting takes `sha256:<hex>` or plain hex; `IMAGE_DIGEST_PLACEHOLDER` in the manifest). Roll out with
   `python3 tools/rollout_claim.py --context CTX --namespace NS IMAGE@sha256:<hex>`: one patch sets both containers' image
   and the digest, so they cannot drift apart (W-16: the digest stayed at dev-50c4fb8 through three image-only rollouts,
-  28-30 Nov). `runtime` is `python3.12+tesseract-<version>`. Without the digest or
+  28-30 Nov); `--dry-run` prints the patch and runs nothing, `--server-dry-run` has the API server check it, and
+  `--deployment claim-fetcher` does the same for the fetcher's image and `FETCHER_IMAGE_DIGEST`. `runtime` is `python3.12+tesseract-<version>`. Without the digest or
   Tesseract the method answers 503 `ocr-unavailable` and signs nothing. witness-verify prints `SKIP method-rerun: re-run
   skipped (needs image)`.
 

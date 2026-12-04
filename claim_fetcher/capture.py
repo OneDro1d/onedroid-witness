@@ -12,6 +12,7 @@ import hashlib
 import io
 import json
 import os
+import re
 import shutil
 import socket
 import tarfile
@@ -31,6 +32,9 @@ HTTP_STATUS = {"bad-request": 400, "scheme": 400, "port": 400, "unauthorized": 4
                "robots-disallowed": 403, "timeout": 408, "too-large": 413, "unreachable": 422, "internal": 500,
                "busy": 503}
 SERVICE_ACCOUNT_DIR = "/var/run/secrets/kubernetes.io"
+# FETCHER_IMAGE_DIGEST: the running image's digest (tools/rollout_claim.py sets it from the same pinned reference as the
+# container's image), copied into every manifest's fetcher block as `image`
+IMAGE_DIGEST = re.compile(r"sha256:[0-9a-f]{64}")
 user_agent_for = robots.user_agent_for
 
 
@@ -76,6 +80,7 @@ class Settings:
     whisper_bin: str = "whisper-cli"
     whisper_model: str = "/opt/whisper-models/ggml-small-q5_1.bin"
     whisper_threads: int = 4
+    image_digest: str = None  # FETCHER_IMAGE_DIGEST, `sha256:<64 hex>`: every manifest's fetcher.image; None: no such key
 
     @classmethod
     def from_env(cls, env=None):
@@ -119,6 +124,10 @@ class Settings:
             raise ValueError("FETCHER_VIDEO_FRAME_INTERVAL_S: 1 to 30 seconds")
         if s.video_timeout_s <= 0 or s.video_max_bytes <= 0 or s.video_max_duration_s <= 0:
             raise ValueError("FETCHER_VIDEO_TIMEOUT_S, FETCHER_VIDEO_MAX_BYTES, FETCHER_VIDEO_MAX_DURATION_S: above 0")
+        if env.get("FETCHER_IMAGE_DIGEST"):  # set but malformed stops the start, so a bad deploy is loud
+            if not IMAGE_DIGEST.fullmatch(env["FETCHER_IMAGE_DIGEST"]):
+                raise ValueError("FETCHER_IMAGE_DIGEST: sha256:<64 lowercase hex> (tools/rollout_claim.py sets it), or unset")
+            s.image_digest = env["FETCHER_IMAGE_DIGEST"]
         return s
 
 
@@ -149,8 +158,9 @@ def file_entries(files, body_media_type=None):
 
 
 def build_manifest(requested_url, final_url, redirects, fetched_at, fetch_ms, status, resolved_ips, tls, robots,
-                   browser, viewport, files, body_media_type=None, user_agent=None, render=None):
-    """`render` {settled_by, settle_ms}: what ended the page's settle wait and how long it took (sandbox.settle)."""
+                   browser, viewport, files, body_media_type=None, user_agent=None, render=None, image=None):
+    """`render` {settled_by, settle_ms}: what ended the page's settle wait and how long it took (sandbox.settle).
+    `image`: the running image's digest (Settings.image_digest), fetcher.image; None leaves the key out."""
     entries = file_entries(files, body_media_type)
     out = {"requested_url": requested_url, "final_url": final_url, "redirects": list(redirects),
             "fetched_at": fetched_at, "fetch_ms": int(fetch_ms), "status": status, "resolved_ips": list(resolved_ips),
@@ -159,6 +169,8 @@ def build_manifest(requested_url, final_url, redirects, fetched_at, fetch_ms, st
                         "user_agent": user_agent,
                         "isolation": "userns+netns(lo only)+mountns, unix-socket egress proxy"},
             "files": entries}
+    if image is not None:
+        out["fetcher"]["image"] = image
     if render is not None:
         out["render"] = {"settled_by": render.get("settled_by"), "settle_ms": int(render.get("settle_ms") or 0)}
     return out
@@ -316,7 +328,8 @@ async def capture(url, viewport=(1280, 900), settings=None, resolver=None, conne
             fetched_at=fetched_at, fetch_ms=(time.monotonic() - t0) * 1000, status=res.get("status"),
             resolved_ips=proxy.resolved.get(final_host) or (ips if final_host == host else []), tls=res.get("tls"),
             robots=decision, browser=res.get("browser"), viewport=viewport, files=files,
-            body_media_type=res.get("mime") or None, user_agent=res.get("user_agent"), render=res.get("render"))
+            body_media_type=res.get("mime") or None, user_agent=res.get("user_agent"), render=res.get("render"),
+            image=settings.image_digest)
         return Result(manifest, files, list(proxy.log))
     except CaptureError as e:
         if e.manifest is None:  # every error after the first request (robots.txt) carries what was seen
