@@ -160,6 +160,17 @@ def file_entries(files, body_media_type=None):
     return entries
 
 
+def proxy_summary(entries, page_host):
+    """The egress proxy's log of one capture for the settle-deadline line (never signed): [kind, first|third, port,
+    result | "pending", bytes down] per entry; no host, IP or URL. First party: the same last two host labels as the page;
+    an entry whose host is not known yet counts as third."""
+    def site(h):
+        return ".".join((h or "").lower().rstrip(".").split(".")[-2:])
+    mine = site(page_host)
+    return [[e.get("kind"), "first" if e.get("host") and site(e.get("host")) == mine else "third", e.get("port"),
+             e.get("result") or "pending", int(e.get("bytes_down") or 0)] for e in entries]
+
+
 def build_manifest(requested_url, final_url, redirects, fetched_at, fetch_ms, status, resolved_ips, tls, robots,
                    browser, viewport, files, body_media_type=None, user_agent=None, render=None, image=None):
     """`render` {settled_by, settle_ms}: what ended the page's settle wait and how long it took (sandbox.settle).
@@ -331,7 +342,7 @@ async def capture(url, viewport=(1280, 900), settings=None, resolver=None, conne
             d = render["deadline_detail"]
             log.info(json.dumps({"event": "settle-deadline", "open": d.get("open") or [],
                                  "text_quiet_ms": d.get("text_quiet_ms"), "net_quiet_ms": d.get("net_quiet_ms"),
-                                 "settle_ms": render.get("settle_ms")}))
+                                 "settle_ms": render.get("settle_ms"), "proxy": proxy_summary(proxy.log, final_host)}))
         manifest = build_manifest(
             requested_url=url, final_url=res["final_url"], redirects=res.get("redirects") or [],
             fetched_at=fetched_at, fetch_ms=(time.monotonic() - t0) * 1000, status=res.get("status"),
