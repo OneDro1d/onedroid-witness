@@ -99,6 +99,28 @@ def test_a_working_udp_never_touches_tcp():
     assert set(fake.transports()) == {"udp"}
 
 
+def test_a_truncated_answer_over_tcp_is_refused_and_the_next_server_is_asked():
+    """trilix's mutant D6 on #44: a reply still truncated over TCP is not used (DNSError "truncated over tcp"); the
+    resolver moves to the next server."""
+    dns = _dns()
+    calls = []
+
+    def udp(server, packet, timeout):
+        calls.append(("udp", server))
+        return dns_reply(packet, {"ok.test": [FIXTURE_IP]}, tc=True)
+
+    def tcp(server, packet, timeout):
+        calls.append(("tcp", server))
+        return dns_reply(packet, {"ok.test": [FIXTURE_IP]}, tc=(server == "1.1.1.1"))
+
+    r = dns.PublicResolver(["1.1.1.1", "8.8.8.8"], udp=udp, tcp=tcp)
+    assert r("ok.test") == [FIXTURE_IP]
+    assert ("tcp", "8.8.8.8") in calls
+    with pytest.raises(OSError) as e:
+        dns.PublicResolver(["1.1.1.1"], udp=udp, tcp=tcp)("ok.test")
+    assert "truncated over tcp" in str(e.value)
+
+
 def test_a_mismatched_udp_reply_is_not_trusted_and_does_not_switch_to_tcp():
     dns = _dns()
     calls = []
