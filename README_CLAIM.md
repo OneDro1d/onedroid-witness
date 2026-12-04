@@ -2766,3 +2766,27 @@ Secret) is loom-armarium's.
        same variable as the fetcher; page and post captures keep `FETCHER_CLIENT_TIMEOUT_S` (45).
      The frames are in the observation for a person and for a later image-reading judge; judge.supports does not send them
      to a model yet. Tests (RED first): `tests_claim/test_video_observation.py`, `tests_fetcher/test_video.py`.
+253. **The judge can be shown a video's frames (judge.supports 1.9.0, library 1.22.0; brief witness-render-video-2026-12-04
+     part 4b).** The consent is decision 251's, unchanged: `options.screenshot: true` (no new option; refused with
+     `options.cascade`, 422 invalid-options, as before; a private claim needs `options.allow_provider`). It now also covers
+     every evidence item that is a `capture: video` observation (its observation carries `video`, decision 252; its files
+     hold `frame-NNNNNN.jpg`): at most `VIDEO_FRAMES_MAX` (8) of its frames are sent, chosen by
+     `judge_supports.frames_for_model` (pure): the frames in time order that are JPEGs (start `FF D8 FF`) of at most
+     `VIDEO_FRAME_MAX_BYTES` (1,000,000), a file that fails skipped and not counted toward the 8; with n of them and
+     k = min(n, 8), the indices round(i x (n-1) / (k-1)) for i = 0..k-1 (k = 1: the first frame), so a 20-frame video sends
+     seconds 0, 30, 50, 80, 110, 140, 160 and 190 at the fetcher's 10 s interval. An audio-only video (no frames) sends
+     none; an observation without `video` (any page, or a video whose `video` block the witness dropped as malformed)
+     sends no frame. A page observation's screenshot is sent exactly as 1.8.0 sends it. The images go to the same models
+     as the screenshot (chat models marked `"images": true`; never the exception check, a decision model or an unmarked
+     model), after the text, in evidence order and, within a video, in time order; each `image_url` data URL carries the
+     image's own media type, detected from its bytes (`judge_supports.image_media_type`: `data:image/jpeg` for a frame,
+     `data:image/png` for a screenshot). The record says what was sent: `judgment.screenshot.items` gains one
+     `{source, sha256, frame, second}` per frame (`frame` the file name, `second` its integer second, `sha256` of the exact
+     bytes sent, which are the observation's own frame file byte for byte, so anyone holding the observation reproduces
+     it); a screenshot's item stays `{source, sha256, rows}`; `models` as in 1.8.0. The over-cap estimate (WM-4) counted
+     no image in 1.8.0 (`Judge.estimate` took the text's `input_tokens_est` only); it now adds `IMAGE_TOKENS_ESTIMATE`
+     (1500) prompt tokens per image sent, for a model marked images only, screenshots and frames alike. The estimate is
+     made only for an unlisted model, and an unlisted model is never marked images, so no call's estimate changes today;
+     the rule is there for the day an unlisted model can read images. What a run is charged is still its `usage.cost`.
+     A call without `options.screenshot`, or with it on page observations only, is 1.8.0's in every byte but the version.
+     The six 1.8.0 prompts are renamed 1.9.0 byte for byte. Tests (RED first): `tests_claim/test_judge_video_frames.py`.
