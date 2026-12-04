@@ -26,7 +26,7 @@ import threading
 import time
 
 from . import crypto, dsse, ids, jcs, schemas
-from .schemas import ACTION_TYPE, BATCH_TYPE, CLAIM_TYPE, KEYLIST_TYPE, OBSERVATION_TYPE
+from .schemas import ACTION_TYPE, BATCH_TYPE, CLAIM_TYPE, KEYLIST_TYPE, OBSERVATION_TYPE, SEAL_CHARGE_TYPE
 from .storage import TIERS
 
 BATCH_PAYLOAD_TYPE = "application/vnd.onedroid.witness.batch-header+json"
@@ -308,9 +308,10 @@ class SignerCore:
             except schemas.SchemaError as e:
                 raise Refused(str(e)) from None
             now = int(self.clock())
-            if predicate_type in (CLAIM_TYPE, OBSERVATION_TYPE, ACTION_TYPE):
+            if predicate_type in (CLAIM_TYPE, OBSERVATION_TYPE, ACTION_TYPE, SEAL_CHARGE_TYPE):
                 p = payload["predicate"]
-                t = {CLAIM_TYPE: "witnessed_at", OBSERVATION_TYPE: "fetched_at", ACTION_TYPE: "at"}[predicate_type]
+                t = {CLAIM_TYPE: "witnessed_at", OBSERVATION_TYPE: "fetched_at", ACTION_TYPE: "at",
+                     SEAL_CHARGE_TYPE: "at"}[predicate_type]
                 t = p.get(t)
                 if abs(parse_iso(t) - now) > TIME_SKEW:
                     raise Refused(f"the payload's time {t} is more than {TIME_SKEW} s from the signer's clock")

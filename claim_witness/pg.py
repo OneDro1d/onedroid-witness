@@ -246,13 +246,41 @@ class PostgresStorage(Storage):
                        "RETURNING seq", (payload_id, predicate_type, int(at), leaf, tier), fetch="one")[0]
 
     def signing_log(self):
-        return [{"seq": r[0], "payload_id": r[1], "predicate_type": r[2], "at": r[3], "leaf": r[4], "batch_id": r[5], "tier": r[6]}
-                for r in self._q("SELECT seq, payload_id, predicate_type, at, leaf, batch_id, tier FROM signing_log ORDER BY seq",
-                                 fetch="all")]
+        return [{"seq": r[0], "payload_id": r[1], "predicate_type": r[2], "at": r[3], "leaf": r[4], "batch_id": r[5], "tier": r[6],
+                 "account": r[7]}
+                for r in self._q("SELECT seq, payload_id, predicate_type, at, leaf, batch_id, tier, account FROM signing_log "
+                                 "ORDER BY seq", fetch="all")]
 
     def log_tier(self, payload_id):
         r = self._q("SELECT tier FROM signing_log WHERE payload_id = %s ORDER BY seq LIMIT 1", (payload_id,), fetch="one")
         return r[0] if r else None
+
+    # decision 258 (migration 012): the seal charge
+
+    def set_log_account(self, seq, account):
+        self._q("UPDATE signing_log SET account = %s WHERE seq = %s", (account, int(seq)))
+
+    def clear_log_account(self, seq):
+        self._q("UPDATE signing_log SET account = NULL WHERE seq = %s", (int(seq),))
+
+    def uncharged_rows(self, limit):
+        rows = self._q("SELECT seq, payload_id, predicate_type, at, leaf, batch_id, tier, account FROM signing_log "
+                       "WHERE account IS NOT NULL AND batch_id IS NOT NULL ORDER BY seq LIMIT %s", (int(limit),), fetch="all")
+        return [dict(zip(("seq", "payload_id", "predicate_type", "at", "leaf", "batch_id", "tier", "account"), r)) for r in rows]
+
+    def put_seal_charge(self, charge_id, record_id, batch_id, envelope, at):
+        r = self._q("INSERT INTO seal_charges (charge_id, record_id, batch_id, envelope, created_at) VALUES (%s, %s, %s, %s, %s) "
+                    "ON CONFLICT (charge_id) DO NOTHING RETURNING seq",
+                    (charge_id, record_id, batch_id, json.dumps(envelope), int(at)), fetch="one")
+        return r is not None
+
+    def has_seal_charge(self, charge_id):
+        return self._q("SELECT 1 FROM seal_charges WHERE charge_id = %s", (charge_id,), fetch="one") is not None
+
+    def seal_charges(self, after, limit):
+        rows = self._q("SELECT seq, charge_id, envelope FROM seal_charges WHERE seq > %s ORDER BY seq LIMIT %s",
+                       (int(after), int(limit)), fetch="all")
+        return [{"seq": r[0], "charge_id": r[1], "envelope": json.loads(r[2])} for r in rows]
 
     AGENT_KEY_COLS = ("agent_key_id", "account", "agent", "public_key", "created_at", "label", "revoked_at")
 

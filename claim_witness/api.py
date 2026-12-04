@@ -42,6 +42,7 @@ M-20261128-SIGNER-KEYS (README_CLAIM.md "Agent keys, action receipts and witness
     GET    /v1/records/{id}/actions           the record's signed action receipts (reader rule of GET /v1/records/{id})
     GET    /v1/admin/witness-keys             operator: the witness agent type, its current key and key list
     POST   /v1/admin/witness-keys/rotate      operator: a new witness key made inside the signer {reason?, revoke?}
+    GET    /v1/seal-charges?after&limit       operator: the signed seal-charge statements, oldest first (decision 258)
     X-OneDroid-Agent (or the JSON body field `agent`): the agent block on checks, observe, keep, shares, share revoke, takedown,
     delete and delete-evidence; never logged.
 
@@ -290,6 +291,13 @@ def make_handler(witness, auth):
                     return self._send(200, witness.agent_key_actions(auth.account("GET", path, b"", self.headers), m.group(1)))
                 if path == "/v1/admin/witness-keys":  # C4: operator accounts only
                     return self._send(200, witness.witness_keys_view(auth.account("GET", path, b"", self.headers)))
+                if path == "/v1/seal-charges":  # decision 258: operator accounts only (the BFF's settler)
+                    acct = auth.account("GET", path, b"", self.headers)
+                    q = self._query()
+                    after, limit = q.get("after", "0"), q.get("limit", "100")
+                    if not (after.isdigit() and len(after) <= 18 and limit.isdigit() and 1 <= int(limit) <= 500):
+                        raise WitnessError(422, "invalid-request", "after: an integer >= 0; limit: 1 to 500")
+                    return self._send(200, witness.seal_charges_view(acct, int(after), int(limit)))
                 m = KEYLIST_PATH.match(path)
                 if m:
                     return self._send(200, witness.key_list(int(m.group(1))))
