@@ -140,7 +140,7 @@ class Config:
                  notary=None, armarium=None, ndim_case=None, ndim_store_evidence=False, batch_interval_s=3600,
                  batch_max_leaves=100000, sealer_poll_s=30, link_base="https://evidence.onedroid.ai", operator_accounts=None,
                  embedder=None, notary_own=None, keyword_denylist=None, image_text=None, blobs=None, blob_recovery_days=7,
-                 blob_keep_db_copy=False, receipts=None):
+                 blob_keep_db_copy=False, receipts=None, seal_charge=False):
         if not attempt_key or len(attempt_key) < 32:
             raise ValueError("attempt_key: at least 32 bytes")
         if not master_key or len(master_key) < 32:
@@ -179,6 +179,9 @@ class Config:
         # D6 seal charge input (trilix 3f13d5de): a receipts.ReceiptReader (WITNESS_CHAIN_RPC), or None: landed anchors then
         # carry no receipt. The sealer adds each landed public anchor's receipt to the stored notary result.
         self.receipts = receipts
+        # decision 258 (WITNESS_SEAL_CHARGE, default off): keep each claim record's account until its Base mainnet seal
+        # charge is signed, sign one seal-charge statement per record, serve them at GET /v1/seal-charges
+        self.seal_charge = bool(seal_charge)
         if armarium is not None and not ndim_case:
             raise ValueError("ndim_case: the case the owners' chains are created under is required with an armarium client")
         self.ndim_store_evidence = bool(ndim_store_evidence)
@@ -621,6 +624,13 @@ class Witness:
 
     # ------------------------------------------------------------------------------------------------------- witness keys (C4)
 
+    def seal_charges_view(self, account, after, limit):
+        """Decision 258: GET /v1/seal-charges (operator accounts only): the signed seal-charge statements after `after`, oldest
+        first, at most `limit` (1-500). `next` is the last seq answered (or `after` when none)."""
+        self._operator(account)
+        items = self.storage.seal_charges(after, limit)
+        return {"items": items, "next": items[-1]["seq"] if items else after}
+
     def _operator(self, account):
         if account not in (self.cfg.operator_accounts or ()):
             raise WitnessError(403, "not-operator", "only an operator account (WITNESS_OPERATOR_ACCOUNTS) manages witness keys")
@@ -915,6 +925,11 @@ class Witness:
             stmt, disclosure = record.build(pred, p.options["visibility"], label=p.label)
             out = self._sign(CLAIM_TYPE, stmt, p.tier)
             self.storage.add_attempt(tag, pred["outcome"], now)
+        if self.cfg.seal_charge and p.tier == "public":  # decision 258: the payer of this record's seal, taken at sign time
+            try:
+                self.storage.set_log_account(out["log_seq"], p.account)
+            except Exception as e:  # noqa: BLE001 - the answer is signed; an unrecorded account is a seal never charged
+                print(f"seal charge: account of log row {out.get('log_seq')} not kept ({type(e).__name__})", flush=True)
         env = out["envelope"]
         rid = ids.record_id(base64.b64decode(env["payload"]))
         try:  # B7: the PROV-O edges; a failure here must not lose the answer (graph.backfill writes them at the next start)

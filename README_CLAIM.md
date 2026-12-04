@@ -2890,4 +2890,32 @@ Secret) is loom-armarium's.
      `base` anchor, and nothing otherwise (Base Sepolia, lab-qbft, own batches: no charge). A charge that cannot be computed
      is left out, and a seal is never withheld for its charge. (5) The witness holds no balance (BD3): the BFF settles the
      charge as the record's own ledger line, which comes in a separate change, and until then nothing is billed. The price
-     list's seal sentence is unchanged. Tests (RED first): `tests_claim/test_seal_charge.py`.
+     list's seal sentence is unchanged. Tests (RED first): `tests_claim/test_seal_charge.py`. (6) trilix 9329449f: the credits
+     are computed in integers only, `max(1, ceil(3 x total_wei x answer x 1000 / (leaves x 10^(decimals + 18))))`, with `usd`
+     and `share_wei` decimal strings for display; the charge names the anchor's `block`, the block the rate was read at.
+258. **The seal-charge feed: one signed statement per record, for the BFF to settle (trilix 9329449f and 625371fa, design
+     d8678d2a; `WITNESS_SEAL_CHARGE`, default 0).** (1) With the switch on, each PUBLIC-tier claim record's signing-log row
+     keeps the account it was signed for (migration `012_seal_charges.sql`, `signing_log.account`), taken at sign time; the
+     service writes it right after the signer answers (the signer protocol is unchanged), so a failure between the two leaves
+     that record uncharged, never charged twice. Rows signed while the switch is off, own-tier rows and rows from before 012
+     have no account and are never charged. (2) Each sealer tick reads up to 500 rows that still hold an account and are in a
+     batch. A pending batch waits (its receipt and rate are final only once every anchor is). For an anchored batch with a
+     landed `base` anchor, a claim row gets ONE statement, predicateType `https://onedroid.ai/witness/seal-charge/v1`, signed
+     by the witness key like any payload (DSSE, the keyid in the signature): `{record_id, account, batch_id, leaves, chain
+     "base", tx_hash, block, block_time, total_wei, rate, credits, usd, share_wei, reason, at, witness}` (decision 257's
+     figures), stored once per `charge_id = sha256(batch_id + record_id)` in `seal_charges`; then the row's account is set to
+     NULL, so the statement is the only place it is kept. A batch without a landed base anchor (Base Sepolia, lab-qbft only,
+     unanchored) charges nothing and clears the accounts. A failure leaves the account and is tried again next tick. (3) A
+     statement is a payload of the signing log, so it is a leaf of a later batch and is sealed like the rest; it carries no
+     account on its row, so it is never charged and the statements cannot loop. (4) A record the owner deletes before its
+     batch is anchored keeps its account until its statement is signed, so its seal is still charged (the option sent to
+     trilix in bb0e85d2 while its answer was pending; the other option NULLs it at the delete and never charges it). (5) `GET
+     /v1/seal-charges?after=<seq>&limit=<1..500>` (default 0 and 100), operator accounts only (`WITNESS_OPERATOR_ACCOUNTS`:
+     the BFF's settler), answers `{items: [{seq, charge_id, envelope}], next}`, oldest first, `seq` strictly increasing,
+     `next` the last seq answered. The account never leaves the witness except to an operator: the leaf is only its hash. The
+     BFF verifies each envelope against the published key list (Ed25519 over PAE, key_list_seq checked), looks the API key up
+     in its own hold for the record (the witness never sees a key id), and settles min(credits, available) as the record's own
+     ledger line (trilix's change, after this one). (6) The cross-language vector: `claim_witness/vectors/seal_charge.json`
+     (`python3 -m claim_witness.vectors.seal_charge --write` / `--check`), one statement signed by the vector key, the key list
+     it verifies under, the public key and the PAE bytes in hex. Tests (RED first): `tests_claim/test_seal_charge_feed.py`
+     (also run on Postgres by `tests_claim/test_seal_charge_pg.py`), `tests_claim/test_seal_charge_vector.py`.

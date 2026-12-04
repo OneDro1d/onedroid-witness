@@ -49,9 +49,12 @@ class Feed(unittest.TestCase):
         rpcs = {"base": self.rpc.url} if "base" in chains else {}
         cfg = {"notary": self.notary, "batch_interval_s": 3600, "receipts": receipts.ReceiptReader(rpcs) if rpcs else None,
                "operator_accounts": ["acct_b"], "seal_charge": on}
-        s = h.Stack(clock=clock, config_overrides=cfg)
+        s = h.Stack(storage=self.make_storage(), clock=clock, config_overrides=cfg)
         self.addCleanup(s.close)
         return s
+
+    def make_storage(self):
+        return None  # memory; test_seal_charge_pg runs this suite on Postgres
 
     def close(self, s):
         s.clock.advance(3601)
@@ -67,16 +70,16 @@ class Feed(unittest.TestCase):
     def test_off_by_default_nothing_is_kept_or_signed(self):
         s = self.stack(on=False)
         check(s)
-        self.assertTrue(all(r.get("account") is None for r in s.storage.log))
+        self.assertTrue(all(r.get("account") is None for r in s.storage.signing_log()))
         self.close(s)
         code, out, _ = self.feed(s)
         self.assertEqual((code, out["items"]), (200, []), out)
-        self.assertFalse(any(r["predicate_type"] == schemas.SEAL_CHARGE_TYPE for r in s.storage.log))
+        self.assertFalse(any(r["predicate_type"] == schemas.SEAL_CHARGE_TYPE for r in s.storage.signing_log()))
 
     def test_the_account_is_kept_at_sign_time(self):
         s = self.stack()
         out = check(s)
-        row = [r for r in s.storage.log if r["payload_id"] == out["record_id"]][0]
+        row = [r for r in s.storage.signing_log() if r["payload_id"] == out["record_id"]][0]
         self.assertEqual(row["account"], "acct_a")
 
     def test_one_signed_statement_per_record_then_the_account_is_cleared(self):
@@ -115,7 +118,7 @@ class Feed(unittest.TestCase):
         self.assertEqual((p["credits"], p["usd"], p["share_wei"], p["reason"]),
                          (seal["charge"]["credits"], seal["charge"]["usd"], seal["charge"]["share_wei"], seal["charge"]["reason"]))
         self.assertEqual(p["witness"], {"id": s.witness_id, "key_id": s.key_id, "key_list_seq": 1})
-        for r in s.storage.log:
+        for r in s.storage.signing_log():
             if r["payload_id"] in by_record:
                 self.assertIsNone(r["account"], "the account is cleared once its statement is signed")
 
@@ -125,7 +128,7 @@ class Feed(unittest.TestCase):
         self.close(s)
         n = len(self.feed(s)[1]["items"])
         self.assertEqual(n, 1)
-        stmts = [r for r in s.storage.log if r["predicate_type"] == schemas.SEAL_CHARGE_TYPE]
+        stmts = [r for r in s.storage.signing_log() if r["predicate_type"] == schemas.SEAL_CHARGE_TYPE]
         self.assertEqual(len(stmts), 1)
         self.assertTrue(stmts[0]["leaf"])
         self.assertIsNone(stmts[0].get("account"))
@@ -141,7 +144,7 @@ class Feed(unittest.TestCase):
         for _ in range(3):
             s.witness.sealer.tick()
         self.assertEqual(len(self.feed(s)[1]["items"]), 1)
-        self.assertEqual(len([r for r in s.storage.log if r["predicate_type"] == schemas.SEAL_CHARGE_TYPE]), 1)
+        self.assertEqual(len([r for r in s.storage.signing_log() if r["predicate_type"] == schemas.SEAL_CHARGE_TYPE]), 1)
 
     def test_base_sepolia_charges_nothing_and_clears_the_account(self):
         self.rpc.chain_id = 84532
@@ -149,7 +152,7 @@ class Feed(unittest.TestCase):
         out = check(s)
         self.close(s)
         self.assertEqual(self.feed(s)[1]["items"], [])
-        self.assertIsNone([r for r in s.storage.log if r["payload_id"] == out["record_id"]][0]["account"])
+        self.assertIsNone([r for r in s.storage.signing_log() if r["payload_id"] == out["record_id"]][0]["account"])
 
     def test_a_pending_batch_waits(self):
         s = self.stack()
@@ -157,7 +160,7 @@ class Feed(unittest.TestCase):
         out = check(s)
         self.close(s)
         self.assertEqual(self.feed(s)[1]["items"], [])
-        self.assertEqual([r for r in s.storage.log if r["payload_id"] == out["record_id"]][0]["account"], "acct_a")
+        self.assertEqual([r for r in s.storage.signing_log() if r["payload_id"] == out["record_id"]][0]["account"], "acct_a")
         self.notary.final = True
         s.witness.sealer.tick()
         self.assertEqual(len(self.feed(s)[1]["items"]), 1)
@@ -180,8 +183,8 @@ class Feed(unittest.TestCase):
     def test_only_claim_records_with_an_account_are_charged(self):
         s = self.stack()
         out = check(s)
-        row = [r for r in s.storage.log if r["payload_id"] == out["record_id"]][0]
-        row["account"] = None  # as a row from before migration 012
+        row = [r for r in s.storage.signing_log() if r["payload_id"] == out["record_id"]][0]
+        s.storage.clear_log_account(row["seq"])  # as a row from before migration 012
         self.close(s)
         self.assertEqual(self.feed(s)[1]["items"], [])
 

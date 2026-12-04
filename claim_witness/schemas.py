@@ -12,11 +12,16 @@ BATCH_TYPE = "https://onedroid.ai/witness/batch-header/v1"
 KEYLIST_TYPE = "https://onedroid.ai/witness/key-list/v1"
 # M-20261128-SIGNER-KEYS B1: the signed receipt of a witness action (a check and an observation are their own receipts)
 ACTION_TYPE = "https://onedroid.ai/witness/action/v1"
+SEAL_CHARGE_TYPE = "https://onedroid.ai/witness/seal-charge/v1"  # decision 258: what one record's Base mainnet seal costs
 ACTIONS = ("observe", "keep", "share-create", "share-revoke", "takedown", "delete", "delete-evidence", "unlist", "agent-key-register",
            "agent-key-revoke", "witness-key-rotate")
 ACTION_KEYS = ("action", "target", "account", "agent", "at", "result", "witness")
 AGENT_FIELDS = ("agent", "agent_key_id", "agent_sig", "nonce", "agent_time")
-SIGNABLE = (CLAIM_TYPE, OBSERVATION_TYPE, BATCH_TYPE, ACTION_TYPE)
+SIGNABLE = (CLAIM_TYPE, OBSERVATION_TYPE, BATCH_TYPE, ACTION_TYPE, SEAL_CHARGE_TYPE)
+SEAL_CHARGE_KEYS = ("record_id", "account", "batch_id", "leaves", "chain", "tx_hash", "block", "block_time", "total_wei", "rate",
+                    "credits", "usd", "share_wei", "reason", "at", "witness")
+SEAL_CHARGE_REASONS = (None, "no-receipt", "receipt-invalid", "no-rate", "rate-invalid", "no-block-time", "rate-stale")
+SEAL_RATE_KEYS = ("feed", "round_id", "answer", "decimals", "updated_at")
 
 PUBLIC_KEYS = ("visibility", "claim", "statement", "evidence", "method", "finding", "outcome", "reason", "detail", "limits",
                "judgment", "attempt", "relied_on", "submitter", "options_used", "witnessed_at", "witness")
@@ -288,6 +293,48 @@ def check_action(stmt, witness=None):
     _need(stmt["subject"][0]["digest"]["sha256"] == ids.sha256_hex(jcs.canonical(p)), "subject digest must be H(canonical predicate)")
 
 
+def seal_charge_statement(predicate):
+    """Decision 258: the in-toto statement of one record's seal charge; subject "seal-charge" with digest H(canonical
+    predicate), as an action receipt's."""
+    return {"_type": STATEMENT_TYPE, "subject": [{"name": "seal-charge", "digest": {"sha256": ids.sha256_hex(jcs.canonical(predicate))}}],
+            "predicateType": SEAL_CHARGE_TYPE, "predicate": predicate}
+
+
+def _opt_str(v, where, max_len):
+    _need(v is None or (isinstance(v, str) and 0 < len(v) <= max_len), f"{where}: null or a non-empty string")
+
+
+def check_seal_charge(stmt, witness=None):
+    """Decision 258: {record_id, account, batch_id, leaves, chain "base", tx_hash, block, block_time, total_wei, rate, credits >= 1,
+    usd, share_wei, reason, at, witness}. Amounts are decimal strings (or null when the reason says why), never numbers."""
+    check_statement(stmt, SEAL_CHARGE_TYPE, "seal-charge")
+    p = stmt["predicate"]
+    _keys(p, SEAL_CHARGE_KEYS, "seal-charge predicate")
+    _hex(p["record_id"], "record_id")
+    _hex(p["batch_id"], "batch_id")
+    _str(p["account"], "account", 256)
+    _int(p["leaves"], "leaves", 1)
+    _need(p["chain"] == "base", "chain: base (only a Base mainnet seal is charged)")
+    _str(p["tx_hash"], "tx_hash", 80)
+    _need(p["block"] is None or (isinstance(p["block"], int) and not isinstance(p["block"], bool) and p["block"] >= 0),
+          "block: null or an integer >= 0")
+    _need(p["block_time"] is None or (isinstance(p["block_time"], str) and TIME.match(p["block_time"])), "block_time: null or a time")
+    for k in ("total_wei", "usd", "share_wei"):
+        _opt_str(p[k], k, 80)
+    _int(p["credits"], "credits", 1)
+    _need(p["reason"] in SEAL_CHARGE_REASONS, f"reason: one of {list(SEAL_CHARGE_REASONS)}")
+    if p["rate"] is not None:
+        _keys(p["rate"], SEAL_RATE_KEYS, "rate")
+    _time(p["at"], "at")
+    _keys(p["witness"], ("id", "key_id", "key_list_seq"), "witness")
+    _int(p["witness"]["key_list_seq"], "witness.key_list_seq", 1)
+    if witness is not None:
+        _need(p["witness"]["id"] == witness["id"], "witness.id is not this witness")
+        _need(p["witness"]["key_id"] == witness["key_id"], "witness.key_id is not the signer's key")
+        _need(p["witness"]["key_list_seq"] == witness["key_list_seq"], "witness.key_list_seq is not the current key list")
+    _need(stmt["subject"][0]["digest"]["sha256"] == ids.sha256_hex(jcs.canonical(p)), "subject digest must be H(canonical predicate)")
+
+
 def check(predicate_type, payload, witness=None):
     """Raise SchemaError unless payload is a valid payload of predicate_type (and canonicalisable: integers only)."""
     _need(predicate_type in SIGNABLE, f"predicateType {predicate_type!r} is not signed by this signer")
@@ -301,5 +348,7 @@ def check(predicate_type, payload, witness=None):
         check_observation(payload, witness)
     elif predicate_type == ACTION_TYPE:
         check_action(payload, witness)
+    elif predicate_type == SEAL_CHARGE_TYPE:
+        check_seal_charge(payload, witness)
     else:
         check_batch_header(payload, witness)

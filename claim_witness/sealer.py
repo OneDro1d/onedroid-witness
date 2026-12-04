@@ -24,9 +24,11 @@ import sys
 import threading
 import time
 
-from . import jcs, merkle, notary as notary_mod, seal_charge
-from .schemas import BATCH_TYPE
+from . import ids, jcs, merkle, notary as notary_mod, schemas, seal_charge
+from .schemas import BATCH_TYPE, CLAIM_TYPE
 from .storage import TIERS
+
+CHARGE_SWEEP_ROWS = 500  # decision 258: log rows a tick reads for the seal charge
 
 
 def iso(t):
@@ -119,6 +121,7 @@ class Sealer:
         with self.lock:
             closed = self._close_due()
             self._retry_notary()
+            self._charge_sweep()
         if ndim:
             self.ndim_tick()
         return closed
@@ -209,6 +212,53 @@ class Sealer:
         except Exception as e:  # noqa: BLE001 - a receipt never holds the seal back
             print(f"sealer: anchor receipts failed ({type(e).__name__})", file=sys.stderr, flush=True)
             return res
+
+    # ------------------------------------------------------------------------------------------------------- the seal charge
+
+    def _charge_sweep(self):
+        """Decision 258 (WITNESS_SEAL_CHARGE): each claim record whose log row still holds its account, once its batch is no
+        longer pending, gets ONE signed seal-charge statement when the batch has a landed Base mainnet anchor (stored once per
+        charge_id = H(batch_id + record_id)), and the row's account is cleared either way. A row without an account (a
+        seal-charge statement, a header, a receipt, an observation, a row from before migration 012) is never charged, so the
+        statements cannot loop. A failure leaves the account in place and is tried again next tick."""
+        cfg, st = self.w.cfg, self.w.storage
+        if not getattr(cfg, "seal_charge", False):
+            return
+        batches = {}
+        for r in st.uncharged_rows(CHARGE_SWEEP_ROWS):
+            bid = r["batch_id"]
+            if bid not in batches:
+                batches[bid] = st.get_batch(bid)
+            b = batches[bid]
+            if b is None or b["state"] == "pending":
+                continue  # the receipt and rate are final only once every anchor is
+            try:
+                charge = seal_charge.charge_of(b) if r["predicate_type"] == CLAIM_TYPE else None
+                if charge is not None:
+                    cid = ids.sha256_hex((bid + r["payload_id"]).encode())
+                    if not st.has_seal_charge(cid):
+                        env = self._sign_charge(r, b, charge)
+                        st.put_seal_charge(cid, r["payload_id"], bid, env, self.w.now())
+                st.clear_log_account(r["seq"])
+            except Exception as e:  # noqa: BLE001 - a charge never stops the sealing; tried again next tick
+                print(f"sealer: seal charge of log row {r['seq']} not signed ({type(e).__name__})", file=sys.stderr, flush=True)
+
+    def _sign_charge(self, row, batch, charge):
+        a = seal_charge._anchor(batch)
+        rec = a.get("receipt") if isinstance(a.get("receipt"), dict) else {}
+        total = rec.get("total_wei")
+        bt = a.get("block_time")
+        r = charge["rate"]
+        info = self.w.signer.info()
+        pred = {"record_id": row["payload_id"], "account": row["account"], "batch_id": batch["id"],
+                "leaves": seal_charge._size(batch), "chain": charge["chain"], "tx_hash": charge["tx_hash"],
+                "block": charge["block"], "block_time": bt if isinstance(bt, str) and schemas.TIME.match(bt) else None,
+                "total_wei": total if isinstance(total, str) and 0 < len(total) <= 80 else None,
+                "rate": r if isinstance(r, dict) and set(r) == set(schemas.SEAL_RATE_KEYS) else None,
+                "credits": charge["credits"], "usd": charge["usd"], "share_wei": charge["share_wei"], "reason": charge["reason"],
+                "at": iso(self.w.now()), "witness": {"id": self.w.cfg.witness_id, "key_id": info["key_id"],
+                                                     "key_list_seq": info["key_list_seq"]}}
+        return self.w.signer.sign(schemas.SEAL_CHARGE_TYPE, schemas.seal_charge_statement(pred))["envelope"]
 
     def _retry_notary(self):
         for b in self.w.storage.batches("pending"):

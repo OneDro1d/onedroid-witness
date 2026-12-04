@@ -53,6 +53,13 @@ class Storage:
     def append_signing_log(self, payload_id, predicate_type, at, leaf=None, tier="public"): raise NotImplementedError
     def signing_log(self): raise NotImplementedError
     def log_tier(self, payload_id): raise NotImplementedError  # "public" | "own" | None (not in the log)
+    # decision 258, the seal charge (migration 012): the account of a claim record's log row until its charge is signed
+    def set_log_account(self, seq, account): raise NotImplementedError
+    def clear_log_account(self, seq): raise NotImplementedError
+    def uncharged_rows(self, limit): raise NotImplementedError  # rows with an account and a batch, oldest first
+    def put_seal_charge(self, charge_id, record_id, batch_id, envelope, at): raise NotImplementedError  # True when new
+    def has_seal_charge(self, charge_id): raise NotImplementedError
+    def seal_charges(self, after, limit): raise NotImplementedError  # [{seq, charge_id, envelope}] with seq > after
     def add_agent_key(self, row): raise NotImplementedError
     def get_agent_key(self, agent_key_id): raise NotImplementedError
     def use_nonce(self, agent_key_id, nonce, at, window): raise NotImplementedError
@@ -287,6 +294,7 @@ class MemoryStorage(Storage):
         self.batch_rows, self.seal_rows, self.kept, self.kept_ev, self.index, self.shares = {}, {}, {}, {}, set(), {}
         self.ndim_chain_rows = {}
         self.signer_keys, self.receipts = {}, []
+        self.charges = []  # decision 258: signed seal-charge statements, oldest first
         self.nodes, self.edges, self.docs = {}, {}, {}
         from .unlisted_seed import SEED_UNLISTED
         self.br_subjects, self.br_links, self.br_words, self.br_types = {}, {}, {}, {}
@@ -336,9 +344,41 @@ class MemoryStorage(Storage):
         with self.lock:
             seq = len(self.log) + 1
             self.log.append({"seq": seq, "payload_id": payload_id, "predicate_type": predicate_type, "at": int(at), "leaf": leaf,
-                             "batch_id": None, "tier": tier})
+                             "batch_id": None, "tier": tier, "account": None})
             self._changed()
             return seq
+
+    def set_log_account(self, seq, account):
+        with self.lock:
+            for r in self.log:
+                if r["seq"] == seq:
+                    r["account"] = account
+            self._changed()
+
+    def clear_log_account(self, seq):
+        self.set_log_account(seq, None)
+
+    def uncharged_rows(self, limit):
+        with self.lock:
+            return [dict(r) for r in self.log if r.get("account") and r.get("batch_id")][:limit]
+
+    def put_seal_charge(self, charge_id, record_id, batch_id, envelope, at):
+        with self.lock:
+            if any(c["charge_id"] == charge_id for c in self.charges):
+                return False
+            self.charges.append({"seq": len(self.charges) + 1, "charge_id": charge_id, "record_id": record_id, "batch_id": batch_id,
+                            "envelope": copy.deepcopy(envelope), "created_at": int(at)})
+            self._changed()
+            return True
+
+    def has_seal_charge(self, charge_id):
+        with self.lock:
+            return any(c["charge_id"] == charge_id for c in self.charges)
+
+    def seal_charges(self, after, limit):
+        with self.lock:
+            return [{"seq": c["seq"], "charge_id": c["charge_id"], "envelope": copy.deepcopy(c["envelope"])}
+                    for c in self.charges if c["seq"] > after][:limit]
 
     def signing_log(self):
         with self.lock:
