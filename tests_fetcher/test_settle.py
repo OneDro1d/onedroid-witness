@@ -144,6 +144,16 @@ def test_busy_stable_waits_for_the_floor():
     assert decide(elapsed_ms=2999, open_ms=[(30, "Other")], net_quiet_ms=0, text_quiet_ms=6000) is None
 
 
+def test_a_data_request_that_just_failed_does_not_make_the_page_loaded():
+    """CI runs 47406401046 (#55) and a local run, 4 Dec: a capture whose data request hangs 14 s ended text-stable at 10003 ms.
+    The egress proxy gives up on a response head after 10 s (head_timeout), the request fails just before the settle cap,
+    nothing is open any more, and decision 260's busy-stable rule took "text unchanged, nothing open" as loaded, over the
+    zeros. A request that has just ended (the network not yet quiet) must leave the decision to network-idle or the cap."""
+    assert decide(elapsed_ms=9990, open_ms=[], net_quiet_ms=0, text_quiet_ms=9000) is None
+    assert decide(elapsed_ms=9990, open_ms=[], net_quiet_ms=499, text_quiet_ms=9000) is None
+    assert decide(elapsed_ms=10003, open_ms=[], net_quiet_ms=13, text_quiet_ms=9000) == "deadline"
+
+
 def test_data_types():
     assert sandbox.DATA_TYPES == frozenset({"XHR", "Fetch", "Script", "Document", "Other"})
 
