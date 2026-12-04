@@ -19,7 +19,10 @@ the builder does not see.
     - `control`: a plain case with neither, e.g. the CDC twin;
   - `statement`, `evidence` (`text` inline, `media_type`, `name`, `origin`);
   - `expected` (SUPPORTED / NOT_SUPPORTED / CANNOT_WITNESS);
-  - optional spans, `[start, end)` character offsets into `evidence.text`:
+  - optional spans, `[start, end)` character offsets into `evidence.text`, which must equal the witness's visible text
+    for it (canon/1 drops blank lines and a trailing newline; a record's offsets are into the visible text), and the
+    statement must not repeat a sentence of the evidence (the self-reference rule would mask it from the judge); the
+    offline tests check both:
     - `must_quote`: a model run must quote this;
     - `must_not_exception`: the exception check must not fire on it;
     - `must_exception`: the exception check must fire on it.
@@ -46,8 +49,15 @@ outcome, not the check. Never relax this globally.
 **Today no row exercises the check catching a falsifying exception.** Both guards here are outcome_only. On 4 Dec 2026,
 eight more written candidates (explicit exceptions buried in another section; implicit ones: a server round trip, an
 accrual rate, a region status, a checkout line) all came back judged-contradicted on google/gemma-4-31b-it, and
-nace-ai/drex-max never judged-supports on the explicit four: the runs catch these themselves, so the check never runs.
+nace-ai/drex-max never judged-supports on the explicit four, and all four decision models (drex-max, mammoth-1,
+pplx-decider-v1.2, reflex) judged guard-own-key-zero contradicted: the runs catch these themselves, so the check never runs.
 A rubric change to the exception check must not merge until a strict row is in this set and MATCHes (trilix's rule).
+
+**The wiring is tested mechanically** in `tests_claim/test_judge_regression_wiring.py` (fake models): runs that answer
+judged-supports, a check that quotes each falsifying-exception row's must_exception passage -> judged-partly-supported with
+exactly that span, and the strict comparison MATCHes; a check that finds nothing on a not-falsifying-context row -> stays
+SUPPORTED. With the check switched off (`exception_check_applies` returning False) it fails. It proves the wiring a rubric
+change must not break, not the prompt.
 
 The cases send their evidence as uploaded text objects. Record 917e5ad8 judged a signed `capture: video` observation of
 the same text (byte-identical to observation 2b869f60's text.canonical.txt); the uploaded copy reproduced the same wrong

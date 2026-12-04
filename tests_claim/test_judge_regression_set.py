@@ -63,10 +63,26 @@ class TheSet(unittest.TestCase):
                 self.assertIsNotNone(r.get("must_not_exception"), r["id"])
         self.assertNotIn("guard-beta-dropped", [r["id"] for r in self.rows])
 
+    def test_spans_are_offsets_into_the_witness_visible_text(self):
+        """A record's quote and exception offsets are into the item's VISIBLE text (canon/1: blank lines and a trailing
+        newline go), so every row's evidence text must already be its visible text, or its spans miss by a few characters
+        (the first guard texts did, by 1 to 4)."""
+        from claim_witness.methods import judge_supports as js
+        for r in self.rows:
+            t = r["evidence"]["text"]
+            self.assertEqual(js.item_from_object(t.encode("utf-8"), "text/plain")["visible"], t, r["id"])
+
+    def test_the_statement_masks_nothing_in_its_evidence(self):
+        """The self-reference rule masks evidence text that repeats the statement; a guard whose rule is masked never shows
+        the judge its rule (guard-own-key-zero's first wording did)."""
+        from claim_witness.methods import judge_supports as js
+        for r in self.rows:
+            self.assertEqual(js.self_reference_spans(r["statement"], r["evidence"]["text"]), [], r["id"])
+
     def test_one_falsifying_exception_sits_in_another_paragraph(self):
-        """trilix: at least one guard whose exception is in a different paragraph from the rule it breaks."""
+        """trilix: at least one guard whose exception is in a different paragraph (line) from the rule it breaks."""
         def paragraph(text, at):
-            return text.count("\n\n", 0, at)
+            return text.count("\n", 0, at)
         far = []
         for r in self.rows:
             if r["kind"] == "falsifying-exception":
