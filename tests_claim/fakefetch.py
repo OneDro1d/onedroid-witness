@@ -51,6 +51,43 @@ def post_page(platform, html=b"<html><body><p>Bluesky</p><p>v1.138 is live!</p><
     return spec
 
 
+VIDEO_TRANSCRIPT = (b"[00:00:00] Welcome to the fixture video.\n"
+                    b"[00:00:04] The widget ships with a two-year warranty.\n"
+                    b"[00:01:01] Thank you for watching.\n")
+
+
+def video_block(**kw):
+    """A `capture: video` manifest's `video` (brief witness-render-video-2026-12-04 part 4)."""
+    v = {"media_sha256": "e" * 64, "media_bytes": 5120, "duration_s": 65, "frame_interval_s": 10, "frames": 3,
+         "transcriber": {"engine": "whisper.cpp", "model": "small-q5_1", "model_sha256": "f" * 64}}
+    v.update(kw)
+    return v
+
+
+def video(transcript=VIDEO_TRANSCRIPT, frames=3, block=None, info=None, status=200):
+    """A `capture: video` answer as claim_fetcher's video capture builds it: transcript.txt, info.json, frame-<s>.jpg, and
+    manifest.video; no rendered.html, response.body, screenshot.png or WACZ. block: the manifest's video (default video_block
+    with frames=frames; any value, to test what the witness does with a malformed one)."""
+    return {"kind": "video", "transcript": transcript, "frames": frames,
+            "block": video_block(frames=frames) if block is None else block,
+            "info": info if info is not None else {"title": "Fixture talk", "webpage_url": "https://videos.example/talk"},
+            "status": status, "tamper": None}
+
+
+def build_video(url, spec, fetched_at):
+    files = {"transcript.txt": spec["transcript"], "info.json": json.dumps(spec["info"], sort_keys=True).encode("utf-8")}
+    for i in range(spec["frames"]):
+        files[f"frame-{i * 10:06d}.jpg"] = b"\xff\xd8\xff\xe0 fake frame %d of " % i + url.encode("utf-8")
+    media = {"transcript.txt": "text/plain; charset=utf-8", "info.json": "application/json"}
+    entries = [{"name": n, "sha256": hashlib.sha256(b).hexdigest(), "size": len(b), "media_type": media.get(n, "image/jpeg")}
+               for n, b in files.items()]
+    manifest = {"requested_url": url, "final_url": url, "redirects": [], "fetched_at": fetched_at, "fetch_ms": 41234,
+                "status": spec["status"], "resolved_ips": ["93.184.215.14"], "tls": None, "robots": "allowed",
+                "fetcher": dict(FETCHER, browser="yt-dlp 2026.10.26", viewport=[]), "files": entries,
+                "video": spec["block"]}
+    return manifest, files
+
+
 def error(code, detail="", status=None, manifest=None):
     """A fetcher error answer; manifest is the optional partial manifest the newer fetcher adds."""
     statuses = {"bad-request": 400, "scheme": 400, "port": 400, "unauthorized": 401, "blocked": 403, "robots-disallowed": 403,
@@ -64,6 +101,8 @@ def drop():
 
 
 def build_capture(url, spec, fetched_at):
+    if spec.get("kind") == "video":
+        return build_video(url, spec, fetched_at)
     files = {"capture.wacz": b"PK\x03\x04fake-wacz:" + url.encode("utf-8"), "response.body": spec["html"],
              "screenshot.png": spec["screenshot"] or (PNG + b"OCR:" + spec["html"]),
              "rendered.html": spec["rendered"] if spec["rendered"] is not None else spec["html"],
