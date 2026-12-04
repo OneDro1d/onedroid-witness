@@ -711,10 +711,12 @@ def deadline_from_env(env):
 
 def item_of(entry):
     """{"visible", "hidden"} of one evidence entry: an object (bytes, media_type), or an observation as the witness hands it
-    to a method ({"kind": "observation", "files": {name: bytes}}). ValueError when the text is not UTF-8."""
+    to a method ({"kind": "observation", "files": {name: bytes}, "manifest": {...}}). ValueError when the text is not UTF-8.
+    judge.supports 1.7.0: the observation's manifest (its render) goes to page_not_loaded."""
     if isinstance(entry, dict) and entry.get("kind") == "observation":
         files = entry.get("files") or {}
-        return js.item_from_observation(files.get("text.canonical.txt", b""), files.get("hidden-nodes.json"))
+        return js.item_from_observation(files.get("text.canonical.txt", b""), files.get("hidden-nodes.json"),
+                                        manifest=entry.get("manifest"))
     data, media_type = entry
     return js.item_from_object(data, media_type)
 

@@ -74,6 +74,12 @@ The witness's model backend (claim_witness/judge.py) calls the models; everythin
      is a stage entry with note "deadline" and no finding, the cascade ends with reason judge-deadline, and closed_at stays the
      last stage that ran; decide(..., cascade_outputs={<stage>: DEADLINE}) replays it. The prompts are 1.5.0's byte for byte,
      renamed.
+ 16. a page that did not load (method 1.7.0, library 1.20.0, brief witness-render-video-2026-12-04 part 2): an observation
+     item whose capture ended on its settle deadline (manifest.render.settled_by "deadline", README_FETCHER Render until
+     loaded), or whose visible text is still an unfilled template (at least two {{ expression }}) or only a loading
+     placeholder (page_not_loaded), is not judged: the pre-check stop is page-not-loaded (after too-large,
+     possible-injection and unreadable), no model is asked, and detail.page_not_loaded lists [{source, why}]. An observation
+     from an older fetcher (no render) is decided on its text alone. The prompts are 1.6.0's byte for byte, renamed.
 """
 import hashlib
 import html.parser
@@ -84,7 +90,7 @@ import re
 
 from . import canon
 
-VERSION = "1.6.0"
+VERSION = "1.7.0"
 PROMPT_FILE = pathlib.Path(__file__).resolve().parent / "prompts" / f"judge.supports-{VERSION}.txt"
 SECOND_QUESTION_FILE = pathlib.Path(__file__).resolve().parent / "prompts" / f"judge.supports-{VERSION}-second-question.txt"
 EXCEPTION_PROMPT_FILE = pathlib.Path(__file__).resolve().parent / "prompts" / f"judge.supports-{VERSION}-exceptions.txt"
@@ -235,9 +241,36 @@ def item_from_object(data, media_type):
     return {"visible": visible, "hidden": hidden}
 
 
-def item_from_observation(text_canonical, hidden_nodes_json=None):
-    """{"visible", "hidden"} of an observation: its text.canonical.txt and the excerpts of its hidden-nodes.json (a list of
-    {xpath, excerpt, sha256, reason}, as the fetcher writes it). ValueError when the text is not UTF-8."""
+PAGE_NOT_LOADED = "page-not-loaded"  # 1.7.0: the pre-check stop for an observation of a page that did not load
+_TEMPLATE_EXPR = re.compile(r"\{\{\s*[A-Za-z_$][\w$.\[\]'\"]*\s*(?:\|[^{}\n]{0,60})?\}\}")
+_LOADING_LINE = re.compile(r"^\s*(?:loading(?:\s+[\w-]+){0,3}|please\s+wait|one\s+moment(?:\s+please)?|"
+                           r"(?:you\s+need\s+to\s+)?enable\s+javascript(?:\s+to\s+run\s+this\s+app)?|"
+                           r"(?:this\s+(?:page|site|app)\s+)?requires\s+javascript|javascript\s+is\s+required)"
+                           r"\s*(?:\.{1,3}|…)?\s*[.!]?\s*$", re.IGNORECASE)
+PLACEHOLDER_MAX_CHARS = 200  # a page whose whole visible text is at most this long can be only a loading placeholder
+
+
+def page_not_loaded(manifest, visible):
+    """Why an observation's page did not load, or None (1.7.0, pure): "settle-deadline" when its capture ended on the settle
+    deadline (manifest.render.settled_by, part 1; an older fetcher's manifest has no render and is not held back for it);
+    "unfilled-template" when the visible text still holds at least two template expressions ({{ stats.downloads }});
+    "loading-placeholder" when the whole visible text is short (PLACEHOLDER_MAX_CHARS) and a line of it is only a loading
+    or enable-JavaScript notice."""
+    render = manifest.get("render") if isinstance(manifest, dict) else None
+    if isinstance(render, dict) and render.get("settled_by") == "deadline":
+        return "settle-deadline"
+    text = visible or ""
+    if len(_TEMPLATE_EXPR.findall(text)) >= 2:
+        return "unfilled-template"
+    if text.strip() and len(text) <= PLACEHOLDER_MAX_CHARS and any(_LOADING_LINE.match(l) for l in text.splitlines()):
+        return "loading-placeholder"
+    return None
+
+
+def item_from_observation(text_canonical, hidden_nodes_json=None, manifest=None):
+    """{"visible", "hidden", "not_loaded"} of an observation: its text.canonical.txt and the excerpts of its hidden-nodes.json
+    (a list of {xpath, excerpt, sha256, reason}, as the fetcher writes it); not_loaded is page_not_loaded(manifest, visible)
+    (1.7.0; None when it loaded). ValueError when the text is not UTF-8."""
     text = canon.decode(text_canonical)
     if text is None:
         raise ValueError("not UTF-8 text")
@@ -251,7 +284,8 @@ def item_from_observation(text_canonical, hidden_nodes_json=None):
             t = n.get("text", n.get("excerpt")) if isinstance(n, dict) else n
             if isinstance(t, str) and canon.normalise(t):
                 hidden.append(canon.normalise(t))
-    return {"visible": canon.normalise(text), "hidden": hidden}
+    visible = canon.normalise(text)
+    return {"visible": visible, "hidden": hidden, "not_loaded": page_not_loaded(manifest, visible)}
 
 
 # ------------------------------------------------------------------------------------------------------------- self-reference
@@ -400,6 +434,11 @@ def prechecks(statement, assertion, items):
         reason = "too-large"
     elif not items or any(not i["visible"] for i in items):
         reason = "unreadable"
+    not_loaded = [{"source": n, "why": i["not_loaded"]} for n, i in enumerate(items) if i.get("not_loaded")]
+    if not_loaded:  # 1.7.0: recorded whatever stops first; the stop when nothing earlier stopped
+        detail["page_not_loaded"] = not_loaded
+        if reason is None:
+            reason = PAGE_NOT_LOADED
     return {"reason": reason, "detail": detail, "input": user}
 
 

@@ -78,6 +78,13 @@ class Decision(unittest.TestCase):
         empty = js.item_from_observation(b"", None, manifest={"render": DEADLINE})
         self.assertEqual(js.prepare("x y", True, [empty])["stop"], "unreadable")
 
+    def test_signer_accepts_only_the_page_not_loaded_shape(self):
+        schemas._detail({"page_not_loaded": [{"source": 0, "why": "settle-deadline"}, {"source": 2, "why": "loading-placeholder"}]})
+        for bad in ([{"source": 0, "why": "Total downloads: 0"}], [{"source": -1, "why": "settle-deadline"}],
+                    [{"source": 0, "why": "settle-deadline", "text": "x"}], ["settle-deadline"]):
+            with self.assertRaises(schemas.SchemaError, msg=repr(bad)):
+                schemas._detail({"page_not_loaded": bad})
+
     def test_versions_and_reason(self):
         self.assertEqual(js.VERSION, "1.7.0")
         self.assertEqual(methods.LIBRARY_VERSION, "1.20.0")

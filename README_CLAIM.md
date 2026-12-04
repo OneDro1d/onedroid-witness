@@ -2664,3 +2664,17 @@ Secret) is loom-armarium's.
      no full-text match and is unchanged. A private, taken-down, filtered-out or unknown id changes nothing, so an id
      reveals nothing a search would not. No signed format, method, vector or methods tarball changes. Tests (RED first):
      `tests_claim/test_search_record_id.py` and its Postgres twin in `test_graph_search_pg.py`.
+250. **A page that did not load is not judged (judge.supports 1.7.0, library 1.20.0; brief witness-render-video-2026-12-04
+     part 2).** In D106 (2 Dec, 48 public Bluesky claims) the one wrong finding was a page that builds its numbers in the
+     browser: the capture still held its placeholder zeros and the judge read them as a contradiction. Part 1 makes the
+     fetcher wait for the data and record `render.settled_by` (README_FETCHER, Render until loaded). Now
+     an observation item is held back before any model is asked when (`judge_supports.page_not_loaded`, pure, in the
+     tarball): its capture ended on the settle deadline (`render.settled_by` `deadline`) -> `settle-deadline`; its visible
+     text holds two or more template expressions (`{{ stats.downloads }}`) -> `unfilled-template`; or its whole visible text
+     is at most 200 characters and a line of it is only a loading or enable-JavaScript notice -> `loading-placeholder`.
+     The stop is `page-not-loaded` (a new reason in `schemas.NULL_REASONS`; after too-large, possible-injection and
+     unreadable), outcome CANNOT_WITNESS, and `detail.page_not_loaded` is `[{source, why}]` (the signer accepts exactly
+     that shape, `why` one of the three). It is priced as every stop before a model: the run fee only (decision 241). One
+     template example in a real page, or the word "loading" in a long one, is judged as before; an observation from an older
+     fetcher (no `render`) is decided on its text alone. The six 1.6.0 prompts are renamed 1.7.0 byte for byte (their
+     sha256 are pinned in the test). Tests (RED first): `tests_claim/test_page_not_loaded.py`.
