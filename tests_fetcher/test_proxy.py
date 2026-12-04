@@ -289,3 +289,95 @@ def test_connect_failure_is_unreachable():
             finally:
                 await proxy.close()
     run(body())
+
+
+# deny_hosts (the video capture: no request at all to YouTube's hosts, trilix's review of #35) -----------------------------
+
+DENY = ("youtube.com", "youtube-nocookie.com", "youtu.be", "googlevideo.com", "ytimg.com")
+YT_RESOLVER = dict(RESOLVER, **{h: [FIXTURE_IP] for h in (
+    "www.youtube.com", "youtube.com", "www.youtube-nocookie.com", "youtu.be", "rr3---sn-a.googlevideo.com", "i.ytimg.com",
+    "notyoutube.com", "youtube.com.evil.test")})
+
+
+@pytest.mark.parametrize("target", ["www.youtube.com:443", "youtube.com:443", "WWW.YouTube.com:443", "youtube.com.:443",
+                                    "www.youtube-nocookie.com:443", "youtu.be:443", "rr3---sn-a.googlevideo.com:443",
+                                    "i.ytimg.com:443"])
+def test_denied_host_connect_refused_before_any_lookup(target):
+    async def body():
+        with tempfile.TemporaryDirectory() as tmp:
+            conn, resolver = seam_connector({}), FakeResolver(YT_RESOLVER)
+            proxy = _make(tmp, resolver=resolver, connector=conn, deny_hosts=DENY)
+            await proxy.start()
+            try:
+                r, w = await _open(proxy)
+                w.write(f"CONNECT {target} HTTP/1.1\r\nHost: {target}\r\n\r\n".encode())
+                await w.drain()
+                status, headers = await _head(r)
+                w.close()
+                assert status == 403 and headers["x-fetcher-refused"] == "denied-host"
+                assert resolver.calls == [] and conn.calls == []  # not even a DNS lookup of the name
+                assert proxy.log[-1]["result"] == "denied-host"
+            finally:
+                await proxy.close()
+    run(body())
+
+
+def test_denied_host_plain_http_closed_before_any_lookup():
+    async def body():
+        with tempfile.TemporaryDirectory() as tmp:
+            conn, resolver = seam_connector({}), FakeResolver(YT_RESOLVER)
+            proxy = _make(tmp, resolver=resolver, connector=conn, deny_hosts=DENY)
+            await proxy.start()
+            try:
+                r, w = await _open(proxy)
+                w.write(b"GET http://www.youtube.com/watch?v=x HTTP/1.1\r\nHost: www.youtube.com\r\n\r\n")
+                await w.drain()
+                status, headers = await _head(r)
+                w.close()
+                assert status is None  # closed without a byte, as every plain-HTTP refusal
+                assert resolver.calls == [] and conn.calls == []
+                assert proxy.log[-1]["result"] == "denied-host"
+            finally:
+                await proxy.close()
+    run(body())
+
+
+@pytest.mark.parametrize("target", ["notyoutube.com:443", "youtube.com.evil.test:443", "ok.test:443"])
+def test_deny_hosts_match_whole_names_only(target):
+    """A denied root matches itself and its subdomains, never a name that only contains it."""
+    async def body():
+        with tempfile.TemporaryDirectory() as tmp:
+            conn, resolver = seam_connector({}), FakeResolver(YT_RESOLVER)
+            proxy = _make(tmp, resolver=resolver, connector=conn, deny_hosts=DENY)
+            await proxy.start()
+            try:
+                r, w = await _open(proxy)
+                w.write(f"CONNECT {target} HTTP/1.1\r\n\r\n".encode())
+                await w.drain()
+                status, headers = await _head(r)
+                w.close()
+                assert headers.get("x-fetcher-refused") != "denied-host"
+                assert resolver.calls == [target.rsplit(":", 1)[0]]
+            finally:
+                await proxy.close()
+    run(body())
+
+
+def test_no_deny_hosts_by_default():
+    """A page capture's proxy denies no name (deny_hosts is the video capture's): www.youtube.com is looked up."""
+    async def body():
+        with tempfile.TemporaryDirectory() as tmp:
+            conn, resolver = seam_connector({}), FakeResolver(YT_RESOLVER)
+            proxy = _make(tmp, resolver=resolver, connector=conn)
+            await proxy.start()
+            try:
+                r, w = await _open(proxy)
+                w.write(b"CONNECT www.youtube.com:443 HTTP/1.1\r\n\r\n")
+                await w.drain()
+                status, headers = await _head(r)
+                w.close()
+                assert headers.get("x-fetcher-refused") != "denied-host"
+                assert resolver.calls == ["www.youtube.com"]
+            finally:
+                await proxy.close()
+    run(body())
