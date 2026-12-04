@@ -165,14 +165,19 @@ def test_model_name():
                                  "https://youtu.be/abc", "http://WWW.YouTube.com/shorts/abc",
                                  # trilix's review of #35: every host yt-dlp's YouTube extractor takes, by suffix
                                  "https://www.youtube-nocookie.com/embed/x", "https://youtube-nocookie.com/embed/x",
-                                 "https://gaming.youtube.com/watch?v=x"])
+                                 "https://gaming.youtube.com/watch?v=x",
+                                 # trilix's review of #38: hosts yt-dlp's YouTube extractor also takes
+                                 "https://www.youtubekids.com/watch?v=x", "https://youtubekids.com/watch?v=x",
+                                 "https://youtube.googleapis.com/v/x"])
 def test_youtube_urls(url):
     assert V.is_youtube(url)
 
 
 @pytest.mark.parametrize("url", ["https://commons.wikimedia.org/wiki/File:x.webm", "https://notyoutube.com/x",
                                  "https://youtube.com.evil.test/x", "https://vimeo.com/1", "https://evilyoutube.com/x",
-                                 "https://youtube-nocookie.com.evil.test/x", "https://notyoutu.be/x"])
+                                 "https://youtube-nocookie.com.evil.test/x", "https://notyoutu.be/x",
+                                 "https://notyoutubekids.com/x", "https://storage.googleapis.com/x",
+                                 "https://googleapis.com/x", "https://youtube.googleapis.com.evil.test/x"])
 def test_not_youtube(url):
     assert not V.is_youtube(url)
 
@@ -630,7 +635,8 @@ def test_frames_past_the_duration_cap_are_dropped(site_factory, stubs):
 # no request at all to YouTube's hosts (trilix's review of #35, after a real yt-dlp run sent 2 metadata requests) -----------
 
 def test_video_egress_denies_youtube_hosts():
-    assert V.YOUTUBE_EGRESS_ROOTS == ("youtube.com", "youtube-nocookie.com", "youtu.be", "googlevideo.com", "ytimg.com")
+    assert V.YOUTUBE_EGRESS_ROOTS == ("youtube.com", "youtube-nocookie.com", "youtu.be", "youtubekids.com",
+                                  "youtube.googleapis.com", "googlevideo.com", "ytimg.com")
 
 
 @pytest.mark.integration
