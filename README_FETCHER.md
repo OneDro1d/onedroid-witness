@@ -85,7 +85,7 @@ open, and ends on the first of:
   coming and going, so never 500 ms of quiet; D106 run 3, two pages ended `deadline` at the 10 s cap with their full text). A
   request open 1 s or more (a slow data API, a long poll) still holds the capture;
 - `deadline`: the settle time ran out: `FETCHER_SETTLE_MS` (default 10000), bounded by the capture's own 15 s. The
-  fetcher then logs one `{"event": "settle-deadline", "open": [[type, ms open, "first" | "third"], ...], "text_quiet_ms",
+  fetcher then logs one `{"event": "settle-deadline", "open": [[type, ms open, "first" | "third", headers received, bytes received], ...], "text_quiet_ms",
   "net_quiet_ms", "settle_ms"}` line (at most 20 open requests, oldest first, never a URL or host). It is not signed: the
   manifest's `render` stays `{settled_by, settle_ms}`.
 
