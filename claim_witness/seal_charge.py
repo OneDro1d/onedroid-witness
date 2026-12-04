@@ -108,8 +108,9 @@ def charge_of(batch):
     if a is None:
         return None
     r = a.get("rate") if isinstance(a.get("rate"), dict) else None
-    out = {"credits": MIN_CREDITS, "usd": None, "share_wei": None, "chain": CHAIN, "tx_hash": a["tx_hash"], "rate": r,
-           "reason": None}
+    block = a.get("block") if isinstance(a.get("block"), int) and not isinstance(a.get("block"), bool) else None
+    out = {"credits": MIN_CREDITS, "usd": None, "share_wei": None, "chain": CHAIN, "tx_hash": a["tx_hash"], "block": block,
+           "rate": r, "reason": None}
 
     def minimum(reason):
         return dict(out, reason=reason)
@@ -143,7 +144,11 @@ def charge_of(batch):
         return minimum("no-block-time")
     if (at - updated).total_seconds() > STALE_S:
         return minimum("rate-stale")
-    share = _CTX.divide(total, Decimal(size))
+    # trilix change 1: the credits in integers only, exactly: ceil(3 x total x answer / (leaves x 10^(decimals+18) x 0.001))
+    per_credit = CREDIT_USD.as_integer_ratio()  # (1, 1000)
+    num = MARKUP * int(total) * int(answer) * per_credit[1]
+    den = size * 10 ** (decimals + 18) * per_credit[0]
+    credits = -(-num // den)
+    share = _CTX.divide(total, Decimal(size))  # for display only
     usd = _CTX.multiply(share, answer).scaleb(-(decimals + 18), _CTX)
-    credits = int(_CTX.divide(_CTX.multiply(Decimal(MARKUP), usd), CREDIT_USD).to_integral_value(ROUND_CEILING))
     return dict(out, credits=max(MIN_CREDITS, credits), usd=str(usd.normalize(_CTX)), share_wei=str(share))
