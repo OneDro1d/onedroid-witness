@@ -30,12 +30,13 @@ def iso(t):
 
 
 def page(html=b"<html><body><h1>Example</h1><p>This page is live.</p></body></html>", status=200, rendered=None, hidden=None,
-         final_url=None, redirects=None, media_type="text/html", screenshot=None, robots="allowed", tamper=None):
-    """A capture: response.body = html, rendered.html = rendered (default: html), hidden-nodes.json = hidden (default [])."""
+         final_url=None, redirects=None, media_type="text/html", screenshot=None, robots="allowed", tamper=None, render=None):
+    """A capture: response.body = html, rendered.html = rendered (default: html), hidden-nodes.json = hidden (default []).
+    render: the newer fetcher's manifest.render {settled_by, settle_ms} (None: an older fetcher, no render field)."""
     return {"kind": "page", "html": html if isinstance(html, bytes) else html.encode("utf-8"), "status": status,
             "rendered": rendered if rendered is None or isinstance(rendered, bytes) else rendered.encode("utf-8"),
             "hidden": hidden, "final_url": final_url, "redirects": redirects or [], "media_type": media_type,
-            "screenshot": screenshot, "robots": robots, "tamper": tamper}
+            "screenshot": screenshot, "robots": robots, "tamper": tamper, "render": render}
 
 
 PLATFORM_FIELDS = ("name", "post_uri", "author_did", "handle", "handle_resolution", "did_doc_sha256", "signature",
@@ -83,6 +84,8 @@ def build_capture(url, spec, fetched_at):
                 "robots": spec["robots"], "fetcher": dict(FETCHER), "files": entries}
     if spec.get("platform") is not None:
         manifest["platform"] = {k: spec["platform"].get(k) for k in PLATFORM_FIELDS}
+    if spec.get("render") is not None:
+        manifest["render"] = dict(spec["render"]) if isinstance(spec["render"], dict) else spec["render"]
     if spec["tamper"]:
         files[spec["tamper"]] = files[spec["tamper"]] + b"tampered"
     return manifest, files
