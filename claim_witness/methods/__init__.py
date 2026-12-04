@@ -33,8 +33,10 @@ from .result import Result
 # 1.20.0: judge.supports 1.7.0, a page that did not load is not judged (page-not-loaded: settle deadline, unfilled template,
 # loading placeholder), 1.21.0: judge.supports 1.8.0, options.screenshot sends the observation's screenshot (its top 2000
 # rows, screenshot_for_model) to a chat model marked images, 1.22.0: judge.supports 1.9.0, options.screenshot also sends a
-# capture: video observation's frames (at most 8, evenly spaced, JPEG up to 1,000,000 bytes, frames_for_model) as image/jpeg
-LIBRARY_VERSION = "1.22.0"
+# capture: video observation's frames (at most 8, evenly spaced, JPEG up to 1,000,000 bytes, frames_for_model) as image/jpeg,
+# 1.23.0: judge.supports 1.10.0, a frame is sent only whole (ends FF D9) and of at least 1000 bytes (whole_frame), and each
+# image sent is preceded by a text label, "evidence N, video frame at M:SS" or "evidence N, screenshot" (image_label)
+LIBRARY_VERSION = "1.23.0"
 POSITIVE, NEGATIVE, NEUTRAL = "positive", "negative", "neutral"
 HEX_COMMIT = re.compile(r"^[0-9a-f]{7,40}$")
 MAX_QUOTE = 4000
