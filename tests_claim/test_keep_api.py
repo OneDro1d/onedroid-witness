@@ -114,6 +114,24 @@ class Base:
             self.assertNotIn(w, text)
 
 
+class Wording(unittest.TestCase):
+    """assert_wording reads what a person reads, not opaque tokens. Main's CI run 47404547677 (4 Dec 2026) failed
+    test_owner_delete because a batch signature, base64 with a fresh test key each run, held "...20gonea583...": the check
+    had lowercased the whole JSON answer, signatures and hashes included."""
+
+    def check(self, obj):
+        Base.assert_wording(self, obj)
+
+    def test_an_opaque_token_holding_a_forbidden_word_passes(self):
+        self.check({"seal": {"batch_header": {"sig": "bjga0punc1zsyrlrrxpa2wbca3xwdirosseh1ks20gonea583+2lw/d3qwqxm=="}},
+                    "record_id": "c5cd72f1erased9b406a7554b1d", "path": ["permanentlyremoved4bb02ff3"]})
+
+    def test_a_sentence_holding_a_forbidden_word_still_fails(self):
+        for note in ("the record is gone", "Your evidence was erased.", "It was permanently removed from the chain."):
+            with self.assertRaises(AssertionError, msg=note):
+                self.check({"ndim": {"note": note}})
+
+
 class KeepCases(Base):
     def test_keep_public_record(self):
         out = self.check()
