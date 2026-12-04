@@ -253,8 +253,12 @@ def _iso(ts=None):
 # - network-idle: no counted request open, none started or ended for NETWORK_IDLE_MS, and the visible text unchanged for
 #   TEXT_QUIET_MS (a count-up animation after the data arrived is waited out);
 # - text-stable: the text unchanged for TEXT_STABLE_MS while every counted request still open has been open at least
-#   LONG_REQUEST_MS (a long poll or stream that never ends; a slow data request younger than that keeps the capture open);
+#   LONG_REQUEST_MS and none of them can carry the page's data (DATA_TYPES: a slow image or font cannot fill the text; a
+#   fetch, XHR, script, document or unclassified request can, however old it is: trilix's review of #31 showed an API
+#   answering at 8.5 s taken for a long poll, so a capture that ends with one open says deadline, never that it loaded);
 # - deadline: the settle time (Settings.settle_ms, bounded by the capture's own deadline) ran out.
+# network-idle proves only that nothing was open for that moment: a fetch a page starts after more than TEXT_QUIET_MS of
+# silence (a timer, nothing open before it) is not waited for (README_FETCHER, Render until loaded).
 SETTLE_POLL_S = 0.25
 NETWORK_IDLE_MS = 500
 TEXT_QUIET_MS = 1000
@@ -262,6 +266,8 @@ TEXT_STABLE_MS = 3000
 LONG_REQUEST_MS = 7000
 # resource types that are long-lived or never carry the page's text: not counted as open requests
 UNCOUNTED_TYPES = frozenset({"EventSource", "WebSocket", "Ping", "CSPViolationReport", "Media", "Prefetch", "Manifest"})
+# counted request types that can carry the page's data: while one is open the capture never ends text-stable
+DATA_TYPES = frozenset({"XHR", "Fetch", "Script", "Document", "Other"})
 SETTLED_BY = ("network-idle", "text-stable", "deadline")
 TEXT_PROBE_JS = """() => { const t = document.body ? document.body.innerText : "";
     let h = 2166136261; for (let i = 0; i < t.length; i++) { h ^= t.charCodeAt(i); h = Math.imul(h, 16777619) >>> 0; }
@@ -269,12 +275,13 @@ TEXT_PROBE_JS = """() => { const t = document.body ? document.body.innerText : "
 
 
 def settle_decision(elapsed_ms, cap_ms, open_ms, net_quiet_ms, text_quiet_ms):
-    """What ends the wait now: "network-idle", "text-stable", "deadline", or None to keep waiting. open_ms: how long each
-    counted request still open has been open; net_quiet_ms: since a counted request last started or ended; text_quiet_ms:
-    since the visible text last changed."""
+    """What ends the wait now: "network-idle", "text-stable", "deadline", or None to keep waiting. open_ms: (ms open, CDP
+    resource type) of each counted request still open; net_quiet_ms: since a counted request last started or ended;
+    text_quiet_ms: since the visible text last changed."""
     if not open_ms and net_quiet_ms >= NETWORK_IDLE_MS and text_quiet_ms >= TEXT_QUIET_MS:
         return "network-idle"
-    if open_ms and min(open_ms) >= LONG_REQUEST_MS and text_quiet_ms >= TEXT_STABLE_MS:
+    if (open_ms and not any(t in DATA_TYPES for _, t in open_ms) and min(ms for ms, _ in open_ms) >= LONG_REQUEST_MS
+            and text_quiet_ms >= TEXT_STABLE_MS):
         return "text-stable"
     if elapsed_ms >= cap_ms:
         return "deadline"
@@ -343,8 +350,8 @@ class Recorder:
             self.net_at = time.monotonic()
 
     def open_ms(self, now):
-        """How long each counted request still open has been open, in ms."""
-        return [int((now - e["t0"]) * 1000) for e in self.req.values()
+        """(ms open, CDP resource type) of each counted request still open (a missing type counts as Other)."""
+        return [(int((now - e["t0"]) * 1000), e.get("type") or "Other") for e in self.req.values()
                 if not e["finished"] and not e["failed"] and e.get("type") not in UNCOUNTED_TYPES]
 
     def on_response(self, p):
