@@ -33,6 +33,8 @@ NULL_REASONS = ("unreachable", "blocked", "robots-disallowed", "unreadable", "to
 OBS_PUBLIC_KEYS = ("requested_url", "final_url", "redirects", "fetched_at", "fetch_ms", "status", "resolved_ips", "tls", "robots",
                    "fetcher", "files", "canonicaliser", "platform", "visibility")
 OBS_SETTLED_BY = ("network-idle", "text-stable", "deadline")
+OBS_VIDEO_KEYS = ("media_sha256", "media_bytes", "duration_s", "frame_interval_s", "frames", "transcriber")
+OBS_TRANSCRIBERS = ("whisper.cpp",)
 PAGE_NOT_LOADED_WHY = ("settle-deadline", "unfilled-template", "loading-placeholder")  # judge.supports 1.7.0
 BATCH_KEYS = ("witness", "batch_id", "root", "size", "opened_at", "closed_at", "interval_s", "key_id")
 ANCHORING = ("public", "own")
@@ -196,11 +198,26 @@ def check_observation(stmt, witness=None):
         return
     # render (brief witness-render-video-2026-12-04 part 1): a newer fetcher's {settled_by, settle_ms}; an older
     # observation has none and keeps exactly the old fields
-    _keys(p, OBS_PUBLIC_KEYS + (("render",) if isinstance(p, dict) and "render" in p else ()), "public observation")
+    # video (part 4): a `capture: video` observation's {media_sha256, media_bytes, duration_s, frame_interval_s, frames,
+    # transcriber}; every other observation has none
+    optional = tuple(k for k in ("render", "video") if isinstance(p, dict) and k in p)
+    _keys(p, OBS_PUBLIC_KEYS + optional, "public observation")
     if "render" in p:
         _keys(p["render"], ("settled_by", "settle_ms"), "render")
         _need(p["render"]["settled_by"] in OBS_SETTLED_BY, f"render.settled_by: one of {list(OBS_SETTLED_BY)}")
         _int(p["render"]["settle_ms"], "render.settle_ms")
+    if "video" in p:
+        v = p["video"]
+        _keys(v, OBS_VIDEO_KEYS, "video")
+        _hex(v["media_sha256"], "video.media_sha256")
+        for k in ("media_bytes", "duration_s", "frames"):
+            _int(v[k], f"video.{k}")
+        _int(v["frame_interval_s"], "video.frame_interval_s", 1)
+        _need(v["frame_interval_s"] <= 30, "video.frame_interval_s: at most 30")
+        _keys(v["transcriber"], ("engine", "model", "model_sha256"), "video.transcriber")
+        _need(v["transcriber"]["engine"] in OBS_TRANSCRIBERS, f"video.transcriber.engine: one of {list(OBS_TRANSCRIBERS)}")
+        _str(v["transcriber"]["model"], "video.transcriber.model", 64)
+        _hex(v["transcriber"]["model_sha256"], "video.transcriber.model_sha256")
     _str(p["requested_url"], "requested_url")
     _str(p["final_url"], "final_url")
     _need(stmt["subject"][0]["name"] == p["final_url"], "subject name must be the final URL")

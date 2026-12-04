@@ -18,6 +18,7 @@ import json
 import pathlib
 import tempfile
 import unittest
+import urllib.request
 from unittest import mock
 
 from claim_witness import canon, fetcher, judge, observation, schemas
@@ -149,8 +150,10 @@ class Api(unittest.TestCase):
         names = [f["name"] for f in p["files"]]
         self.assertIn("transcript.txt", names)
         self.assertIn("text.canonical.txt", names)
-        code, body, _ = self.s.call("GET", f"/v1/observations/{out['observation_id']}/files/transcript.txt", key=KEY)
-        self.assertEqual(code, 200)
+        req = urllib.request.Request(self.s.url(f"/v1/observations/{out['observation_id']}/files/transcript.txt"),
+                                     headers={"Authorization": f"Bearer {KEY}"})
+        with urllib.request.urlopen(req, timeout=10) as resp:
+            self.assertEqual(resp.read(), VIDEO_TRANSCRIPT)
 
     def test_a_video_observation_is_not_reused_for_a_page(self):
         self.ff.set(U, video())
@@ -235,15 +238,17 @@ class Judge(unittest.TestCase):
             self.fake.script(mid, fm.answer("judged-supports",
                                             [fm.quote(0, visible, "The widget ships with a two-year warranty.")]))
         item = {"slot": "evidence", "kind": "observation", "id": obs["observation_id"]}
-        body = request(claim("judge.supports", {}, True, "The widget comes with a two-year warranty."), [item], "public",
-                       models={"count": 2})
+        # a paraphrase: a statement that repeats the transcript's words is the judge's self-reference case, not this one
+        body = request(claim("judge.supports", {}, True, "The product is covered for two years under its guarantee."), [item],
+                       "public", models={"count": 2})
         code, out, _ = self.s.witness_call(body, key=KEY)
         self.assertEqual(code, 200, out)
         p = payload_of(out["envelope"])["predicate"]
         self.assertEqual((p["finding"], p["outcome"]), ("judged-supports", "SUPPORTED"))
         self.assertNotIn("page_not_loaded", p["detail"])
         sent = self.fake.chat_requests()[0]["body"]["messages"][1]["content"]
-        self.assertIn("The widget ships with a two-year warranty.", sent if isinstance(sent, str) else json.dumps(sent))
+        sent = (sent if isinstance(sent, str) else json.dumps(sent)).replace("ˆ", " ")  # the input marks spaces with ˆ
+        self.assertIn("[00:00:04] The widget ships with a two-year warranty.", sent)
         self.assertEqual(hashlib.sha256(visible.encode()).hexdigest(),
                          hashlib.sha256(canon.canon1(VIDEO_TRANSCRIPT, "text/plain").encode()).hexdigest())
 

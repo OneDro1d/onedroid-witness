@@ -64,12 +64,15 @@ def video_block(**kw):
     return v
 
 
-def video(transcript=VIDEO_TRANSCRIPT, frames=3, block=None, info=None, status=200):
+_DEFAULT = object()
+
+
+def video(transcript=VIDEO_TRANSCRIPT, frames=3, block=_DEFAULT, info=None, status=200):
     """A `capture: video` answer as claim_fetcher's video capture builds it: transcript.txt, info.json, frame-<s>.jpg, and
     manifest.video; no rendered.html, response.body, screenshot.png or WACZ. block: the manifest's video (default video_block
-    with frames=frames; any value, to test what the witness does with a malformed one)."""
+    with frames=frames; any value, None included, to test what the witness does with a malformed one)."""
     return {"kind": "video", "transcript": transcript, "frames": frames,
-            "block": video_block(frames=frames) if block is None else block,
+            "block": video_block(frames=frames) if block is _DEFAULT else block,
             "info": info if info is not None else {"title": "Fixture talk", "webpage_url": "https://videos.example/talk"},
             "status": status, "tamper": None}
 

@@ -11,6 +11,7 @@ Package `claim_fetcher/`, image `Dockerfile.fetcher`, dev manifest `k8s/fetcher-
 ```
 POST /v1/capture    {"url": "https://…", "capture": "page", "viewport": [1280, 900]}
                     header X-Fetcher-Secret: <the shared secret>
+                    (capture "post": a Bluesky post, below; capture "video": one public video, below)
   200 application/x-tar   manifest.json first, then capture.wacz, response.body, screenshot.png, rendered.html,
                           hidden-nodes.json
   4xx application/json    {"error": <code>, "detail": "…"}                      refused before any request
@@ -42,7 +43,7 @@ or its host before anything was fetched has none):
 
 | code | HTTP | meaning |
 |---|---|---|
-| `bad-request` | 400 | not JSON, no url, url over 4096 chars, `capture` other than `page` or `post`, a post URL that is not `https://bsky.app/profile/…/post/…`, a bad `handle` (or one with `capture: page`), bad viewport |
+| `bad-request` | 400 | not JSON, no url, url over 4096 chars, `capture` other than `page`, `post` or `video`, a post URL that is not `https://bsky.app/profile/…/post/…`, a bad `handle` (or one with `capture: page` or `video`), a YouTube URL with `capture: video` (`youtube-needs-witness-apify-key`), bad viewport |
 | `scheme` | 400 | not http or https (checked before anything else runs) |
 | `port` | 400 | a port other than 80 or 443 |
 | `unauthorized` | 401 | missing or wrong secret (`hmac.compare_digest`) |
@@ -149,6 +150,82 @@ getRecord answer), and `handle-did-document.json` when the claimed handle resolv
 | the PDS answers other than 200 (record gone, repo taken down), the document has no usable key or PDS, the URL's handle does not resolve | `signature: "not-available"` |
 | the proof does not check (any reason above from `bad-car` on) | `signature: "failed"` |
 | the claimed handle does not resolve, resolves two ways (two `did=` records), or its DID's document does not list it | `bidirectional: false` (`result_did` null when nothing resolved) |
+
+## capture: video (brief witness-render-video-2026-12-04, part 4)
+
+```
+POST /v1/capture    {"url": "https://commons.wikimedia.org/wiki/File:…webm", "capture": "video"}
+  200 application/x-tar   manifest.json first, then transcript.txt, info.json (when the extractor gives one), the frames
+```
+
+One public video (any site yt-dlp reads, or a direct media file), watched in the same sandbox as a page, with the binaries
+and flags social-transcribe uses (trilix-social-mcp 746e02d, `internal/connectors/transcribe`), not a call to that service
+(it writes to Engram and takes no frames). `claim_fetcher/video.py`:
+
+- **Service side** (`capture_video`): the URL and its host are checked as for a page (a YouTube URL is refused first, see
+  below); the whisper model is located and hashed (a missing model is `internal` before any request); a fresh
+  `EgressProxy` for this capture alone, whose byte budget (per response and in all) is `FETCHER_VIDEO_MAX_BYTES`;
+  robots.txt through it, decided as for a page; then the worker. The whole capture is bounded by
+  `FETCHER_VIDEO_TIMEOUT_S` (240 s), robots.txt included, separate from the page's 15 s.
+- **Worker** (`python -m claim_fetcher.sandbox video`, through `nsrun`: the same `unshare --user --net --map-root-user
+  --mount` namespace, hidden paths covered, only `lo`, the loopback bridge to the proxy). No browser. In order:
+  1. `yt-dlp --ignore-config --no-plugin-dirs --no-cache-dir --no-exec --no-playlist --playlist-items 1:1 --flat-playlist
+     --proxy http://127.0.0.1:<bridge> … --dump-single-json --skip-download -- <url>`: the bridge is yt-dlp's only route
+     out (no proxy variables, a minimal environment with its own `HOME`); every host it asks for is resolved, vetted and
+     dialled by the proxy under the page's address rules. A playlist, a live stream, or a known duration over
+     `FETCHER_VIDEO_MAX_DURATION_S` (900 s) is refused here, before any media byte;
+  2. `yt-dlp … --load-info-json <that item> -f <FORMAT> --max-filesize <bytes> --match-filters "!is_live & duration <=?
+     900" -o media.%(ext)s`: the very item checked in step 1. FORMAT is the lowest format with both audio and video at
+     <= 480p, else the lowest with both, else audio only (`w[vcodec!=?none][acodec!=?none][height<=?480]/w[vcodec!=?none][acodec!=?none]/wa/w`);
+  3. `ffprobe -protocol_whitelist file` on that one file: every format name must be a plain audio/video container
+     (social-transcribe's list) with an audio or video stream; anything else (a text file posing as a playlist) is
+     `unreachable` (`no-media: …`);
+  4. with audio: `ffmpeg -protocol_whitelist file -i media -vn -map 0:a:0 -ac 1 -ar 16000 -c:a pcm_s16le -t <cap>` ->
+     `whisper-cli -m <model> -f audio.wav -t <threads> -l auto -oj -of audio.whisper -pp` -> `transcript.txt`, one line per
+     segment, `[hh:mm:ss] text` (the segment's start from `-oj` offsets; whitespace collapsed; a segment that is only a
+     sound tag such as `[MUSIC]` dropped). No speech, or no audio track, is an empty transcript, not an error;
+  5. with video: `ffmpeg -protocol_whitelist file -i media -an -vf "fps=1/N,scale=-2:'min(480,ih)'" -q:v 3 -t <cap>`, the
+     k-th frame named for its second: `frame-000000.jpg`, `frame-000010.jpg`, … (N = `FETCHER_VIDEO_FRAME_INTERVAL_S`,
+     default 10, 1 to 30);
+  6. the media file's sha256 and size; the media and the wav are then deleted: they are never sent and never kept.
+- A duration the extractor does not know is **cut**: the wav and the frames stop at the cap.
+
+The manifest has the page manifest's fields, with `redirects: []`, `tls: null` (yt-dlp's TLS is inside the tunnel the proxy
+only splices), `status: 200` (the media was fetched), `final_url` = `requested_url`, `fetcher.browser: "yt-dlp <version>"`
+and `fetcher.viewport: []`, no `render`, and:
+
+```json
+"video": {"media_sha256": "5b180a4b228c5810d67fe7e8fae42fbdac519655f5cdc265a52efcd6facb4565", "media_bytes": 4889683,
+          "duration_s": 150, "frame_interval_s": 10, "frames": 15,
+          "transcriber": {"engine": "whisper.cpp", "model": "small-q5_1",
+                          "model_sha256": "ae85e4a935d7a567bd102fe55afc16bb595bdb618e11b2fc7591bc08120411bb"}}
+```
+
+(the real run of 4 Dec 2026 on `https://commons.wikimedia.org/wiki/File:Could_You_Have_Prediabetes.webm`, a CDC
+public-domain clip: 50 s on the build host, 8 CPUs; yt-dlp chose the 426x240 transcode, the lowest with audio and video.)
+
+`duration_s` is the seconds transcribed and sampled (the media's length, rounded, or the cap when it was cut); `frames` the
+number of frame files. `files`: `transcript.txt` (`text/plain; charset=utf-8`), `info.json` (the extractor's `title`,
+`uploader`, `upload_date`, `duration`, `webpage_url` only), the frames (`image/jpeg`). No `rendered.html`,
+`screenshot.png`, `response.body` or WACZ.
+
+| situation | result |
+|---|---|
+| a YouTube URL (`youtube.com`, `www.`/`m.`/`music.youtube.com`, `youtu.be`) | `bad-request` (`youtube-needs-witness-apify-key: …`) before any request; the witness never sends one |
+| robots.txt disallows the URL's path | `robots-disallowed`, nothing downloaded |
+| the extractor fails (unsupported URL, no video, 404), a playlist, a live stream | `unreachable` with yt-dlp's last `ERROR:` line, `playlist: one video only` or `live-stream` |
+| a known duration over the cap; the media over the byte cap (`--max-filesize`, or the proxy's budget) | `too-large`, before download when known |
+| a host on the way (page, CDN, media) resolves to a refused address | `blocked` (the proxy's refusal) |
+| `FETCHER_VIDEO_TIMEOUT_S` runs out | `timeout` |
+| a missing model, ffmpeg or whisper failing | `internal` |
+
+**YouTube** blocks server downloads; social-transcribe reads it through an Apify key of its own. A witness-owned Apify key
+is a spend item for Michal and is not built: without it YouTube is refused here and answered `method-not-applicable` by the
+witness without calling the fetcher, as X, LinkedIn and TikTok are for `capture: post`.
+
+**The real binaries** are proven by `tools/e2e_video_capture.py URL OUT_DIR --model …` (the namespace, bridge, proxy,
+yt-dlp, ffprobe, ffmpeg and whisper-cli as deployed); the tests use stub binaries (`FETCHER_*_BIN`, a stub model file), so
+none skips in CI for want of yt-dlp, ffmpeg or a model (tests `tests_fetcher/test_video.py`).
 
 ## Isolation (ARCHITECTURE §4 TB2)
 
@@ -273,6 +350,13 @@ the cluster DNS names.
 | `FETCHER_REQUIRE_HIDDEN` | off | `1`: a path that cannot be covered fails the self-test |
 | `FETCHER_WORK_DIR` | system tmp | per-capture private directories |
 | `FETCHER_USER_AGENT` | derived | override the user agent |
+| `FETCHER_VIDEO_TIMEOUT_S` | 240 | `capture: video`: wall time of the whole video capture (the witness's client waits this + 30 s) |
+| `FETCHER_VIDEO_MAX_BYTES` | 209715200 | `capture: video`: the proxy's byte budget (200 MB) and yt-dlp's `--max-filesize` |
+| `FETCHER_VIDEO_MAX_DURATION_S` | 900 | `capture: video`: refused before download when the extractor knows it, else cut |
+| `FETCHER_VIDEO_FRAME_INTERVAL_S` | 10 | `capture: video`: one frame every N s, 1 to 30 (else the service refuses to start) |
+| `FETCHER_YTDLP_BIN`, `FETCHER_FFMPEG_BIN`, `FETCHER_FFPROBE_BIN`, `FETCHER_WHISPER_BIN` | `yt-dlp`, `ffmpeg`, `ffprobe`, `whisper-cli` | the binaries (the image sets absolute paths) |
+| `FETCHER_WHISPER_MODEL` | `/opt/whisper-models/ggml-small-q5_1.bin` | the ggml model; its sha256 is in every video manifest |
+| `FETCHER_WHISPER_THREADS` | 4 | whisper-cli `-t` |
 
 ## Deploying (dev)
 
@@ -388,6 +472,26 @@ Decisions for `capture: post` (slice B5a; tests `tests_fetcher/test_post.py`, fi
 29. **Fixtures** were fetched once on 24 Nov 2026 with read-only GETs of public endpoints (plc.directory, the PDS's
     getRecord, `dig TXT @1.1.1.1`); `fixtures/bsky/dns-txt.json` says which.
 
+Decisions for `capture: video` (brief witness-render-video-2026-12-04 part 4; tests `tests_fetcher/test_video.py`):
+
+30. **The same binaries and flags as social-transcribe, run here** rather than calling it: it writes to Engram with the
+    caller's token and takes no frames, so its output could not be the witness's own signed capture. yt-dlp 2026.10.26
+    (hash-pinned, `requirements-video.txt`), whisper.cpp v1.9.4 (tag and commit), ggml `small-q5_1` (revision and sha256),
+    Debian ffmpeg, as `docker/Dockerfile.transcribe` at 746e02d; the image build ends with a real transcription.
+31. **yt-dlp runs inside the namespace**, so the loopback bridge is its only way out (the page's isolation, not a second
+    proxy design); ffprobe, ffmpeg and whisper-cli run there too, on local files only (`-protocol_whitelist file`).
+32. **Two yt-dlp calls**: metadata first (duration, playlist, live checked before a media byte), then the download from
+    `--load-info-json` of that same item, so what was checked is what is fetched.
+33. **The format is the lowest with audio and video at <= 480p** (the brief), falling back to the lowest with both, then
+    audio only (no frames). Frames are scaled to at most 480 rows.
+34. **Codes stay the page's** so the witness maps them unchanged: a duration or byte cap is `too-large`, an extractor
+    failure, playlist, live stream or non-media file `unreachable`, a refused address `blocked`, a missing model or a
+    failing ffmpeg/whisper `internal`.
+35. **`status` 200, `tls` null, `redirects` []**: yt-dlp's HTTP status, TLS and redirect hops happen inside the tunnel and
+    are not observed; the proxy log (hosts, vetted addresses) is what the fetcher saw. `final_url` is the requested URL.
+36. **robots.txt** is read for the URL's host only, as for a page (the media CDN is like a page's subresource).
+37. **A video capture takes one of the `FETCHER_MAX_CONCURRENT` slots** for up to `FETCHER_VIDEO_TIMEOUT_S`.
+
 ## Known limits
 
 - **Chromium's own sandbox is off** (`--no-sandbox`, Playwright's default): inside the worker's user namespace,
@@ -398,6 +502,10 @@ Decisions for `capture: post` (slice B5a; tests `tests_fetcher/test_post.py`, fi
 - On https, the 10 MB per-response cap for subresources is enforced in the browser recorder, not at the proxy (it sees
   only the tunnel); the 30 MB per-capture budget is enforced at the proxy.
 - `text.canonical.txt` (SPEC §2.3) is not produced here: the witness computes it with canon/1.
+- `capture: video` does not read YouTube (no witness-owned Apify key), keeps no media file (only its sha256), and its
+  transcript is whisper's reading: a model can mishear a word. The time to transcribe grows with the video's length and
+  the node's CPU (social-transcribe measured `small-q5_1` at 0.63x real time on 4 shared threads); a long video on a
+  busy node can hit `FETCHER_VIDEO_TIMEOUT_S`.
 - `capture: post` covers Bluesky only. A post whose author rotated keys after the latest commit can show `failed`
   until the PDS writes a new commit; a deleted post is `not-available` (getRecord no longer has it).
 - The platform part trusts plc.directory's answer for did:plc (it does not replay the PLC operation log).

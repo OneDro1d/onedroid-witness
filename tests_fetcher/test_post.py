@@ -558,7 +558,8 @@ def test_api_accepts_capture_post_with_a_handle():
         for body in ({"url": REAL_URL, "capture": "post", "handle": "not a handle"},
                      {"url": "https://x.com/a/status/1", "capture": "post"},
                      {"url": REAL_URL, "capture": "page", "handle": "bsky.app"},
-                     {"url": REAL_URL, "capture": "video"}):
+                     {"url": REAL_URL, "capture": "movie"},  # an unknown kind ("video" is one since part 4)
+                     {"url": REAL_URL, "capture": "video", "handle": "bsky.app"}):
             status, data = _post_json(srv, body)
             assert status == 400 and json.loads(data)["error"] == "bad-request", body
         assert len(seen) == 1

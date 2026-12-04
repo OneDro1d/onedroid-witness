@@ -76,11 +76,46 @@ def render_of(r):
     return {"settled_by": r["settled_by"], "settle_ms": ms}
 
 
+VIDEO_KEYS = ("media_sha256", "media_bytes", "duration_s", "frame_interval_s", "frames", "transcriber")
+TRANSCRIBER_KEYS = ("engine", "model", "model_sha256")
+TRANSCRIBERS = ("whisper.cpp",)
+MAX_FRAME_INTERVAL_S = 30
+
+
+def _hex64(v):
+    return isinstance(v, str) and len(v) == 64 and all(c in "0123456789abcdef" for c in v)
+
+
+def _nat(v, lo=0, hi=None):
+    return isinstance(v, int) and not isinstance(v, bool) and v >= lo and (hi is None or v <= hi)
+
+
+def video_of(v):
+    """The fetcher's `video` of a `capture: video` (brief witness-render-video-2026-12-04 part 4): exactly {media_sha256,
+    media_bytes, duration_s, frame_interval_s, frames, transcriber {engine, model, model_sha256}}, or None: every other capture
+    has none, and a malformed one is dropped rather than signed."""
+    if not isinstance(v, dict) or set(v) != set(VIDEO_KEYS):
+        return None
+    t = v["transcriber"]
+    if not isinstance(t, dict) or set(t) != set(TRANSCRIBER_KEYS) or t["engine"] not in TRANSCRIBERS:
+        return None
+    if not (isinstance(t["model"], str) and 0 < len(t["model"]) <= 64 and _hex64(t["model_sha256"])):
+        return None
+    if not (_hex64(v["media_sha256"]) and _nat(v["media_bytes"]) and _nat(v["duration_s"]) and _nat(v["frames"])
+            and _nat(v["frame_interval_s"], 1, MAX_FRAME_INTERVAL_S)):
+        return None
+    return {"media_sha256": v["media_sha256"], "media_bytes": v["media_bytes"], "duration_s": v["duration_s"],
+            "frame_interval_s": v["frame_interval_s"], "frames": v["frames"],
+            "transcriber": {"engine": t["engine"], "model": t["model"], "model_sha256": t["model_sha256"]}}
+
+
 def from_capture(manifest, files, visibility):
-    """(the §2.3 manifest predicate, the files with text.canonical.txt added)."""
+    """(the §2.3 manifest predicate, the files with text.canonical.txt added). A video capture's text is its transcript."""
     out = {k: v for k, v in files.items() if k != TEXT_FILE}
     if "rendered.html" in out:
         text = text_canonical(out["rendered.html"], "text/html")
+    elif "transcript.txt" in out:  # capture: video: canon/1 of the transcript ([hh:mm:ss] text lines), plain text
+        text = text_canonical(out["transcript.txt"], "text/plain")
     elif "response.body" in out:
         text = text_canonical(out["response.body"], _media(manifest, "response.body") or "text/plain")
     else:
@@ -108,6 +143,9 @@ def from_capture(manifest, files, visibility):
     render = render_of(manifest.get("render"))
     if render is not None:  # absent for an older fetcher: the predicate keeps exactly the old shape
         pred["render"] = render
+    video = video_of(manifest.get("video"))
+    if video is not None:  # absent on every capture but a video one: the predicate keeps exactly the old shape
+        pred["video"] = video
     jcs.canonical(pred)  # integers only (BD9): a float from the fetcher stops here
     return pred, out
 

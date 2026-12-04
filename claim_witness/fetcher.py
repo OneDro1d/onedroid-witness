@@ -15,6 +15,7 @@ import json
 import tarfile
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 
 REASONS = {"blocked": "blocked", "scheme": "blocked", "port": "blocked", "bad-request": "blocked",
@@ -22,6 +23,23 @@ REASONS = {"blocked": "blocked", "scheme": "blocked", "port": "blocked", "bad-re
 UNAVAILABLE = "fetcher-unavailable"
 MAX_ANSWER = 64 << 20
 NXDOMAIN_PREFIX = "host-not-found"
+# capture: video (brief witness-render-video-2026-12-04 part 4): the fetcher's own bound is FETCHER_VIDEO_TIMEOUT_S (240 s);
+# the witness waits that long plus this much for the answer to arrive
+VIDEO_TIMEOUT_S = 240
+VIDEO_TIMEOUT_SLACK_S = 30
+# YouTube blocks server downloads: it needs a witness-owned Apify key (a spend item, not built). Until then the witness answers a
+# YouTube video URL method-not-applicable without calling the fetcher.
+YOUTUBE_NOTE = "youtube-needs-witness-apify-key"
+YOUTUBE_HOSTS = ("youtube.com", "www.youtube.com", "m.youtube.com", "music.youtube.com", "youtu.be")
+
+
+def needs_witness_apify_key(url):
+    """True for a YouTube URL (youtube.com, www./m./music.youtube.com, youtu.be)."""
+    try:
+        host = (urllib.parse.urlsplit(url).hostname or "").lower().rstrip(".")
+    except (ValueError, AttributeError):
+        return False
+    return host in YOUTUBE_HOSTS
 
 
 class Capture:
@@ -46,8 +64,10 @@ class FetchFailed(Exception):
 
 
 class FetcherClient:
-    def __init__(self, url, secret, timeout=45, busy_retries=2, busy_delay_s=1.0, sleep=time.sleep):
+    def __init__(self, url, secret, timeout=45, busy_retries=2, busy_delay_s=1.0, sleep=time.sleep,
+                 video_timeout=VIDEO_TIMEOUT_S + VIDEO_TIMEOUT_SLACK_S):
         self.url = url.rstrip("/")
+        self.video_timeout = video_timeout  # capture: video, FETCHER_VIDEO_TIMEOUT_S + VIDEO_TIMEOUT_SLACK_S
         self.secret = secret.decode("utf-8") if isinstance(secret, bytes) else str(secret)
         self.timeout, self.busy_retries, self.busy_delay_s, self.sleep = timeout, int(busy_retries), float(busy_delay_s), sleep
 
@@ -64,7 +84,9 @@ class FetcherClient:
             secret = f.read().strip()
         if not secret:
             raise SystemExit("FETCHER_SECRET_FILE: the file is empty")
-        return cls(url, secret, timeout=int(env.get("FETCHER_CLIENT_TIMEOUT_S") or 45))
+        video_s = float(env.get("FETCHER_VIDEO_TIMEOUT_S") or VIDEO_TIMEOUT_S)
+        return cls(url, secret, timeout=int(env.get("FETCHER_CLIENT_TIMEOUT_S") or 45),
+                   video_timeout=video_s + VIDEO_TIMEOUT_SLACK_S)
 
     def _post(self, url, capture, handle=None):
         req = {"url": url, "capture": capture}
@@ -74,7 +96,8 @@ class FetcherClient:
         req = urllib.request.Request(self.url + "/v1/capture", data=body, method="POST",
                                      headers={"Content-Type": "application/json", "X-Fetcher-Secret": self.secret})
         try:
-            with urllib.request.urlopen(req, timeout=self.timeout) as resp:
+            timeout = self.video_timeout if capture == "video" else self.timeout
+            with urllib.request.urlopen(req, timeout=timeout) as resp:
                 return resp.status, resp.headers.get("Content-Type", ""), resp.read(MAX_ANSWER + 1)
         except urllib.error.HTTPError as e:
             with e:  # closes the error's open response body (Python 3.14 warns when the collector has to)
@@ -89,7 +112,7 @@ class FetcherClient:
             raise FetchFailed("unreachable", UNAVAILABLE, f"the fetcher does not answer: {type(e).__name__}") from None
 
     def capture(self, url, capture="page", handle=None):
-        """A Capture, or FetchFailed. capture "post" (B5a) may carry the claimed handle."""
+        """A Capture, or FetchFailed. capture "post" (B5a) may carry the claimed handle; capture "video" waits video_timeout."""
         for attempt in range(self.busy_retries + 1):
             status, ctype, data = self._post(url, capture, handle)
             if status == 503 and attempt < self.busy_retries:

@@ -1,0 +1,7 @@
+# claim-fetcher, capture: video (README_FETCHER.md "capture: video"): the downloader, pinned by version AND hash, the same
+# release social-transcribe pins (trilix-social-mcp 746e02d docker/transcribe-requirements.txt). Installed in Dockerfile.fetcher
+# with:  pip install --require-hashes --no-deps -r requirements-video.txt
+# yt-dlp's YouTube helpers (yt-dlp-ejs, deno) are not installed: YouTube is not downloaded here (it needs a witness-owned
+# Apify key, a spend item that is not built).
+yt-dlp==2026.10.26 \
+    --hash=sha256:a05c5b5d8562f7e8a62f5334348b406af4930d56d3a65f8021d14af0e22339ae
