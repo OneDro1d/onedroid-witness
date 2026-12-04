@@ -28,10 +28,12 @@ NULL_REASONS = ("unreachable", "blocked", "robots-disallowed", "unreadable", "to
                 "self-reference", "exception-check-failed",  # these two: judge.supports 1.3.0 (D122)
                 "exception-check-skipped",  # judge.supports 1.5.0: the check model's maker is the writer's (D122 option 2)
                 "cascade-failed", "cascade-no-reader",  # judge.supports 1.4.0, the cascade (D122 PR 2)
-                "judge-deadline")  # judge.supports 1.6.0: a cascade stage could not start before the call's deadline
+                "judge-deadline",  # judge.supports 1.6.0: a cascade stage could not start before the call's deadline
+                "page-not-loaded")  # judge.supports 1.7.0: an observation's page did not load (settle deadline, template)
 OBS_PUBLIC_KEYS = ("requested_url", "final_url", "redirects", "fetched_at", "fetch_ms", "status", "resolved_ips", "tls", "robots",
                    "fetcher", "files", "canonicaliser", "platform", "visibility")
 OBS_SETTLED_BY = ("network-idle", "text-stable", "deadline")
+PAGE_NOT_LOADED_WHY = ("settle-deadline", "unfilled-template", "loading-placeholder")  # judge.supports 1.7.0
 BATCH_KEYS = ("witness", "batch_id", "root", "size", "opened_at", "closed_at", "interval_s", "key_id")
 ANCHORING = ("public", "own")
 HEX64 = re.compile(r"^[0-9a-f]{64}$")
@@ -105,6 +107,11 @@ def _detail(d):
             continue
         if k == "same_document" and isinstance(v, list):
             _need(all(_offset(x) for x in v), "detail.same_document: source indices only")
+            continue
+        if k == "page_not_loaded" and isinstance(v, list):  # judge.supports 1.7.0: [{source, why}], why an enum
+            _need(all(isinstance(x, dict) and set(x) == {"source", "why"} and _offset(x["source"])
+                      and x["why"] in PAGE_NOT_LOADED_WHY for x in v),
+                  f"detail.page_not_loaded: [{{source, why}}], why one of {list(PAGE_NOT_LOADED_WHY)}")
             continue
         _need(isinstance(v, (int, str, bool)) or v is None, f"detail.{k}: numbers, enums, offsets and lengths only")
         _need(not isinstance(v, str) or len(v) <= 64, f"detail.{k}: enums only, never evidence text")

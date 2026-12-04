@@ -220,6 +220,30 @@ def test_an_api_slower_than_the_long_request_window_ends_on_deadline_not_text_st
 
 
 @pytest.mark.integration
+def test_open_data_fetch_past_the_cap_reaches_judge_supports_as_page_not_loaded(site_factory):
+    """trilix's ask on #32: the whole chain for the D106 case, end to end. The page builds its numbers from a data fetch that
+    is still open when the settle cap runs out, so the capture ends on `deadline` over the zeros; the witness turns that
+    capture into an observation (observation.from_capture: text.canonical.txt and the signed `render`), and judge.supports
+    1.7.0 holds it back as page-not-loaded ("settle-deadline"). The zeros alone read as a loaded page: the label decides."""
+    from claim_witness import observation
+    from claim_witness.methods import judge_supports as js
+    need_sandbox()
+    site = site_factory({"/": page(BROWSER_BUILT),
+                         "/api/stats": (200, {"Content-Type": "application/json"},
+                                        slow_json(14.0, {"downloads": 48213, "stars": 977}))})
+    res = fixture_capture(site, "/")
+    pred, files = observation.from_capture(res.manifest, res.files, "public")
+    assert pred["render"]["settled_by"] == "deadline", pred.get("render")
+    text = files[observation.TEXT_FILE]
+    assert b"Total downloads: 0" in text and b"48213" not in text, text
+    item = js.item_from_observation(text, files.get("hidden-nodes.json"), manifest=pred)
+    assert item["not_loaded"] == "settle-deadline", item
+    assert js.prepare("The widget has 48213 downloads.", True, [item])["stop"] == js.PAGE_NOT_LOADED
+    # the same text under a network-idle label is judged: only the deadline holds it back
+    assert js.page_not_loaded({"render": {"settled_by": "network-idle", "settle_ms": 900}}, item["visible"]) is None
+
+
+@pytest.mark.integration
 def test_a_fetch_long_poll_ends_on_deadline(site_factory):
     """A fetch that never answers looks exactly like a slow data request, so it is treated as one: deadline, never
     text-stable (an EventSource or WebSocket stream is not counted at all)."""
