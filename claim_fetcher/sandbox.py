@@ -341,6 +341,7 @@ class Recorder:
         self.chain = []
         self.too_large = None
         self.raw = {}  # Network requestId -> the exact bytes of a main-frame document (Fetch domain, Response stage)
+        self.sent = set()  # requestIds Chromium put on the wire (Network.requestWillBeSentExtraInfo), for the deadline log
 
     def on_request(self, p):
         rid = p["requestId"]
@@ -355,7 +356,8 @@ class Recorder:
         entry = {"id": rid, "url": p["request"]["url"], "method": p["request"].get("method", "GET"),
                  "headers": p["request"].get("headers") or {}, "type": p.get("type"), "frame": p.get("frameId"),
                  "wall": p.get("wallTime"), "response": None, "finished": False, "failed": None, "bytes": 0,
-                 "t0": time.monotonic()}
+                 "t0": time.monotonic(), "priority": p["request"].get("initialPriority"),
+                 "initiator": (p.get("initiator") or {}).get("type")}
         self.req[rid] = entry
         self.order.append(entry)
         self._net(entry)
@@ -382,10 +384,15 @@ class Recorder:
         mine = site(page_host)
         rows = [[e.get("type") or "Other", int((now - e["t0"]) * 1000),
                  "first" if site(urllib.parse.urlsplit(e.get("url") or "").hostname) == mine else "third",
-                 e.get("response") is not None, int(e.get("bytes") or 0)]
+                 e.get("response") is not None, int(e.get("bytes") or 0), e.get("id") in self.sent,
+                 e.get("priority"), e.get("initiator")]
                 for e in self.req.values()
                 if not e["finished"] and not e["failed"] and e.get("type") not in UNCOUNTED_TYPES]
         return sorted(rows, key=lambda r: -r[1])[:limit]
+
+    def on_extra(self, p):
+        """Network.requestWillBeSentExtraInfo: Chromium sent this request on the wire (it may come before requestWillBeSent)."""
+        self.sent.add(p.get("requestId"))
 
     def on_response(self, p):
         e = self.req.get(p["requestId"])
@@ -488,6 +495,7 @@ async def capture(req):
                 cdp.on("Network.dataReceived", rec.on_data)
                 cdp.on("Network.loadingFinished", rec.on_finished)
                 cdp.on("Network.loadingFailed", rec.on_failed)
+                cdp.on("Network.requestWillBeSentExtraInfo", rec.on_extra)
                 await cdp.send("Network.enable", {"maxTotalBufferSize": 200 * 1024 * 1024,
                                                   "maxResourceBufferSize": req["max_response_bytes"] + 1024 * 1024})
                 nav_error = None
