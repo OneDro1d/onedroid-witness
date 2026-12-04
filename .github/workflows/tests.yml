@@ -16,6 +16,29 @@ jobs:
           echo "ff30460696c8656075864a5874c1d1f10d5a45befe68addc5944981c511eedec  vendor/check.py" | sha256sum -c -
       - name: tests (offline, recorded answers; ssh-keygen from the runner's OpenSSH)
         run: python3 -m unittest discover -s tests -v
+  claim:
+    # tests_claim (every claim_witness method, the API, verify, vectors) ran only on laptops: the unittest job above runs
+    # tests/ alone, so a green CI said nothing about claim_witness (trilix's review of #32, 4 Dec 2026).
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: install the claim runtime (requirements-claim.txt) and pgvector for the runner's Postgres
+        run: |
+          python3 -m pip install -r requirements-claim.txt
+          bindir="$(dirname "$(ls /usr/lib/postgresql/*/bin/initdb | sort -V | tail -1)")"
+          major="$(basename "$(dirname "$bindir")")"
+          sudo apt-get update
+          sudo apt-get install -y "postgresql-${major}-pgvector"
+          echo "WITNESS_TEST_PG_BIN=${bindir}" >> "$GITHUB_ENV"
+      - name: "the Postgres tests must run here, not skip (a runner without initdb must fail this job)"
+        run: |
+          python3 -c "import sys; sys.path.insert(0, '.'); from tests_claim.test_storage import pg_bin_dir; d = pg_bin_dir(); print('postgres bin', d); sys.exit(d is None)"
+      - name: "claim tests (offline - a local fake fetcher and fake models, a throwaway Postgres cluster)"
+        run: |
+          python3 tools/run_claim_tests.py
   fetcher:
     # claim_fetcher came onto main with PR #27 (issue #23); its tests (README_FETCHER.md "Tests") ran only on a laptop.
     runs-on: ubuntu-latest
