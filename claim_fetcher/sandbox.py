@@ -250,17 +250,20 @@ def _iso(ts=None):
 
 # Render until loaded (brief witness-render-video-2026-12-04, part 1). After `load`, the capture polls every SETTLE_POLL_S
 # and ends on the first of:
-# - network-idle: no counted request open, none started or ended for NETWORK_IDLE_MS, and the visible text unchanged for
-#   TEXT_QUIET_MS (a count-up animation after the data arrived is waited out);
+# - network-idle: no counted request open, none started or ended for NETWORK_IDLE_MS, the visible text unchanged for
+#   TEXT_QUIET_MS (a count-up animation after the data arrived is waited out), and at least NETWORK_IDLE_FLOOR_MS since the
+#   wait began (or the cap, if lower): a page that writes its numbers from a timer with no request (dev page A, record
+#   b9a94193, 2.5 s) is not taken as loaded over its placeholders (trilix's decision, 4 Dec 2026);
 # - text-stable: the text unchanged for TEXT_STABLE_MS while every counted request still open has been open at least
 #   LONG_REQUEST_MS and none of them can carry the page's data (DATA_TYPES: a slow image or font cannot fill the text; a
 #   fetch, XHR, script, document or unclassified request can, however old it is: trilix's review of #31 showed an API
 #   answering at 8.5 s taken for a long poll, so a capture that ends with one open says deadline, never that it loaded);
 # - deadline: the settle time (Settings.settle_ms, bounded by the capture's own deadline) ran out.
-# network-idle proves only that nothing was open for that moment: a fetch a page starts after more than TEXT_QUIET_MS of
-# silence (a timer, nothing open before it) is not waited for (README_FETCHER, Render until loaded).
+# network-idle proves only that nothing was open for that moment: a fetch or a write a page starts from a timer more than
+# NETWORK_IDLE_FLOOR_MS after load, with nothing open before it, is not waited for (README_FETCHER, Render until loaded).
 SETTLE_POLL_S = 0.25
 NETWORK_IDLE_MS = 500
+NETWORK_IDLE_FLOOR_MS = 3000
 TEXT_QUIET_MS = 1000
 TEXT_STABLE_MS = 3000
 LONG_REQUEST_MS = 7000
@@ -278,7 +281,8 @@ def settle_decision(elapsed_ms, cap_ms, open_ms, net_quiet_ms, text_quiet_ms):
     """What ends the wait now: "network-idle", "text-stable", "deadline", or None to keep waiting. open_ms: (ms open, CDP
     resource type) of each counted request still open; net_quiet_ms: since a counted request last started or ended;
     text_quiet_ms: since the visible text last changed."""
-    if not open_ms and net_quiet_ms >= NETWORK_IDLE_MS and text_quiet_ms >= TEXT_QUIET_MS:
+    if (not open_ms and net_quiet_ms >= NETWORK_IDLE_MS and text_quiet_ms >= TEXT_QUIET_MS
+            and elapsed_ms >= min(NETWORK_IDLE_FLOOR_MS, cap_ms)):
         return "network-idle"
     if (open_ms and not any(t in DATA_TYPES for _, t in open_ms) and min(ms for ms, _ in open_ms) >= LONG_REQUEST_MS
             and text_quiet_ms >= TEXT_STABLE_MS):
