@@ -22,8 +22,7 @@ from tests_claim import fake_models as fm
 from tests_claim.test_witness_models import (Base, EXPENSIVE, OWN_KEY, UNLISTED_CHAT, UNLISTED_DECISION, judge_request,
                                              supports)
 
-SEAL = ("Sealing costs 0 credits while records are anchored on Base Sepolia (a test network). On Base mainnet a seal will cost "
-        "3x the anchor's exact gas fee, shared over the batch's records, at least 1 credit.")
+from tests_claim.test_seal_rule_switch import OFF as SEAL  # noqa: E402 - the default stack runs with the seal charge off
 MID = "midco/mid-model-1"  # completion 3e-5 x 1024 = US$0.03072: old estimate 31 + 2 = 33 (ran), new 65 + 2 = 67 (> 50)
 
 
@@ -208,7 +207,7 @@ class Texts(unittest.TestCase):
         self.assertEqual(u["min_per_run"], 10)
 
     def test_seal_sentence(self):
-        self.assertEqual(judge.SEAL_RULE, SEAL)
+        self.assertEqual(judge.SEAL_RULE_OFF, SEAL)
 
 
 # ============================================================================================================ API

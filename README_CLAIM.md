@@ -489,10 +489,13 @@ price: {credits, lines: [{item, credits, model?}, ...], fresh_observations?, reu
     charge). A listed model without catalogue pricing estimates `MIN_RUN`.
   - With billing own-key a judge.supports claim's judgment line is 0 credits; it pays the run fee (2, one per claim) only
     when the caller named an unlisted model in `options.models.ids`, so listed models only cost 0 (decision 248).
-- Sealing costs 0 credits while records are anchored on Base Sepolia (a test network). On Base mainnet a seal will cost 3x
-  the anchor's exact gas fee, shared over the batch's records, at least 1 credit. (Michal decided it on 28 Nov 2026. The
-  witness computes it and reports it as the seal's `charge` (decision 257); the BFF settles it after the seal lands, and
-  until the BFF does, a seal costs 0 on Base mainnet too.)
+- Sealing: the price list's `seal` sentence (GET /v1/price and GET /v1/models) follows `WITNESS_SEAL_CHARGE` (decision
+  262). Off: sealing costs 0 credits, and the sentence says what a seal will cost once the charge is on. On: a public record
+  sealed in a batch anchored on Base mainnet costs 3x its exact share of the anchor's gas fee, at least 1 credit, including
+  checks made under a free allowance; records sealed only on Base Sepolia or on OneDroid's own chain, and own-tier records,
+  cost 0 for sealing. (Michal decided the rate on 28 Nov 2026. The witness computes each charge and reports it as the
+  seal's `charge` (decision 257) and, with the switch on, signs one statement per record for the BFF to settle (decision
+  258).)
 - An answer from the object-only idempotency rule (item 5 under the order of checks) is a replay: `"replayed": true` beside
   the envelope and `price: {credits: 0, lines: []}`, since its record was already priced and the BFF charges a record once.
 - A mechanical check whose evidence includes a `url` or an `observation` has no `check` line: BD3 prices a check over objects
@@ -2942,3 +2945,14 @@ Secret) is loom-armarium's.
      network-idle floor's timer limit). No witness change: `settled_by` keeps its three values. Tests (RED first):
      `tests_fetcher/test_settle.py` (four unit tests and `test_a_loaded_page_with_a_heartbeat_settles_text_stable`, a synthetic
      page: static text and `fetch('/beat')` every 200 ms, which ended `deadline` at 10001 ms before the change).
+262. **The price list's seal sentence follows `WITNESS_SEAL_CHARGE` (trilix's seal-charge launch gate, 4 Dec 2026, under
+     Michal's 28 Nov rule and decisions 256-259).** Before, GET /v1/price said sealing costs 0 credits "while records are
+     anchored on Base Sepolia" and that a Base mainnet seal "will" cost 3x, while production already anchored on Base
+     mainnet. `judge.seal_rule(cfg.seal_charge)` now gives one sentence for each state, and GET /v1/price (`seal`) and GET
+     /v1/models (`seal`, new) serve the one in force. Off (`SEAL_RULE_OFF`): sealing costs 0 credits, the charge is not
+     switched on, and once it is a public record sealed on Base mainnet will cost 3x its exact share of the anchor's gas fee,
+     at least 1 credit. It names no chain the records are on, so it is true on a Base Sepolia deployment too. On
+     (`SEAL_RULE_ON`): a public record sealed in a batch anchored on Base mainnet costs 3x its exact share of the anchor's gas
+     fee, at least 1 credit, including checks made under a free allowance (service.py charges every public-tier record);
+     records sealed only on Base Sepolia or on OneDroid's own chain, and own-tier records, cost 0 for sealing. The old
+     `SEAL_RULE` is gone. Tests (RED first): `tests_claim/test_seal_rule_switch.py`.
