@@ -276,7 +276,7 @@ The cluster refuses `NET_ADMIN` and does not enforce NetworkPolicy, so the pod c
   answer it could read.
 - **DNS** (`claim_fetcher/dnsclient.py`): names are resolved only through the configured **public** resolvers
   (`FETCHER_RESOLVERS`, default `1.1.1.1,8.8.8.8`), queried directly: A, then AAAA, over UDP, retried over TCP when the
-  answer is truncated; the next resolver when one does not answer or answers SERVFAIL/REFUSED. The system resolver
+  answer is truncated or UDP has no reply in 1 s (then TCP only for the rest of the capture); the next resolver when one does not answer or answers SERVFAIL/REFUSED. The system resolver
   (`getaddrinfo`) is never called for a capture target, robots.txt included, so no query goes to the pod's cluster DNS
   service (a private address). Each resolver must itself pass the address rules below (public, outside
   `FETCHER_BLOCKED_CIDRS`), or the service refuses to start. The query name is absolute (there is no search list).
@@ -425,8 +425,12 @@ Decisions for the four acceptance defects of 24 Nov 2026 (D1-D4; tests `tests_fe
     dependency enters the image and every byte on the wire is in this repo. It sends one question per query (RD set,
     no EDNS), a random 16-bit ID from `secrets`, over a connected UDP socket (only the resolver's own datagrams are
     read; the kernel picks a random source port), checks the reply's ID, QR, opcode and question, and retries over TCP
-    only when the reply is truncated (TC). It asks A, then AAAA, of the first resolver; a timeout, SERVFAIL or a
-    malformed reply moves to the next resolver; 2 s per try, 4 s per name (inside the proxy's 5 s resolve limit).
+    when the reply is truncated (TC) or when UDP has no reply within 1 s (or a socket error): the same resolver is
+    asked over TCP, and that resolver object (one capture) then asks over TCP only, so the 1 s is paid once per capture
+    (4 Dec 2026: a dev node dropped UDP/53 to 1.1.1.1, 8.8.8.8, 9.9.9.9 and 208.67.222.222 while TCP answered, and
+    every capture there was `host-not-found`). A UDP reply that does not check out is not trusted and does not switch.
+    It asks A, then AAAA, of the first resolver; no answer over either transport, SERVFAIL or a malformed reply moves
+    to the next resolver; 1 s per UDP try, 2 s per TCP try, 4 s per name (inside the proxy's 5 s resolve limit).
     NXDOMAIN is final (no second opinion). If A answers but AAAA fails on every resolver, the A addresses are used.
     Addresses are returned A first: the pod has no IPv6 egress to fall back from.
 16. **Only the CNAME chain counts** (D1): addresses whose owner name is not on the chain from the asked name are ignored,
