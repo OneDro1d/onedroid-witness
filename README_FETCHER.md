@@ -516,8 +516,34 @@ Decisions for `capture: video` (brief witness-render-video-2026-12-04 part 4; te
 - `text.canonical.txt` (SPEC §2.3) is not produced here: the witness computes it with canon/1.
 - `capture: video` does not read YouTube (no witness-owned Apify key), keeps no media file (only its sha256), and its
   transcript is whisper's reading: a model can mishear a word. The time to transcribe grows with the video's length and
-  the node's CPU (social-transcribe measured `small-q5_1` at 0.63x real time on 4 shared threads); a long video on a
-  busy node can hit `FETCHER_VIDEO_TIMEOUT_S`.
+  the CPU, so the length cap is set per deployment (below).
+
+## Video length cap
+
+A video capture must finish inside `FETCHER_VIDEO_TIMEOUT_S`, and its time grows with the video's length. So every
+deployment sets `FETCHER_VIDEO_MAX_DURATION_S` from its own measured rate. The code default (900) is not safe on its own:
+
+    FETCHER_VIDEO_MAX_DURATION_S = floor(0.8 x FETCHER_VIDEO_TIMEOUT_S / rate)
+
+`rate` = the capture's wall time / the video's seconds, measured on the CPU the scheduler **guarantees** (cpu request =
+limit) with `FETCHER_WHISPER_THREADS` = the CPU limit, never more. The 0.8 leaves 20% for a slower download or a busier
+node. A video whose length the extractor knows is then refused before download (`too-large`), instead of being cut at the
+timeout after the pod has spent its time on it. Measure with `tools/` style in-pod runs (the timeout raised for that one
+run) on a known clip.
+
+Measured 4 Dec 2026 on dev (AKS user nodes, 4 cores, allocatable 3.86; `small-q5_1`), all on
+`https://commons.wikimedia.org/wiki/File:Could_You_Have_Prediabetes.webm` (150 s, media sha256 `5b180a4b…`):
+
+| CPU | threads | wall time | rate |
+|---|---|---|---|
+| limit 2, request 250m (burst, not guaranteed) | 4 | 180 s | 1.20 |
+| limit 4, request 250m (burst, not guaranteed) | 4 | 108 s | 0.72 |
+| request = limit = 1 (guaranteed) | 1 | 266 s | 1.773 |
+
+Dev runs the guaranteed 1 core: cap floor(0.8 x 240 / 1.773) = **108 s** (`k8s/fetcher-dev.yaml`). 4 guaranteed cores
+would give about floor(0.8 x 240 / 0.72) = 266, i.e. 260, but no user node had 4 cores free to request. A longer video
+needs either more guaranteed CPU or a longer `FETCHER_VIDEO_TIMEOUT_S` (which holds one of the `FETCHER_MAX_CONCURRENT`
+slots that long). Prod values are set from prod's own measurement.
 - `capture: post` covers Bluesky only. A post whose author rotated keys after the latest commit can show `failed`
   until the PDS writes a new commit; a deleted post is `not-available` (getRecord no longer has it).
 - The platform part trusts plc.directory's answer for did:plc (it does not replay the PLC operation log).
