@@ -73,7 +73,27 @@ class Charge(unittest.TestCase):
         # 0.001 ETH over 4 leaves = 0.00025 ETH x 1575.26 = 0.393815 US$; x3 = 1.181445 US$ = 1181.445 -> 1182 credits
         c = seal_charge.charge_of(batch([base_anchor(total_wei=10 ** 15)], size=4))
         self.assertEqual(c, {"credits": 1182, "usd": "0.393815", "share_wei": "250000000000000", "chain": "base",
-                             "tx_hash": "0x" + "ab" * 32, "rate": rate(), "reason": None})
+                             "tx_hash": "0x" + "ab" * 32, "block": 66000000, "rate": rate(), "reason": None})
+
+    def test_integer_edges_exactly_one_credit_one_wei_more_and_zero(self):
+        # trilix change 1: credits = max(1, ceil(3 x total x answer x 1000 / (leaves x 10^(decimals + 18)))) in integers.
+        # At 1 US$ per ETH over 3 leaves, 10^15 wei is exactly 1 credit (3 x 10^15 x 10^8 x 1000 = 3 x 10^26 = 3 x 10^26)
+        one = rate(answer=100000000)
+        self.assertEqual(seal_charge.charge_of(batch([base_anchor(total_wei=10 ** 15, r=one)], size=3))["credits"], 1)
+        self.assertEqual(seal_charge.charge_of(batch([base_anchor(total_wei=10 ** 15 + 1, r=one)], size=3))["credits"], 2)
+        self.assertEqual(seal_charge.charge_of(batch([base_anchor(total_wei=2 * 10 ** 15, r=one)], size=3))["credits"], 2)
+        self.assertEqual(seal_charge.charge_of(batch([base_anchor(total_wei=2 * 10 ** 15 + 1, r=one)], size=3))["credits"], 3)
+        zero = seal_charge.charge_of(batch([base_anchor(total_wei=0, r=one)], size=3))
+        self.assertEqual((zero["credits"], zero["reason"], zero["usd"], zero["share_wei"]), (1, None, "0", "0"))
+
+    def test_a_share_that_does_not_divide_is_still_exact(self):
+        # 10^15 + 2 wei over 3 leaves at 1 US$: 3 x (10^15 + 2) x 10^11 / (3 x 10^26) = 1.000000000000002 -> 2, never 1
+        c = seal_charge.charge_of(batch([base_anchor(total_wei=10 ** 15 + 2, r=rate(answer=100000000))], size=3))
+        self.assertEqual(c["credits"], 2)
+
+    def test_the_row_names_the_anchor_block(self):
+        c = seal_charge.charge_of(batch([base_anchor(block=12345, total_wei=None)]))
+        self.assertEqual(c["block"], 12345)
 
     def test_an_anchor_today_is_the_minimum(self):
         # 2.25e-7 ETH (the test receipt) over 100 leaves x 1575.26 x 3 is far under 1 credit
