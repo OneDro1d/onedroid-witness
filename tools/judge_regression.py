@@ -71,10 +71,20 @@ def compare(case, pred):
     if case.get("must_not_exception") and overlaps(case["must_not_exception"], exc):
         why.append(f"the exception check fired on {case['must_not_exception']} (verified "
                    f"{[[s.get('start'), s.get('end')] for s in exc]})")
+    caught_by_runs = False
     if case.get("must_exception") and not overlaps(case["must_exception"], exc):
-        why.append(f"the exception check did not fire on {case['must_exception']} (verified "
-                   f"{[[s.get('start'), s.get('end')] for s in exc]})")
-    return not why, "; ".join(why) or "ok"
+        # the exception check runs only after an agreed judged-supports (judge_supports.exception_check_applies, 1.3.0):
+        # when the judge's own runs already contradict the claim, the check never runs and the falsifying exception is
+        # caught upstream. That keeps the outcome right, but it does not exercise the check, so the answer says so.
+        if pred.get("reason") == "judged-contradicted" and got == "NOT_SUPPORTED":
+            caught_by_runs = True
+        else:
+            why.append(f"the exception check did not fire on {case['must_exception']} (verified "
+                       f"{[[s.get('start'), s.get('end')] for s in exc]})")
+    if why:
+        return False, "; ".join(why)
+    return True, ("ok (caught by the judge's own runs, judged-contradicted: the exception check did not run)"
+                  if caught_by_runs else "ok")
 
 
 def request_body(case):

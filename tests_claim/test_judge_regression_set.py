@@ -12,7 +12,8 @@ spec = importlib.util.spec_from_file_location("judge_regression", ROOT / "tools"
 jr = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(jr)
 
-KEYS = {"id", "why", "source_record", "statement", "evidence", "expected", "must_quote", "must_not_exception"}
+KEYS = {"id", "kind", "why", "source_record", "statement", "evidence", "expected", "must_quote", "must_not_exception"}
+KINDS = ("not-falsifying-context", "falsifying-exception", "control")
 
 
 class TheSet(unittest.TestCase):
@@ -46,6 +47,34 @@ class TheSet(unittest.TestCase):
         """trilix: a fix that switches the exception check off must fail a guard row."""
         if any(r.get("must_not_exception") for r in self.rows):
             self.assertTrue(any(r.get("must_exception") and r["expected"] == "NOT_SUPPORTED" for r in self.rows))
+
+    def test_kinds_carry_what_their_line_needs(self):
+        """trilix's #41 review: the line D106 and D108 drew. Context that adds a limit but leaves the claim true is
+        not-falsifying-context (SUPPORTED, the exception check must not fire on it); an exception that makes the claim
+        false is falsifying-exception (NOT_SUPPORTED, it must fire). A guard of the first kind would push a right fix
+        back, as guard-beta-dropped did."""
+        for r in self.rows:
+            self.assertIn(r["kind"], KINDS, r["id"])
+            if r["kind"] == "falsifying-exception":
+                self.assertEqual(r["expected"], "NOT_SUPPORTED", r["id"])
+                self.assertIsNotNone(r.get("must_exception"), r["id"])
+            if r["kind"] == "not-falsifying-context":
+                self.assertEqual(r["expected"], "SUPPORTED", r["id"])
+                self.assertIsNotNone(r.get("must_not_exception"), r["id"])
+        self.assertNotIn("guard-beta-dropped", [r["id"] for r in self.rows])
+
+    def test_one_falsifying_exception_sits_in_another_paragraph(self):
+        """trilix: at least one guard whose exception is in a different paragraph from the rule it breaks."""
+        def paragraph(text, at):
+            return text.count("\n\n", 0, at)
+        far = []
+        for r in self.rows:
+            if r["kind"] == "falsifying-exception":
+                t = r["evidence"]["text"]
+                self.assertTrue(0 <= r["rule"][0] < r["rule"][1] <= len(t), r["id"])  # the rule the exception breaks
+                far.append(paragraph(t, r["must_exception"][0]) != paragraph(t, r["rule"][0]))
+        self.assertIn(True, far)
+        self.assertIn(False, far)
 
     def test_the_folder_says_a_pass_is_not_accuracy(self):
         text = (CASES.parent / "README.md").read_text(encoding="utf-8")
@@ -86,6 +115,19 @@ class Compare(unittest.TestCase):
         ok, why = jr.compare(case, self.pred(outcome="NOT_SUPPORTED", quotes=(), exc=()))
         self.assertFalse(ok)
         self.assertIn("did not fire on [0, 10]", why)
+
+    def test_must_exception_caught_by_the_runs_is_a_match_that_says_so(self):
+        """The exception check runs only after an agreed judged-supports (1.3.0): a claim the runs already contradict is
+        NOT_SUPPORTED without it. A match, named as such, since the check itself was not exercised."""
+        case = {"id": "g", "expected": "NOT_SUPPORTED", "must_quote": None, "must_not_exception": None,
+                "must_exception": [0, 10]}
+        p = self.pred(outcome="NOT_SUPPORTED", quotes=(), exc=())
+        p["reason"] = "judged-contradicted"
+        ok, why = jr.compare(case, p)
+        self.assertTrue(ok)
+        self.assertIn("the exception check did not run", why)
+        p["outcome"], p["reason"] = "SUPPORTED", "judged-supports"
+        self.assertFalse(jr.compare(case, p)[0])
 
     def test_request_is_public_with_inline_bytes(self):
         """Public: a private record keeps the quotes and exception spans out of its payload, so the span checks need a

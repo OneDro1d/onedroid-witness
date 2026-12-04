@@ -11,6 +11,12 @@ the builder does not see.
 ## Files
 - `cases.jsonl`: one case per line.
   - `id`, `why` (one line), `source_record` (the record the case came from, or null for a written guard);
+  - `kind`, the line D106 and D108 drew:
+    - `not-falsifying-context`: the evidence adds context or a limit, but the claim stays true (SUPPORTED; the exception
+      check must not fire on it), e.g. "launched the campaign" beside "with our partners";
+    - `falsifying-exception`: the evidence states an exception that makes the claim false (NOT_SUPPORTED; it must fire),
+      e.g. "every plan" beside "except Starter"; `rule` is the span of the rule it breaks;
+    - `control`: a plain case with neither, e.g. the CDC twin;
   - `statement`, `evidence` (`text` inline, `media_type`, `name`, `origin`);
   - `expected` (SUPPORTED / NOT_SUPPORTED / CANNOT_WITNESS);
   - optional spans, `[start, end)` character offsets into `evidence.text`:
@@ -26,5 +32,12 @@ the builder does not see.
 ## Adding a case
 Add a row only for a verdict a person has checked, with the record it came from. Pair every row that guards against one
 kind of error (an exception check firing on context that narrows nothing) with a row for the opposite error (an exception
-the evidence really states, which must still fire). Evidence must be public; inline only what may be published (the CDC
+the evidence really states, which must still fire). A guard must be a `falsifying-exception`: an added limit that leaves
+the claim true ("available to all users" beside "in beta") is `not-falsifying-context`, and a guard built on it would push
+a right fix back (the first version of this set had one, guard-beta-dropped, removed in review). Keep at least one guard
+whose exception sits in a different paragraph from its rule.
+
+The cases send their evidence as uploaded text objects. Record 917e5ad8 judged a signed `capture: video` observation of
+the same text (byte-identical to observation 2b869f60's text.canonical.txt); the uploaded copy reproduced the same wrong
+verdict on 1.8.0, so it serves this purpose, but it is not the same evidence kind. Evidence must be public; inline only what may be published (the CDC
 transcript is a US government work).
