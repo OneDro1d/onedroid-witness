@@ -33,10 +33,12 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y "postgresql-${major}-pgvector"
           echo "WITNESS_TEST_PG_BIN=${bindir}" >> "$GITHUB_ENV"
-      - name: the Postgres tests must run here, not skip (a runner without initdb must fail this job)
-        run: python3 -c "import sys; sys.path.insert(0, '.'); from tests_claim.test_storage import pg_bin_dir; d = pg_bin_dir(); print('postgres bin:', d); sys.exit(d is None)"
-      - name: claim tests (offline: a local fake fetcher and fake models, a throwaway Postgres cluster)
-        run: python3 tools/run_claim_tests.py
+      - name: "the Postgres tests must run here, not skip (a runner without initdb must fail this job)"
+        run: |
+          python3 -c "import sys; sys.path.insert(0, '.'); from tests_claim.test_storage import pg_bin_dir; d = pg_bin_dir(); print('postgres bin', d); sys.exit(d is None)"
+      - name: "claim tests (offline - a local fake fetcher and fake models, a throwaway Postgres cluster)"
+        run: |
+          python3 tools/run_claim_tests.py
   fetcher:
     # claim_fetcher came onto main with PR #27 (issue #23); its tests (README_FETCHER.md "Tests") ran only on a laptop.
     runs-on: ubuntu-latest
