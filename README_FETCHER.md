@@ -541,7 +541,10 @@ Measured 4 Dec 2026 on dev (AKS user nodes, 4 cores, allocatable 3.86; `small-q5
 | request = limit = 1 (guaranteed) | 1 | 266 s | 1.773 |
 
 Dev runs the guaranteed 1 core: cap floor(0.8 x 240 / 1.773) = **108 s** (`k8s/fetcher-dev.yaml`). 4 guaranteed cores
-would give about floor(0.8 x 240 / 0.72) = 266, i.e. 260, but no user node had 4 cores free to request. A longer video
+would give about floor(0.8 x 240 / 0.72) = 266, i.e. 260, but neither 4 nor 2 guaranteed cores schedule there: each
+user node has allocatable 3.86 CPU, the most free requestable CPU on any untainted node was 1.05 (allocatable minus pod
+requests, 4 Dec 2026), and the pools were at their maximum size. A pod with request = limit = 4 stayed Pending: "0/22
+nodes are available: 11 Insufficient cpu, 11 node(s) had untolerated taint(s)", "max node group size reached". A longer video
 needs either more guaranteed CPU or a longer `FETCHER_VIDEO_TIMEOUT_S` (which holds one of the `FETCHER_MAX_CONCURRENT`
 slots that long). Prod values are set from prod's own measurement.
 - `capture: post` covers Bluesky only. A post whose author rotated keys after the latest commit can show `failed`
