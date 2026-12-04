@@ -2202,8 +2202,9 @@ Source: trilix's design `ideas/brief-gaps-design-2026-12-02/WITNESS.md` W1 (brie
      undecided), and a support that wins the agreement through decision models alone, with no chat run backing it with
      facts, is `undecided`: nothing showed every fact. Contradicted and silent need no facts and are unchanged. Nothing
      ever moves toward `judged-supports`.
-228. **Assertion true only.** `judged-partly-supported` is a negative finding (outcome `NOT_SUPPORTED`, as D109 set for
-     "partly"). With `assertion: false` a negative finding would sign SUPPORTED for "the statement is false", which a fact
+228. **Assertion true only.** `judged-partly-supported` is a negative finding (outcome `NOT_SUPPORTED`: the witness's own
+     rule; an earlier version of this line said "as D109 set for partly", which was wrong: D109 was a ruling on Indie's
+     work order, not on witness outcomes, trilix 07e1cf99, 4 Dec 2026). With `assertion: false` a negative finding would sign SUPPORTED for "the statement is false", which a fact
      not shown does not show, so the option is refused there (422 `invalid-options`), as it is on a mechanical method.
 229. **Versions.** judge.supports **1.1.0 -> 1.2.0** (new finding, new option; same claim shape and `method_major` 1; no new
      record version: `judgment` and `options_used` are free objects). The fixed prompt moves to
@@ -2929,6 +2930,18 @@ Secret) is loom-armarium's.
      in `tests_claim/test_seal_charge_feed.py` (memory and Postgres), `test_an_unknown_field_is_refused_and_the_answer_names_sealers`
      in `tests_claim/test_key_list_sealers.py`; the storage contract in `tests_claim/test_seal_charge_pg.py` now expects a
      pending batch's rows to be left out until the batch is anchored.
+260. **A loaded page with a heartbeat settles (fetcher; D106 run 3, trilix a89d9aec).** Two run-3 claims came back
+     CANNOT_WITNESS `page-not-loaded` (decision 250) on pages with 9,039 and 14,947 visible characters: their text never
+     changed after `load`, but a short first-party request (CDP type Other, open well under 100 ms) kept coming and going, so
+     the network was never quiet for 500 ms and `text-stable` never applied (Other can carry data). Every capture ended
+     `deadline` at the 10 s cap. The fetcher now also ends the wait as `text-stable` when the visible text has been unchanged
+     for `BUSY_STABLE_MS` (6 s, at least the 3 s floor after `load`) while every counted request still open is younger than
+     `SHORT_REQUEST_MS` (1 s). A request open 1 s or more (a slow data API, a fetch long poll) still holds the capture to its
+     cap and `deadline`, so decision 250's D106 case (zeros while the data request is open) is unchanged. What it does not
+     catch: data a page requests with a short request more than 6 s into an unchanged page (the same class as the
+     network-idle floor's timer limit). No witness change: `settled_by` keeps its three values. Tests (RED first):
+     `tests_fetcher/test_settle.py` (four unit tests and `test_a_loaded_page_with_a_heartbeat_settles_text_stable`, a synthetic
+     page: static text and `fetch('/beat')` every 200 ms, which ended `deadline` at 10001 ms before the change).
 261. **The exception check does not quote a passage that restates the claim (judge.supports 1.12.0, library 1.26.0; D106 run
      3, trilix a89d9aec, point 2).** Run 3 turned two judged-supports claims down to `judged-partly-supported`
      (NOT_SUPPORTED) on a check quote that limits nothing. In both, the page says the statement and the check quoted the
@@ -2949,4 +2962,12 @@ Secret) is loom-armarium's.
      the heading case 2 of 3: the model choice is a separate setting (`WITNESS_JUDGE_CHECK_MODEL`), not this method. The
      run-3 cases are private (trilix's file) and are in no file of this repository; this is measured on public cases and
      two private ones, which is not a quality measure; trilix's D106 re-run measures it. Tests (RED first):
-     `tests_claim/test_judge_exception_restated.py`, and the two rows in `tests_claim/fixtures/judge_regression/cases.jsonl`.
+     `tests_claim/test_judge_exception_restated.py`, and the two rows in `tests_claim/fixtures/judge_regression/cases.jsonl`. trilix's review of #54 (4 Dec): the origin
+     case is accepted as a known miss of this version (its record says partly supported), and the check model stays as it
+     is (qwen fixes the origin case but breaks the heading case). Asked whether naming "where something came from" makes
+     the check skip an attribution hedge, measured on the same harness, 3 tries a row: "The manufacturer says ..." and
+     "..., according to a reseller's forum post" beside a statement without them fire 0 of 3 with 1.12.0 AND with 1.11.0
+     (written verbatim, the self-reference rule also masks the restated words; reworded, still 0 of 3): the check has never
+     caught an attribution hedge, so the carve-out is not what lets one through. "(source: city archive)" stays silent, as it
+     should. Narrowing the carve-out to "where the thing itself came from" changed nothing on the hedges and brought the
+     heading case back (2 of 3): rejected. An attribution hedge is a known gap of the exception check, not of this version.

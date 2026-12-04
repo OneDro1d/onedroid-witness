@@ -115,6 +115,35 @@ def test_a_request_without_a_type_counts_as_a_data_request():
                                    text_quiet_ms=8000) is None
 
 
+# D106 run 3 (trilix a89d9aec, 4 Dec): two loaded pages (9,039 and 14,947 visible characters, text unchanged from load on)
+# kept a short first-party request of type Other coming and going all the time (a heartbeat or beacon, open 0-45 ms at every
+# sample), so the network was never quiet for 500 ms, text-stable never applied (Other can carry data) and every capture ended
+# `deadline`: judge.supports held both back as page-not-loaded. Text unchanged for BUSY_STABLE_MS while only short requests
+# are open ends the wait as text-stable. A request open SHORT_REQUEST_MS or longer (a slow data API, a long poll) still holds.
+
+def test_short_requests_coming_and_going_with_long_unchanged_text_is_text_stable():
+    assert (sandbox.SHORT_REQUEST_MS, sandbox.BUSY_STABLE_MS) == (1000, 6000)
+    for t in sorted(sandbox.DATA_TYPES):
+        assert decide(elapsed_ms=6000, open_ms=[(30, t)], net_quiet_ms=0, text_quiet_ms=6000) == "text-stable", t
+    assert decide(elapsed_ms=6000, open_ms=[], net_quiet_ms=100, text_quiet_ms=6000) == "text-stable"
+    assert decide(elapsed_ms=7000, open_ms=[(999, "Other"), (10, "Fetch")], net_quiet_ms=0, text_quiet_ms=6500) == "text-stable"
+
+
+def test_busy_but_stable_needs_the_full_window():
+    assert decide(elapsed_ms=6000, open_ms=[(30, "Other")], net_quiet_ms=0, text_quiet_ms=5999) is None
+
+
+def test_a_request_open_a_second_or_more_still_holds_a_busy_page():
+    for ms in (sandbox.SHORT_REQUEST_MS, 6000):
+        assert decide(elapsed_ms=9000, open_ms=[(ms, "Fetch")], net_quiet_ms=0, text_quiet_ms=9000) is None, ms
+        assert decide(elapsed_ms=9000, open_ms=[(30, "Other"), (ms, "XHR")], net_quiet_ms=0, text_quiet_ms=9000) is None, ms
+
+
+def test_busy_stable_waits_for_the_floor():
+    # a cap below the floor keeps its own rule (test_the_floor_never_outlasts_the_cap); here the floor is what holds
+    assert decide(elapsed_ms=2999, open_ms=[(30, "Other")], net_quiet_ms=0, text_quiet_ms=6000) is None
+
+
 def test_data_types():
     assert sandbox.DATA_TYPES == frozenset({"XHR", "Fetch", "Script", "Document", "Other"})
 
@@ -296,6 +325,22 @@ def test_a_static_page_settles_just_after_the_floor(site_factory):
     assert render["settled_by"] == "network-idle", render
     assert 3000 <= render["settle_ms"] < 4000, render
     assert time.monotonic() - t0 < 10, "a static page still never waits the whole settle cap"
+
+
+@pytest.mark.integration
+def test_a_loaded_page_with_a_heartbeat_settles_text_stable(site_factory):
+    """D106 run 3's two pages, synthetic: static text and a short request every 200 ms that never ends (a heartbeat). The
+    network is never quiet for 500 ms, yet the page has loaded: text-stable once the text has been unchanged for
+    BUSY_STABLE_MS, well before the 10 s cap, never deadline (which judge.supports holds back as page-not-loaded)."""
+    need_sandbox()
+    body = ("<h1>Pricing</h1><p>Plans start at 9 per month.</p>"
+            "<script>setInterval(() => { fetch('/beat').catch(() => {}); }, 200);</script>")
+    site = site_factory({"/": page(body), "/beat": (200, {"Content-Type": "text/plain"}, b"ok")})
+    res = fixture_capture(site, "/")
+    render = res.manifest["render"]
+    assert render["settled_by"] == "text-stable", render
+    assert sandbox.BUSY_STABLE_MS <= render["settle_ms"] < 9000, render
+    assert "Plans start at 9 per month." in res.files["rendered.html"].decode()
 
 
 @pytest.mark.integration

@@ -79,7 +79,11 @@ open, and ends on the first of:
 - `text-stable`: the text unchanged for 3 s while every counted request still open has been open for at least 7 s and
   none of them can carry the page's data (an image or font that never finishes). A fetch, XHR, script, document or
   unclassified request still open, however old, keeps the capture going to its cap: a slow data API and a long poll look
-  the same from outside, so the capture never claims the page loaded while one is open, and ends `deadline` instead;
+  the same from outside, so the capture never claims the page loaded while one is open, and ends `deadline` instead.
+  Also `text-stable`: the text unchanged for 6 s (`BUSY_STABLE_MS`, at least 3 s after `load`) while every counted request
+  still open is younger than 1 s (`SHORT_REQUEST_MS`): a loaded page with a heartbeat or beacon (a short request always
+  coming and going, so never 500 ms of quiet; D106 run 3, two pages ended `deadline` at the 10 s cap with their full text). A
+  request open 1 s or more (a slow data API, a long poll) still holds the capture;
 - `deadline`: the settle time ran out: `FETCHER_SETTLE_MS` (default 10000), bounded by the capture's own 15 s.
 
 Requests of type EventSource, WebSocket, Ping, CSPViolationReport, Media, Prefetch and Manifest are not counted.
