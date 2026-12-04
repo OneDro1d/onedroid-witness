@@ -360,8 +360,9 @@ def test_page_that_never_settles_ends_on_deadline(site_factory):
 # pages drain their requests by 4-5 s outside the sandbox). The fetcher logs what was still open, never signs it: type, age
 # and first/third party of each counted request, no URL or host.
 
-def _entry(url, rtype, age_s, now, finished=False, failed=None):
-    return {"url": url, "type": rtype, "finished": finished, "failed": failed, "t0": now - age_s}
+def _entry(url, rtype, age_s, now, finished=False, failed=None, response=None, nbytes=0):
+    return {"url": url, "type": rtype, "finished": finished, "failed": failed, "t0": now - age_s, "response": response,
+            "bytes": nbytes}
 
 
 def test_open_detail_names_type_age_and_party_never_the_url():
@@ -373,8 +374,19 @@ def test_open_detail_names_type_age_and_party_never_the_url():
                "d": _entry("https://shop.example.com/gone", "XHR", 4.0, now, failed="net::ERR_FAILED"),
                "e": _entry("wss://shop.example.com/ws", "WebSocket", 9.0, now)}
     got = rec.open_detail(now, "www.example.com")
-    assert [(t, p) for t, _, p in got] == [("Fetch", "first"), ("Other", "third")]
+    assert [(r[0], r[2]) for r in got] == [("Fetch", "first"), ("Other", "third")]
     assert 2400 <= got[0][1] <= 2600 and 100 <= got[1][1] <= 300
+    assert [r[3:] for r in got] == [[False, 0], [False, 0]]  # no headers yet, no bytes
+
+
+def test_open_detail_tells_a_body_that_stalled_from_a_request_never_answered():
+    """The dev pages' scripts stay open past the cap only inside the sandbox: headers received with a stalled body points at
+    the fetcher's own bridge or proxy, no headers at a connection that never answered."""
+    rec = sandbox.Recorder(1 << 20)
+    now = time.monotonic()
+    rec.req = {"a": _entry("https://a.test/x.js", "Script", 9.0, now, response={"status": 200}, nbytes=65536),
+               "b": _entry("https://a.test/y.js", "Script", 8.0, now)}
+    assert [r[3:] for r in rec.open_detail(now, "a.test")] == [[True, 65536], [False, 0]]
     assert "example" not in json.dumps(got) and "other.net" not in json.dumps(got)
 
 
@@ -410,6 +422,7 @@ def test_a_deadline_capture_logs_why_without_a_url(site_factory, caplog):
     assert len(events) == 1, events
     ev = events[0]
     assert set(ev) == {"event", "open", "text_quiet_ms", "net_quiet_ms", "settle_ms"}
-    assert any(t in sandbox.DATA_TYPES and ms >= 1000 and party == "first" for t, ms, party in ev["open"]), ev
+    assert any(r[0] in sandbox.DATA_TYPES and r[1] >= 1000 and r[2] == "first" for r in ev["open"]), ev
+    assert all(len(r) == 5 and isinstance(r[3], bool) and isinstance(r[4], int) for r in ev["open"]), ev
     text = json.dumps(ev)
     assert "/api/stats" not in text and "fixture.test" not in text and "http" not in text
