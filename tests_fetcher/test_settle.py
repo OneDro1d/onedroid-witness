@@ -376,7 +376,7 @@ def test_open_detail_names_type_age_and_party_never_the_url():
     got = rec.open_detail(now, "www.example.com")
     assert [(r[0], r[2]) for r in got] == [("Fetch", "first"), ("Other", "third")]
     assert 2400 <= got[0][1] <= 2600 and 100 <= got[1][1] <= 300
-    assert [r[3:] for r in got] == [[False, 0], [False, 0]]  # no headers yet, no bytes
+    assert [r[3:5] for r in got] == [[False, 0], [False, 0]]  # no headers yet, no bytes
     assert "example" not in json.dumps(got) and "other.net" not in json.dumps(got)
 
 
@@ -387,7 +387,24 @@ def test_open_detail_tells_a_body_that_stalled_from_a_request_never_answered():
     now = time.monotonic()
     rec.req = {"a": _entry("https://a.test/x.js", "Script", 9.0, now, response={"status": 200}, nbytes=65536),
                "b": _entry("https://a.test/y.js", "Script", 8.0, now)}
-    assert [r[3:] for r in rec.open_detail(now, "a.test")] == [[True, 65536], [False, 0]]
+    assert [r[3:5] for r in rec.open_detail(now, "a.test")] == [[True, 65536], [False, 0]]
+
+
+def test_open_detail_says_whether_chromium_sent_the_request_with_its_priority_and_initiator():
+    """D106 run 3 on dev: four scripts open ~11 s with no headers and 0 bytes while every proxy tunnel was ok. Whether Chromium
+    ever put each on the wire (Network.requestWillBeSentExtraInfo, which also comes before requestWillBeSent at times), at what
+    priority and from what initiator, tells a request held in the browser from one lost on the way."""
+    rec = sandbox.Recorder(1 << 20)
+    rec.on_extra({"requestId": "b"})  # ExtraInfo first: kept until its request arrives
+    rec.on_request({"requestId": "a", "type": "Script", "request": {"url": "https://a.test/x.js", "initialPriority": "Low"},
+                    "initiator": {"type": "parser"}})
+    rec.on_request({"requestId": "b", "type": "Script", "request": {"url": "https://a.test/y.js", "initialPriority": "High"},
+                    "initiator": {"type": "script"}})
+    rows = rec.open_detail(time.monotonic(), "a.test")
+    assert sorted(r[5:] for r in rows) == [[False, "Low", "parser"], [True, "High", "script"]]
+    rec.on_extra({"requestId": "a"})
+    assert sorted(r[5:] for r in rec.open_detail(time.monotonic(), "a.test")) == [[True, "High", "script"],
+                                                                                  [True, "Low", "parser"]]
 
 
 def test_open_detail_keeps_the_twenty_oldest():
@@ -427,6 +444,6 @@ def test_a_deadline_capture_logs_why_without_a_url(site_factory, caplog):
                                and isinstance(p[2], (int, type(None))) and isinstance(p[4], int) for p in ev["proxy"]), ev
     assert any(p[3] == "ok" and p[1] == "first" for p in ev["proxy"]), ev
     assert any(r[0] in sandbox.DATA_TYPES and r[1] >= 1000 and r[2] == "first" for r in ev["open"]), ev
-    assert all(len(r) == 5 and isinstance(r[3], bool) and isinstance(r[4], int) for r in ev["open"]), ev
+    assert all(len(r) == 8 and isinstance(r[3], bool) and isinstance(r[4], int) for r in ev["open"]), ev
     text = json.dumps(ev)
     assert "/api/stats" not in text and "fixture.test" not in text and "://" not in text
