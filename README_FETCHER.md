@@ -65,7 +65,9 @@ partial manifests of error answers have no `fetcher` block). With the setting un
 exactly the fields above. The witness signs it into the observation's `fetcher` (README_CLAIM.md, Observations), so a
 record names the build that captured it. **The fetcher does not measure its own image:** `tools/rollout_claim.py` sets the
 image and this digest from the same pinned reference, but a `kubectl set image` without the tool leaves `fetcher.image`
-naming the old image. This caveat applies to `WITNESS_IMAGE_DIGEST` and `method.code_sha256` too.
+naming the old image. This caveat applies to `WITNESS_IMAGE_DIGEST` and to match.screenshot's `code_sha256`, the one method
+whose code hash is the image digest; a pure method's `code_sha256` is hashed from the running methods tarball, so it is
+measured.
 
 **Render until loaded** (`claim_fetcher/sandbox.py` `settle`, `settle_decision`). After `load` the capture does not wait a
 fixed time: every 250 ms it reads the visible text (`document.body.innerText`, its length and a hash) and the requests still
