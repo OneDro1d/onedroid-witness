@@ -188,18 +188,6 @@ def test_browser_built_page_waits_for_its_data(site_factory):
 
 
 @pytest.mark.integration
-def test_static_page_settles_fast(site_factory):
-    need_sandbox()
-    site = site_factory({"/": page("<h1>Static</h1><p>Nothing loads later.</p>")})
-    t0 = time.monotonic()
-    res = fixture_capture(site, "/")
-    render = res.manifest["render"]
-    assert render["settled_by"] == "network-idle", render
-    assert render["settle_ms"] < 2500, render
-    assert time.monotonic() - t0 < 10, "a static page no longer waits a fixed 5 s"
-
-
-@pytest.mark.integration
 def test_a_slow_image_after_load_with_stable_text_is_text_stable(site_factory):
     """An image that never finishes (started after load, so it does not hold `load`) cannot fill the page's text: once it
     is long-lived and the text has not moved, text-stable."""
@@ -302,10 +290,12 @@ def test_a_static_page_settles_just_after_the_floor(site_factory):
     """What the floor costs: a page with nothing to wait for settles at the floor, not before and not much after."""
     need_sandbox()
     site = site_factory({"/": page("<h1>Static</h1><p>Nothing here loads later.</p>")})
+    t0 = time.monotonic()
     res = fixture_capture(site, "/")
     render = res.manifest["render"]
     assert render["settled_by"] == "network-idle", render
     assert 3000 <= render["settle_ms"] < 4000, render
+    assert time.monotonic() - t0 < 10, "a static page still never waits the whole settle cap"
 
 
 @pytest.mark.integration
