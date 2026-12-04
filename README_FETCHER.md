@@ -223,6 +223,7 @@ number of frame files. `files`: `transcript.txt` (`text/plain; charset=utf-8`), 
 |---|---|
 | a YouTube URL (host `youtube.com`, `youtube-nocookie.com`, `youtu.be` or a subdomain of one: `www.`, `m.`, `music.`, `gaming.`) | `bad-request` (`youtube-needs-witness-apify-key: …`) before any request; the witness never sends one |
 | any other URL that yt-dlp resolves to YouTube (its metadata's `extractor_key`/`extractor` starts with `youtube`: an embedded player, a redirecting short link) | `bad-request` (`youtube-needs-witness-apify-key: yt-dlp resolved this URL to YouTube …`) after the metadata call, nothing downloaded; the witness answers it as a typed YouTube URL |
+| yt-dlp reaches for any YouTube host (`youtube.com`, `youtube-nocookie.com`, `youtu.be`, `googlevideo.com`, `ytimg.com` or a subdomain of one: its metadata step, the media, a thumbnail) | the capture's egress proxy refuses the name before it is even resolved (`denied-host`), so YouTube gets no request at all from the witness; the capture is `bad-request` (`youtube-needs-witness-apify-key: this video is served from YouTube (<host>) …`) |
 | robots.txt disallows the URL's path | `robots-disallowed`, nothing downloaded |
 | the extractor fails (unsupported URL, no video, 404), a playlist, a live stream | `unreachable` with yt-dlp's last `ERROR:` line, `playlist: one video only` or `live-stream` |
 | a known duration over the cap; the media over the byte cap (`--max-filesize`, or the proxy's budget) | `too-large`, before download when known |
