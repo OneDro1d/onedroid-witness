@@ -41,6 +41,7 @@ Price rule of 28 Nov 2026 (BRIEF-PRICING-WITNESS R1-R6): a run billed on the wit
 max(MIN_RUN, ceil(usage.cost x (1 + PROVIDER_FEE) x MARKUP / CREDIT_USD)), MIN_RUN = model_run x price_factor rounded up
 (model_run for an unlisted model); an unlisted run adds RUN_FEE. Decimal arithmetic only.
 """
+import base64
 import decimal
 import hashlib
 import json
@@ -56,7 +57,7 @@ import urllib.request
 from .methods import judge_supports as js
 
 MODEL_KEYS = {"id", "vendor", "price_factor", "timeout"}
-OPTIONAL_MODEL_KEYS = {"kind", "rank_note", "reasoning"}
+OPTIONAL_MODEL_KEYS = {"kind", "rank_note", "reasoning", "images"}  # images: judge.supports 1.8.0 (options.screenshot)
 REASONING_OFF = {"enabled": False}  # OpenRouter's request field for a model listed with "reasoning": false (BRIEF-W3)
 KINDS = ("chat", "decision")
 MAX_MODELS = 5
@@ -104,10 +105,10 @@ class ModelSpec:
     """One model: a listed one (from the ranked list; `rank` 1..5) or an unlisted one (any plain OpenRouter model id, made per
     request, with its catalogue `pricing`). `charged` and `cost_usd` are set on an unlisted spec by the run that used it."""
     __slots__ = ("id", "vendor", "price_factor", "timeout", "kind", "rank", "rank_note", "listed", "pricing", "charged",
-                 "cost_usd", "estimate", "reasoning", "cap", "answered", "named")
+                 "cost_usd", "estimate", "reasoning", "cap", "answered", "named", "images")
 
     def __init__(self, id, vendor, price_factor, timeout, kind="chat", rank=None, rank_note=None, listed=True, pricing=None,
-                 reasoning=None):
+                 reasoning=None, images=False):
         self.id, self.vendor, self.price_factor, self.timeout = id, vendor, price_factor, timeout
         self.kind, self.rank, self.rank_note, self.listed, self.pricing = kind, rank, rank_note, listed, pricing
         self.charged, self.cost_usd, self.estimate = None, None, None
@@ -120,6 +121,9 @@ class ModelSpec:
         # BRIEF-W3: False = every chat call adds {"reasoning": {"enabled": false}}; None (the default, and every unlisted
         # spec) = the request as before, byte for byte
         self.reasoning = reasoning
+        # judge.supports 1.8.0: the models file marks a chat model that reads images ("images": true); with
+        # options.screenshot it is sent the observation's screenshot after the text. False for every unlisted spec.
+        self.images = images
 
     def __repr__(self):
         return f"ModelSpec({self.id!r}, {self.vendor!r}, {self.price_factor!r}, {self.timeout!r}, kind={self.kind!r}, " \
@@ -129,7 +133,8 @@ class ModelSpec:
         """A copy for one request, so the run can note its usage.cost without touching the shared listed spec."""
         m = ModelSpec(self.id, self.vendor, self.price_factor, self.timeout, kind=self.kind, rank=self.rank,
                       rank_note=self.rank_note, listed=self.listed,
-                      pricing=dict(self.pricing) if isinstance(self.pricing, dict) else self.pricing, reasoning=self.reasoning)
+                      pricing=dict(self.pricing) if isinstance(self.pricing, dict) else self.pricing, reasoning=self.reasoning,
+                      images=self.images)
         m.charged, m.cost_usd, m.estimate = self.charged, self.cost_usd, self.estimate
         m.cap, m.answered, m.named = self.cap, self.answered, self.named
         return m
@@ -181,9 +186,15 @@ def load_models(path):
             if kind == "decision":
                 raise ValueError(f"{e['id']}: reasoning is a chat setting; a decision model refuses it (the Decisions API "
                                  "body is {model, state, questions})")
+        if "images" in e:  # judge.supports 1.8.0
+            if e["images"] is not True:
+                raise ValueError(f"{e['id']}: images is true or absent (true: the model reads images; options.screenshot "
+                                 "sends it the screenshot)")
+            if kind == "decision":
+                raise ValueError(f"{e['id']}: images is a chat setting; the Decisions API takes no image")
         seen.add(e["id"])
         out.append(ModelSpec(e["id"], e["vendor"], e["price_factor"], e["timeout"], kind=kind, rank=len(out) + 1,
-                             rank_note=note, reasoning=e.get("reasoning")))
+                             rank_note=note, reasoning=e.get("reasoning"), images=e.get("images") is True))
     return out
 
 
@@ -558,15 +569,27 @@ class Backend:
             ans = _scrub(ans, api_key)
         return ans, out
 
-    def _call(self, spec, system, user, api_key=None, max_tokens=None, timeout=None):
+    def chat_body(self, spec, system, user, max_tokens, images=None):
+        """The chat request body. `images` (judge.supports 1.8.0, options.screenshot): PNG bytes, each an image_url part (a
+        data URL) after the text part of the user message; without images the user content is the string, as before."""
+        content = user
+        if images:
+            content = [{"type": "text", "text": user}] + [
+                {"type": "image_url", "image_url": {"url": "data:image/png;base64," + base64.b64encode(png).decode("ascii")}}
+                for png in images]
+        body = {"model": spec.id, "messages": [{"role": "system", "content": system}, {"role": "user", "content": content}],
+                "temperature": 0, "max_tokens": max_tokens}
+        if getattr(spec, "reasoning", None) is False:  # BRIEF-W3: listed with "reasoning": false; added last, nothing else
+            body["reasoning"] = dict(REASONING_OFF)
+        return body
+
+    def _call(self, spec, system, user, api_key=None, max_tokens=None, timeout=None, images=None):
         """One chat call. `api_key` (own model key, C1) replaces the configured key for this call only; it goes into the
         Authorization header and nowhere else, and every string taken from the provider's answer is scrubbed of it.
         `max_tokens` replaces the configured max_tokens for this call (the second question, judge.supports 1.2.0).
-        `timeout` (judge.supports 1.6.0: min(spec.timeout, the time left before the call's deadline)) replaces spec.timeout."""
-        body = {"model": spec.id, "messages": [{"role": "system", "content": system}, {"role": "user", "content": user}],
-                "temperature": 0, "max_tokens": max_tokens or self.max_tokens}
-        if getattr(spec, "reasoning", None) is False:  # BRIEF-W3: listed with "reasoning": false; added last, nothing else
-            body["reasoning"] = dict(REASONING_OFF)
+        `timeout` (judge.supports 1.6.0: min(spec.timeout, the time left before the call's deadline)) replaces spec.timeout.
+        `images` (1.8.0): chat_body."""
+        body = self.chat_body(spec, system, user, max_tokens or self.max_tokens, images)
         ans, st = self._post(self.url, body, spec.timeout if timeout is None else timeout, api_key)
         out = {"text": None, "served_model": None, "provider": None, "note": st["note"], "status": st["status"], "cost": None}
         if ans is None:
@@ -622,13 +645,13 @@ class Backend:
         out["ms"] = int((time.monotonic() - t0) * 1000)
         return out
 
-    def chat(self, spec, system, user, api_key=None, max_tokens=None, timeout=None):
+    def chat(self, spec, system, user, api_key=None, max_tokens=None, timeout=None, images=None):
         """{text, served_model, provider, note, status, cost, ms}: note is None, timeout, model-unavailable, wrong-shape or
         no-content; status is the HTTP status of an error answer (else None); cost is usage.cost (US$) when the answer
         carries it. The whole call, connect to last byte, is held to spec.timeout (or `timeout`, judge.supports 1.6.0: the
         call's share of the deadline). `api_key`: the own model key for this call (C1), else the configured key.
-        `max_tokens`: this call's, else the configured one."""
-        return self._timed(spec, lambda: self._call(spec, system, user, api_key, max_tokens, timeout),
+        `max_tokens`: this call's, else the configured one. `images` (1.8.0): PNG bytes after the text (chat_body)."""
+        return self._timed(spec, lambda: self._call(spec, system, user, api_key, max_tokens, timeout, images),
                            {"text": None, "served_model": None, "provider": None, "cost": None}, timeout)
 
     def decide(self, spec, state, questions, api_key=None, timeout=None):
@@ -935,7 +958,7 @@ class Judge:
         return estimate_credits(spec.pricing, tokens, self.max_tokens_for(second_question), min_run=floor, run_fee=fee)
 
     def run(self, statement, assertion, objects, count, require, api_key=None, selection=None, max_credits=CAP_DEFAULT,
-            pl=None, second_question=False, fallback=(), skip_check=False):
+            pl=None, second_question=False, fallback=(), skip_check=False, images=None):
         """One judgment over evidence entries, each an object (bytes, media_type) or an observation as method evidence
         ({"kind": "observation", "files": {...}}: its text.canonical.txt and hidden-nodes.json, SPEC §5.2):
         {finding, reason, detail, vars, judgment, raw, model_runs, key_rejected, over_cap}. `raw` holds each run's (spec,
@@ -960,8 +983,11 @@ class Judge:
         batch starts only with at least DEADLINE_MIN_START_S left; stopped for that reason, judgment.fallthrough gains
         "stopped": "deadline". The exception check starts only with at least DEADLINE_MIN_START_S left; else
         judgment.exception_check is {"state": "not-run-deadline", "model": <id>}, finding None, reason
-        exception-check-failed, nothing charged."""
+        exception-check-failed, nothing charged. `images` (judge.supports 1.8.0, options.screenshot): PNG bytes sent after
+        the text to every chat run whose model is marked images; `saw_image` lists those models (never the exception check,
+        a decision model or a model not marked). Without images every request is 1.7.0's."""
         vars_ = {"statement": statement}
+        saw_image = []
         dl = Deadline(self.deadline_s)
         pl = pl if pl is not None else price_list()
         selection = list(selection) if selection is not None else select_models(self.models, count)
@@ -996,6 +1022,9 @@ class Judge:
                     else:
                         if second_question:  # 1.2.0: the facts list needs room; a plain call is sent exactly as before
                             kw["max_tokens"] = self.max_tokens_for(True)
+                        if images and getattr(spec, "images", False):  # 1.8.0: options.screenshot, a model that reads images
+                            kw["images"] = list(images)
+                            saw_image.append(spec.id)
                         out[i] = self.backend.chat(spec, system, prep["input"], timeout=caps[i], **kw)
 
                 threads = [threading.Thread(target=one, args=(i, m), daemon=True) for i, m in enumerate(specs)]
@@ -1098,7 +1127,8 @@ class Judge:
                 judgment["exception_check"] = ec
                 model_runs.append(spec)
         return {"finding": finding, "reason": reason, "detail": c["detail"], "vars": vars_, "model_runs": model_runs,
-                "raw": raw, "judgment": judgment, "key_rejected": None, "over_cap": None}
+                "raw": raw, "judgment": judgment, "key_rejected": None, "over_cap": None,
+                "saw_image": list(dict.fromkeys(saw_image))}
 
     def _exception_check(self, prep, finding, reason, api_key=None, timeout=None):
         """Option A (judge.supports 1.3.0, D122): ONE chat call to the check model, system = the exception prompt, user = the

@@ -2691,3 +2691,32 @@ Secret) is loom-armarium's.
        unfilled shapes and nothing more.
      - **Judged on purpose:** a long loaded page with one loading line in it ("Loading comments..." under an article): the
        loading-placeholder rule applies only when the whole visible text is at most `PLACEHOLDER_MAX_CHARS` (200).
+251. **The judge can be shown the screenshot (judge.supports 1.8.0, library 1.21.0; brief witness-render-video-2026-12-04
+     part 3).** Opt-in with `options.screenshot: true` (a plain call; refused with `options.cascade`, 422 invalid-options).
+     Each observation's `screenshot.png` is cut to its top 2000 rows (`judge_supports.screenshot_for_model`, pure: the
+     scanline stream is truncated and IHDR/IDAT/IEND written again, so the pixels are never re-encoded and the cut's rows
+     are the observation's own first rows; an interlaced or non-truecolour 8-bit PNG taller than that, or a file that is not
+     a PNG, is not sent) and goes after the text, as an `image_url` data-URL part of the user message, to every chat model
+     the models file marks `"images": true` (chat only; a decision model, the exception check and an unmarked model get the
+     text alone, byte for byte as 1.7.0). The consent rule is the text's: a private claim needs `options.allow_provider`.
+     Quotes are verified against the visible text exactly as before: an image is never a place a quote can point into, so
+     the screenshot helps a model read the page and never replaces its text. The record says what was sent and to whom:
+     `judgment.screenshot {items: [{source, sha256, rows}], models: [ids]}` (empty lists when nothing was sent or no model
+     was asked) and `options_used.screenshot: true`. The image tokens are in each run's `usage.cost`, so the per-claim
+     price (decision 241) includes them; an unlisted model's over-cap estimate does not count them. Without the option
+     every request and record is 1.7.0's but the version. The six 1.7.0 prompts are renamed 1.8.0 byte for byte. Tests (RED
+     first): `tests_claim/test_judge_screenshot.py`.
+
+     **What a verifier can reproduce, and what a screenshot costs (trilix's review of #33).** The record's
+     `screenshot.items[].sha256` is the sha256 of the PNG bytes sent. For a screenshot of at most 2000 rows that is the
+     observation's own `screenshot.png`, byte for byte, so anyone holding the observation reproduces it. For a taller one
+     the cut is compressed again by the witness's zlib, and another zlib build (zlib-ng, another level) gives other bytes:
+     what anyone can reproduce from the observation's file is the cut's **decompressed scanlines**, the first
+     `rows x (1 + width x 4)` bytes (`x 3` for RGB) of the observation's own scanlines; the sha256 itself is reproduced only
+     with the same zlib. A screenshot raises a run's price: the model's provider bills the image tokens, and they are in
+     the run's `usage.cost` like the text's. How many tokens a 2000-row image costs depends on the model and its
+     provider's image pricing, so the price list cannot give one figure; the record's per-run credits show what each run
+     cost. Without `options.screenshot` nothing changes.
+     Mutant-killing tests added after the review: a palette, greyscale or 16-bit tall PNG is not cut, a chunk with a wrong
+     CRC is not sent, a stream shorter than its IHDR is not cut, and a witness whose models file marks no model `"images"`
+     records `{"items": [], "models": []}`.

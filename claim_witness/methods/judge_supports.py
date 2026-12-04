@@ -80,6 +80,13 @@ The witness's model backend (claim_witness/judge.py) calls the models; everythin
      placeholder (page_not_loaded), is not judged: the pre-check stop is page-not-loaded (after too-large,
      possible-injection and unreadable), no model is asked, and detail.page_not_loaded lists [{source, why}]. An observation
      from an older fetcher (no render) is decided on its text alone. The prompts are 1.6.0's byte for byte, renamed.
+ 17. the screenshot (method 1.8.0, library 1.21.0, brief witness-render-video-2026-12-04 part 3), opt-in with
+     options.screenshot: each observation's screenshot.png, cut to its top SCREENSHOT_MAX_ROWS rows (screenshot_for_model,
+     pure: the cut's scanlines are the observation's own first rows, never re-encoded), goes after the text to every chat model the
+     witness's list marks "images": true. Quotes are verified against the visible text exactly as before (an image is never
+     a source a quote can point into), so the screenshot can help a model read the page, never stand in for its text.
+     judgment.screenshot {items: [{source, sha256, rows}], models: [ids]} says what was sent and which models saw it. The
+     prompts are 1.7.0's byte for byte, renamed; a call without the option is 1.7.0's in every byte but the version.
 """
 import hashlib
 import html.parser
@@ -87,10 +94,12 @@ import json
 import math
 import pathlib
 import re
+import struct
+import zlib
 
 from . import canon
 
-VERSION = "1.7.0"
+VERSION = "1.8.0"
 PROMPT_FILE = pathlib.Path(__file__).resolve().parent / "prompts" / f"judge.supports-{VERSION}.txt"
 SECOND_QUESTION_FILE = pathlib.Path(__file__).resolve().parent / "prompts" / f"judge.supports-{VERSION}-second-question.txt"
 EXCEPTION_PROMPT_FILE = pathlib.Path(__file__).resolve().parent / "prompts" / f"judge.supports-{VERSION}-exceptions.txt"
@@ -239,6 +248,58 @@ def item_from_object(data, media_type):
     visible = canon.canon1(text, media_type, layer="response")
     hidden = hidden_nodes_of_html(text) if canon.is_html(media_type) else []
     return {"visible": visible, "hidden": hidden}
+
+
+SCREENSHOT_MAX_ROWS = 2000  # 1.8.0: the most rows of an observation's screenshot.png sent to a model (its top)
+_PNG_SIG = b"\x89PNG\r\n\x1a\n"
+
+
+def _png_chunk(kind, data):
+    return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data) & 0xFFFFFFFF)
+
+
+def screenshot_for_model(png):
+    """(PNG bytes, rows) of an observation's screenshot as judge.supports 1.8.0 sends it, or None when it cannot be sent
+    safely. A screenshot at most SCREENSHOT_MAX_ROWS high is sent whole; a taller one is cut to its top SCREENSHOT_MAX_ROWS
+    rows by truncating the decompressed scanline stream (8-bit truecolour or truecolour+alpha, not interlaced: every
+    scanline's filter reads only the scanline above it, so the first rows decode alone) and writing IHDR, one IDAT and IEND
+    again. The pixels are never re-encoded: the cut's decompressed scanlines are exactly the first rows of the observation's
+    own, which anyone can check from the observation's file (the compressed bytes may differ between zlib builds; the record
+    holds the sha256 of the bytes sent). Pure: struct and zlib only."""
+    if not isinstance(png, (bytes, bytearray)) or not png.startswith(_PNG_SIG):
+        return None
+    try:
+        pos, ihdr, idat = 8, None, []
+        while pos + 12 <= len(png):
+            n = struct.unpack(">I", png[pos:pos + 4])[0]
+            kind, data = png[pos + 4:pos + 8], png[pos + 8:pos + 8 + n]
+            if len(data) != n or struct.unpack(">I", png[pos + 8 + n:pos + 12 + n])[0] != zlib.crc32(kind + data) & 0xFFFFFFFF:
+                return None
+            if kind == b"IHDR":
+                ihdr = data
+            elif kind == b"IDAT":
+                idat.append(data)
+            elif kind == b"IEND":
+                break
+            pos += 12 + n
+        if ihdr is None or len(ihdr) != 13 or not idat:
+            return None
+        width, height, depth, color, _, _, interlace = struct.unpack(">IIBBBBB", ihdr)
+        if height <= SCREENSHOT_MAX_ROWS:
+            return bytes(png), height
+        if depth != 8 or color not in (2, 6) or interlace != 0 or width == 0:
+            return None
+        stride = 1 + width * (4 if color == 6 else 3)
+        need = SCREENSHOT_MAX_ROWS * stride
+        d = zlib.decompressobj()
+        rows = d.decompress(b"".join(idat), need)
+        if len(rows) < need:
+            return None
+        head = struct.pack(">IIBBBBB", width, SCREENSHOT_MAX_ROWS, 8, color, 0, 0, 0)
+        out = _PNG_SIG + _png_chunk(b"IHDR", head) + _png_chunk(b"IDAT", zlib.compress(rows[:need], 9)) + _png_chunk(b"IEND", b"")
+        return out, SCREENSHOT_MAX_ROWS
+    except (struct.error, zlib.error):
+        return None
 
 
 PAGE_NOT_LOADED = "page-not-loaded"  # 1.7.0: the pre-check stop for an observation of a page that did not load
