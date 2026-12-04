@@ -79,15 +79,14 @@ open, and ends on the first of:
 - `text-stable`: the text unchanged for 3 s while every counted request still open has been open for at least 7 s and
   none of them can carry the page's data (an image or font that never finishes). A fetch, XHR, script, document or
   unclassified request still open, however old, keeps the capture going to its cap: a slow data API and a long poll look
-  the same from outside, so the capture never claims the page loaded while one is open, and ends `deadline` instead.
-  Also `text-stable`: the text unchanged for 6 s (`BUSY_STABLE_MS`, at least 3 s after `load`) while every counted request
-  still open is younger than 1 s (`SHORT_REQUEST_MS`): a loaded page with a heartbeat or beacon (a short request always
-  coming and going, so never 500 ms of quiet; D106 run 3, two pages ended `deadline` at the 10 s cap with their full text). A
-  request open 1 s or more (a slow data API, a long poll) still holds the capture;
+  the same from outside, so the capture never claims the page loaded while one is open, and ends `deadline` instead. (A
+  third rule, text unchanged 6 s with only short requests open, was added for decision 260 and withdrawn by decision 263:
+  it read a data request that failed just before the cap as a loaded page.);
 - `deadline`: the settle time ran out: `FETCHER_SETTLE_MS` (default 10000), bounded by the capture's own 15 s. The
-  fetcher then logs one `{"event": "settle-deadline", "open": [[type, ms open, "first" | "third", headers received, bytes received, sent on the wire, initial priority, initiator], ...], "text_quiet_ms",
-  "net_quiet_ms", "settle_ms"}` line (at most 20 open requests, oldest first, never a URL or host). It is not signed: the
-  manifest's `render` stays `{settled_by, settle_ms}`.
+  fetcher then logs one `{"event": "settle-deadline", "open": [[type, ms open, "first" | "third", headers received, bytes
+  received, sent on the wire, initial priority, initiator], ...], "text_quiet_ms", "net_quiet_ms", "settle_ms", "proxy":
+  [[kind, "first" | "third", port, result | "pending", bytes down], ...]}` line (at most 20 open requests, oldest first,
+  never a URL, host or IP). It is not signed: the manifest's `render` stays `{settled_by, settle_ms}`.
 
 Requests of type EventSource, WebSocket, Ping, CSPViolationReport, Media, Prefetch and Manifest are not counted, and neither
 is any request of priority VeryLow: Chromium gives that to every `<link rel="prefetch">`, and reports one with `as="script"`

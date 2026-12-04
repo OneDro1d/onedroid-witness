@@ -268,12 +268,8 @@ NETWORK_IDLE_FLOOR_MS = 3000
 TEXT_QUIET_MS = 1000
 TEXT_STABLE_MS = 3000
 LONG_REQUEST_MS = 7000
-# D106 run 3 (4 Dec 2026): a loaded page with a heartbeat (a short request always coming and going) is never network-idle and,
-# its requests being data types, never text-stable by the rule above. Text unchanged for BUSY_STABLE_MS while every counted
-# request still open is younger than SHORT_REQUEST_MS ends the wait as text-stable too: a slow data API or a long poll keeps
-# a request open longer than that and still holds the capture to its cap.
-SHORT_REQUEST_MS = 1000
-BUSY_STABLE_MS = 6000
+# (decision 260's busy-stable rule, a third way to end text-stable, is withdrawn by decision 263: it read a data request that
+# had just failed at the cap as a loaded page, and the run-3 pages it was written for were held by link prefetches instead)
 # resource types that are long-lived or never carry the page's text: not counted as open requests
 UNCOUNTED_TYPES = frozenset({"EventSource", "WebSocket", "Ping", "CSPViolationReport", "Media", "Prefetch", "Manifest"})
 # D106 run 3 (4 Dec 2026, README_CLAIM decision 263): Chromium reports a <link rel="prefetch" as="script"> as type Script, so
@@ -302,9 +298,6 @@ def settle_decision(elapsed_ms, cap_ms, open_ms, net_quiet_ms, text_quiet_ms):
         return "network-idle"
     if (open_ms and not any(t in DATA_TYPES for _, t in open_ms) and min(ms for ms, _ in open_ms) >= LONG_REQUEST_MS
             and text_quiet_ms >= TEXT_STABLE_MS):
-        return "text-stable"
-    if (text_quiet_ms >= BUSY_STABLE_MS and elapsed_ms >= min(NETWORK_IDLE_FLOOR_MS, cap_ms)
-            and all(ms < SHORT_REQUEST_MS for ms, _ in open_ms)):
         return "text-stable"
     if elapsed_ms >= cap_ms:
         return "deadline"

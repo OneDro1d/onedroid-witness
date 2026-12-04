@@ -2954,4 +2954,11 @@ Secret) is loom-armarium's.
      alike). A slow data API (Fetch or XHR, priority High) still holds the capture to its cap, so decision 250's D106 case is
      unchanged. Tests (RED first): `tests_fetcher/test_settle.py`
      `test_a_link_prefetch_that_never_answers_does_not_hold_the_capture` (a fixture page with one prefetch that hangs 14 s
-     ended `deadline` at 10001 ms before the change) and `test_a_very_low_priority_request_is_not_counted`.
+     ended `deadline` at 10001 ms before the change) and `test_a_very_low_priority_request_is_not_counted`. **Decision 260's
+     busy-stable rule is withdrawn.** CI run 47406401046 (#55) failed two tests whose data request hangs 14 s (they ended
+     `text-stable` at 10003 ms), and one local run failed a third the same way. The egress proxy gives up on a response
+     head after 10 s, so the data request fails just before the settle cap; with nothing open, the busy-stable rule read
+     "text unchanged" as loaded, over the zeros. That is decision 250's case returning through a race. The rule was written
+     for a heartbeat diagnosed outside the sandbox; the pages were held by prefetches, and both settle `network-idle` without
+     it. Its four unit tests and the synthetic heartbeat page test go with it. Test (RED first):
+     `test_a_data_request_that_just_failed_does_not_make_the_page_loaded`.
