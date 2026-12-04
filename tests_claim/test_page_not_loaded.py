@@ -37,6 +37,19 @@ class Decision(unittest.TestCase):
     def test_settle_deadline_is_held_back(self):
         self.assertEqual(js.page_not_loaded({"render": DEADLINE}, ARTICLE), "settle-deadline")
 
+    def test_open_data_fetch_zeros_are_held_back_only_by_the_deadline_label(self):
+        # trilix's ask on #32 (the D106 case): a page whose numbers come from a data fetch still open at the settle cap is
+        # captured over its zeros. The zeros read as a loaded page (no template, no placeholder): the render label decides.
+        # The fetcher half, with a real browser: tests_fetcher/test_settle.py
+        # test_open_data_fetch_past_the_cap_reaches_judge_supports_as_page_not_loaded.
+        zeros = "Downloads\nTotal downloads: 0\nStars: 0"
+        self.assertIsNone(js.page_not_loaded({"render": LOADED}, zeros))
+        self.assertEqual(js.page_not_loaded({"render": DEADLINE}, zeros), "settle-deadline")
+        item = js.item_from_observation(zeros.encode(), None, manifest={"render": DEADLINE})
+        prep = js.prepare(STATEMENT, True, [item])
+        self.assertEqual(prep["stop"], "page-not-loaded")
+        self.assertEqual(prep["detail"]["page_not_loaded"], [{"source": 0, "why": "settle-deadline"}])
+
     def test_older_fetcher_without_render_is_judged_on_its_text(self):
         self.assertIsNone(js.page_not_loaded({}, ARTICLE))
         self.assertIsNone(js.page_not_loaded(None, ARTICLE))
