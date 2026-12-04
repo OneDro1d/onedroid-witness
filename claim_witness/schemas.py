@@ -31,6 +31,7 @@ NULL_REASONS = ("unreachable", "blocked", "robots-disallowed", "unreadable", "to
                 "judge-deadline")  # judge.supports 1.6.0: a cascade stage could not start before the call's deadline
 OBS_PUBLIC_KEYS = ("requested_url", "final_url", "redirects", "fetched_at", "fetch_ms", "status", "resolved_ips", "tls", "robots",
                    "fetcher", "files", "canonicaliser", "platform", "visibility")
+OBS_SETTLED_BY = ("network-idle", "text-stable", "deadline")
 BATCH_KEYS = ("witness", "batch_id", "root", "size", "opened_at", "closed_at", "interval_s", "key_id")
 ANCHORING = ("public", "own")
 HEX64 = re.compile(r"^[0-9a-f]{64}$")
@@ -186,7 +187,13 @@ def check_observation(stmt, witness=None):
         _time(p["fetched_at"], "fetched_at")
         _keys(p["fetcher"], ("id", "version"), "fetcher")
         return
-    _keys(p, OBS_PUBLIC_KEYS, "public observation")
+    # render (brief witness-render-video-2026-12-04 part 1): a newer fetcher's {settled_by, settle_ms}; an older
+    # observation has none and keeps exactly the old fields
+    _keys(p, OBS_PUBLIC_KEYS + (("render",) if isinstance(p, dict) and "render" in p else ()), "public observation")
+    if "render" in p:
+        _keys(p["render"], ("settled_by", "settle_ms"), "render")
+        _need(p["render"]["settled_by"] in OBS_SETTLED_BY, f"render.settled_by: one of {list(OBS_SETTLED_BY)}")
+        _int(p["render"]["settle_ms"], "render.settle_ms")
     _str(p["requested_url"], "requested_url")
     _str(p["final_url"], "final_url")
     _need(stmt["subject"][0]["name"] == p["final_url"], "subject name must be the final URL")
