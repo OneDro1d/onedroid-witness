@@ -547,8 +547,10 @@ Measured 4 Dec 2026 on dev (AKS user nodes, 4 cores, allocatable 3.86; `small-q5
 Dev runs the guaranteed 1 core with `FETCHER_MAX_CONCURRENT` 2. The worst rate is a video beside page captures (2.768),
 so the cap is floor(0.8 x 240 / 2.768) = **69 s** (`k8s/fetcher-dev.yaml`; it was 108 from the video-alone rate). The page
 side of the same run: bsky.app alone took 8.35 s (`fetch_ms` 8350, settled by network idle at 3156 ms); beside the video,
-31 of 31 captures succeeded at 13.1 to 14.3 s, so a heavy page keeps about 0.7 s of the 15 s `FETCHER_TIMEOUT_S` while a
-video runs. A first run of this measurement was discarded: the pod's node dropped UDP DNS to the public resolvers at the
+31 of 31 captures succeeded at 13.1 to 14.3 s, which kept only about 0.7 s of the default 15 s `FETCHER_TIMEOUT_S` while a
+video runs. By the same 0.8 rule the page wall time must be at least 14.3 / 0.8 = 17.9 s, so dev sets `FETCHER_TIMEOUT_S`
+20 (`k8s/fetcher-dev.yaml`); the witness's client waits 45 s (`FETCHER_CLIENT_TIMEOUT_S`), which still covers a post
+capture's page and platform parts run in parallel. A first run of this measurement was discarded: the pod's node dropped UDP DNS to the public resolvers at the
 time, and its page timeouts were DNS, not CPU (the resolver's TCP fallback came after). 4 guaranteed cores
 would give about floor(0.8 x 240 / 0.72) = 266, i.e. 260 (a video-alone rate; the shared-CPU rate there is not measured), but neither 4 nor 2 guaranteed cores schedule there: each
 user node has allocatable 3.86 CPU, the most free requestable CPU on any untainted node was 1.05 (allocatable minus pod
@@ -561,4 +563,4 @@ slots that long). Prod values are set from prod's own measurement.
 - The platform part trusts plc.directory's answer for did:plc (it does not replay the PLC operation log).
 - bsky.app is a heavy script-rendered page (about 8 MB archived): its page capture took 9 to 14 s on the build host when
   idle, and hit the 15 s page wall time twice while the host ran a full test suite (then the post capture is `timeout`).
-  If that shows on dev, raise `FETCHER_TIMEOUT_S` for the fetcher (the witness's client waits 45 s).
+  Dev raises `FETCHER_TIMEOUT_S` to 20 for this and for pages captured beside a video (the witness's client waits 45 s).
