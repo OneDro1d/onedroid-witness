@@ -2929,3 +2929,24 @@ Secret) is loom-armarium's.
      in `tests_claim/test_seal_charge_feed.py` (memory and Postgres), `test_an_unknown_field_is_refused_and_the_answer_names_sealers`
      in `tests_claim/test_key_list_sealers.py`; the storage contract in `tests_claim/test_seal_charge_pg.py` now expects a
      pending batch's rows to be left out until the batch is anchored.
+261. **The exception check does not quote a passage that restates the claim (judge.supports 1.12.0, library 1.26.0; D106 run
+     3, trilix a89d9aec, point 2).** Run 3 turned two judged-supports claims down to `judged-partly-supported`
+     (NOT_SUPPORTED) on a check quote that limits nothing. In both, the page says the statement and the check quoted the
+     passage that says it: once with an origin added (where the claim's own fixes came from, a kind of passage 1.11.0's
+     carve-out did not name), once a lone word of a heading above the restated line. Both reproduced on dev's check model
+     (google/gemma-4-31b-it) 3 of 3 with the 1.11.0 prompt. 1.12.0 makes two changes to the exception prompt: the
+     carve-out list ends "a means, a place, or where something came from (its source or origin)", and right after the
+     example one test the model applies before quoting: "Before you quote a passage, ask: if the passage is true, is every
+     word of the STATEMENT still true? If yes, do not quote it." The five other prompts and all code are 1.11.0's. Probes on
+     dev's check model, 4 Dec, 3 tries a row unless said: the heading case is fixed (0 of 3 fire; 1.11.0 3 of 3); the
+     origin case is NOT (3 of 3 still fire: the model reads "from <a beta release>" as narrowing which fixes); the public
+     set's new row `restated-with-origin` (written for the set in that shape) fires 2 of 3 (1.11.0 3 of 3);
+     `restated-number-change` stays silent; the five older rows and the eight written falsifying candidates of decision
+     255 behave as with 1.11.0 (every must-fire row fires, 2 of 2 on the candidates; the CDC row stays silent). Ten other
+     wordings were measured and rejected: none stopped the origin case on this model, and one that asked the model to name
+     the statement's over-claiming words made it quote the restated line in the heading case. A check model of another
+     maker (qwen/qwen3-235b-a22b-2507) with this prompt stopped the origin case 3 of 3 but fired on the restated line in
+     the heading case 2 of 3: the model choice is a separate setting (`WITNESS_JUDGE_CHECK_MODEL`), not this method. The
+     run-3 cases are private (trilix's file) and are in no file of this repository; this is measured on public cases and
+     two private ones, which is not a quality measure; trilix's D106 re-run measures it. Tests (RED first):
+     `tests_claim/test_judge_exception_restated.py`, and the two rows in `tests_claim/fixtures/judge_regression/cases.jsonl`.

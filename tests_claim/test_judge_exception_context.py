@@ -28,18 +28,17 @@ SET_WORDS = ("CDC", "American Medical Association", "campaign", "Starter", "expo
 
 
 class ExceptionPrompt(unittest.TestCase):
-    def test_version(self):
-        self.assertEqual(js.VERSION, "1.11.0")
-        self.assertEqual(js.EXCEPTION_PROMPT_FILE.name, "judge.supports-1.11.0-exceptions.txt")
+    """Since 1.12.0 (test_judge_exception_restated) the current prompt changes this sentence's list and adds one more; the
+    1.11.0 text is rebuilt from it (text_1_11_0) and checked here as before."""
 
     def test_the_prompt_is_1_10_0_plus_one_sentence(self):
-        text = js.exception_prompt_text()
+        from tests_claim.test_judge_exception_restated import text_1_11_0
+        text = text_1_11_0(js.exception_prompt_text())
         self.assertEqual(text.count(SENTENCE), 1)
         anchor = "so that the STATEMENT as worded says more than the EVIDENCE allows."
         self.assertTrue(text.split(SENTENCE)[0].endswith(anchor))  # right after the task it narrows
         old = text.replace(SENTENCE, "").encode("utf-8")
         self.assertEqual(hashlib.sha256(old).hexdigest(), EXCEPTIONS_1_10_0)
-        self.assertEqual(js.exception_prompt_sha256(), hashlib.sha256(text.encode("utf-8")).hexdigest())
 
     def test_the_example_is_not_from_the_regression_set(self):
         text = js.exception_prompt_text()
@@ -49,7 +48,7 @@ class ExceptionPrompt(unittest.TestCase):
     def test_the_other_prompts_are_1_10_0_byte_for_byte(self):
         d = js.EXCEPTION_PROMPT_FILE.parent
         for suffix, sha in OTHERS_1_10_0.items():
-            p = d / f"judge.supports-1.11.0{suffix}.txt"
+            p = d / f"judge.supports-{js.VERSION}{suffix}.txt"
             self.assertEqual(hashlib.sha256(p.read_bytes()).hexdigest(), sha, p.name)
 
 
