@@ -2971,3 +2971,6 @@ Secret) is loom-armarium's.
      caught an attribution hedge, so the carve-out is not what lets one through. "(source: city archive)" stays silent, as it
      should. Narrowing the carve-out to "where the thing itself came from" changed nothing on the hedges and brought the
      heading case back (2 of 3): rejected. An attribution hedge is a known gap of the exception check, not of this version.
+     **Known limit of judge.supports:** a claim that drops an attribution ("the manufacturer says", "according to a forum
+     post") can be judged SUPPORTED, because the exception check does not take an attribution as a limit on the claim; the
+     record then shows the claim as supported by a source that only reports someone saying it.
