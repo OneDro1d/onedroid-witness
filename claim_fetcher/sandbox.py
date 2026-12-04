@@ -381,7 +381,8 @@ class Recorder:
             return ".".join((host or "").lower().rstrip(".").split(".")[-2:])
         mine = site(page_host)
         rows = [[e.get("type") or "Other", int((now - e["t0"]) * 1000),
-                 "first" if site(urllib.parse.urlsplit(e.get("url") or "").hostname) == mine else "third"]
+                 "first" if site(urllib.parse.urlsplit(e.get("url") or "").hostname) == mine else "third",
+                 e.get("response") is not None, int(e.get("bytes") or 0)]
                 for e in self.req.values()
                 if not e["finished"] and not e["failed"] and e.get("type") not in UNCOUNTED_TYPES]
         return sorted(rows, key=lambda r: -r[1])[:limit]

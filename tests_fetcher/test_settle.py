@@ -377,6 +377,7 @@ def test_open_detail_names_type_age_and_party_never_the_url():
     assert [(r[0], r[2]) for r in got] == [("Fetch", "first"), ("Other", "third")]
     assert 2400 <= got[0][1] <= 2600 and 100 <= got[1][1] <= 300
     assert [r[3:] for r in got] == [[False, 0], [False, 0]]  # no headers yet, no bytes
+    assert "example" not in json.dumps(got) and "other.net" not in json.dumps(got)
 
 
 def test_open_detail_tells_a_body_that_stalled_from_a_request_never_answered():
@@ -387,7 +388,6 @@ def test_open_detail_tells_a_body_that_stalled_from_a_request_never_answered():
     rec.req = {"a": _entry("https://a.test/x.js", "Script", 9.0, now, response={"status": 200}, nbytes=65536),
                "b": _entry("https://a.test/y.js", "Script", 8.0, now)}
     assert [r[3:] for r in rec.open_detail(now, "a.test")] == [[True, 65536], [False, 0]]
-    assert "example" not in json.dumps(got) and "other.net" not in json.dumps(got)
 
 
 def test_open_detail_keeps_the_twenty_oldest():
