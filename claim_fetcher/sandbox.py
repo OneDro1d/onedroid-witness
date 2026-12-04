@@ -1,6 +1,8 @@
 """The worker that runs INSIDE the unprivileged user + network namespace (started by nsrun.run_worker):
 
-    unshare --user --net --map-root-user -- python -m claim_fetcher.sandbox {selftest|capture}
+    unshare --user --net --map-root-user -- python -m claim_fetcher.sandbox {selftest|capture|video}
+
+(video: claim_fetcher/video.py worker, yt-dlp/ffmpeg/whisper-cli through the same bridge, no browser.)
 
 It reads one JSON request on stdin and writes one line "RESULT <json>" on stdout. Inside the namespace the only
 interface is `lo`. The worker brings `lo` up (it holds CAP_NET_ADMIN over this namespace only), opens a TCP listener on
@@ -570,6 +572,9 @@ def main(argv=None):
             emit(asyncio.run(selftest(req)))
         elif mode == "capture":
             emit(asyncio.run(capture(req)))
+        elif mode == "video":  # capture: video (claim_fetcher/video.py): yt-dlp, ffmpeg, whisper-cli; no browser
+            from . import video
+            emit(asyncio.run(video.worker(req)))
         else:
             emit({"ok": False, "code": "internal", "detail": f"unknown mode {mode!r}"})
             return 2

@@ -65,6 +65,17 @@ class Settings:
     hide_paths: tuple = (SERVICE_ACCOUNT_DIR,)
     require_hidden: bool = False  # True: a path that could not be hidden fails the self-test and every capture
     post_timeout_s: float = 15.0  # capture: post, the platform requests (DID document, PDS, handle), beside the page
+    # capture: video (claim_fetcher/video.py): its own time bound, byte and duration caps, frame interval, binaries, model
+    video_timeout_s: float = 240.0  # FETCHER_VIDEO_TIMEOUT_S, the whole video capture (robots.txt included)
+    video_max_bytes: int = 200 * 1024 * 1024  # FETCHER_VIDEO_MAX_BYTES, the proxy's byte budget for a video capture
+    video_max_duration_s: int = 900  # FETCHER_VIDEO_MAX_DURATION_S, refused before download when known, else cut
+    frame_interval_s: int = 10  # FETCHER_VIDEO_FRAME_INTERVAL_S, 1..30
+    ytdlp_bin: str = "yt-dlp"
+    ffmpeg_bin: str = "ffmpeg"
+    ffprobe_bin: str = "ffprobe"
+    whisper_bin: str = "whisper-cli"
+    whisper_model: str = "/opt/whisper-models/ggml-small-q5_1.bin"
+    whisper_threads: int = 4
 
     @classmethod
     def from_env(cls, env=None):
@@ -94,6 +105,20 @@ class Settings:
         hide += [p for p in (env.get("FETCHER_HIDE_PATHS") or "").split(":") if p]
         s.hide_paths = tuple(dict.fromkeys(hide))
         s.require_hidden = env.get("FETCHER_REQUIRE_HIDDEN", "") in ("1", "true", "yes")
+        for var, attr, cast in (("FETCHER_VIDEO_TIMEOUT_S", "video_timeout_s", float),
+                                ("FETCHER_VIDEO_MAX_BYTES", "video_max_bytes", int),
+                                ("FETCHER_VIDEO_MAX_DURATION_S", "video_max_duration_s", int),
+                                ("FETCHER_VIDEO_FRAME_INTERVAL_S", "frame_interval_s", int),
+                                ("FETCHER_YTDLP_BIN", "ytdlp_bin", str), ("FETCHER_FFMPEG_BIN", "ffmpeg_bin", str),
+                                ("FETCHER_FFPROBE_BIN", "ffprobe_bin", str), ("FETCHER_WHISPER_BIN", "whisper_bin", str),
+                                ("FETCHER_WHISPER_MODEL", "whisper_model", str),
+                                ("FETCHER_WHISPER_THREADS", "whisper_threads", int)):
+            if env.get(var):
+                setattr(s, attr, cast(env[var]))
+        if not 1 <= s.frame_interval_s <= 30:
+            raise ValueError("FETCHER_VIDEO_FRAME_INTERVAL_S: 1 to 30 seconds")
+        if s.video_timeout_s <= 0 or s.video_max_bytes <= 0 or s.video_max_duration_s <= 0:
+            raise ValueError("FETCHER_VIDEO_TIMEOUT_S, FETCHER_VIDEO_MAX_BYTES, FETCHER_VIDEO_MAX_DURATION_S: above 0")
         return s
 
 
@@ -305,8 +330,13 @@ async def capture(url, viewport=(1280, 900), settings=None, resolver=None, conne
         shutil.rmtree(tmp, ignore_errors=True)
 
 
-def capture_sync(url, viewport=(1280, 900), settings=None, resolver=None, connector=None):
-    return asyncio.run(capture(url, viewport, settings, resolver=resolver, connector=connector))
+def capture_sync(url, viewport=(1280, 900), settings=None, resolver=None, connector=None, capture="page"):
+    """One capture: `capture` "page" (the browser) or "video" (claim_fetcher/video.py; the viewport is not used)."""
+    if capture == "video":
+        from . import video
+        return asyncio.run(video.capture_video(url, settings, resolver=resolver, connector=connector))
+    page = globals()["capture"]  # the module's page capture (this function's `capture` argument shadows the name)
+    return asyncio.run(page(url, viewport, settings, resolver=resolver, connector=connector))
 
 
 def _own_address():

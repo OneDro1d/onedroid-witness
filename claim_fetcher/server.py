@@ -19,7 +19,7 @@ import os
 import sys
 import threading
 
-from . import FETCHER_ID, VERSION, addr, atproto, post
+from . import FETCHER_ID, VERSION, addr, atproto, post, video
 from .capture import CaptureError, HTTP_STATUS, Settings, capture_sync, run_selftest, to_tar
 
 MAX_BODY = 64 * 1024
@@ -116,11 +116,13 @@ class Handler(http.server.BaseHTTPRequestHandler):
             if not isinstance(url, str) or not url or len(url) > MAX_URL:
                 raise ValueError("url")
             kind = req.get("capture", "page")
-            if kind not in ("page", "post"):
-                raise ValueError("capture must be 'page' or 'post'")
+            if kind not in ("page", "post", "video"):
+                raise ValueError("capture must be 'page', 'post' or 'video'")
             handle = req.get("handle")
-            if kind == "page" and handle is not None:
+            if kind != "post" and handle is not None:
                 raise ValueError("handle goes with capture 'post' only")
+            if kind == "video" and video.is_youtube(url):
+                raise ValueError(f"{video.YOUTUBE_NOTE}: YouTube is not downloaded without a witness-owned Apify key")
             if kind == "post":
                 atproto.parse_post_url(url)  # a bsky.app post URL, else bad-request before any request
                 handle = atproto.normalize_handle(handle) if handle is not None else None
@@ -139,6 +141,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
         try:
             if kind == "post":
                 manifest, files = self.server.capture_fn(url, viewport, kind="post", handle=handle)
+            elif kind == "video":
+                manifest, files = self.server.capture_fn(url, viewport, kind="video")
             else:
                 manifest, files = self.server.capture_fn(url, viewport)
         except CaptureError as e:
@@ -181,6 +185,7 @@ def main(argv=None):
     ap.add_argument("--out", metavar="DIR", help="with --capture: also write manifest.json and the files here")
     ap.add_argument("--post", action="store_true", help="with --capture: capture: post (a bsky.app post URL)")
     ap.add_argument("--handle", help="with --capture --post: the handle to resolve both ways")
+    ap.add_argument("--video", action="store_true", help="with --capture: capture: video (one public video)")
     args = ap.parse_args(argv)
     try:
         settings = Settings.from_env()
@@ -191,6 +196,8 @@ def main(argv=None):
         try:
             if args.post:
                 r = post.capture_post_sync(args.capture, args.handle, DEFAULT_VIEWPORT, settings)
+            elif args.video:
+                r = capture_sync(args.capture, DEFAULT_VIEWPORT, settings, capture="video")
             else:
                 r = capture_sync(args.capture, DEFAULT_VIEWPORT, settings)
         except CaptureError as e:
@@ -227,6 +234,8 @@ def main(argv=None):
     def capture_fn(url, viewport, kind="page", handle=None):
         if kind == "post":
             r = post.capture_post_sync(url, handle, viewport, settings)
+        elif kind == "video":
+            r = capture_sync(url, viewport, settings, capture="video")
         else:
             r = capture_sync(url, viewport, settings)
         return r.manifest, r.files

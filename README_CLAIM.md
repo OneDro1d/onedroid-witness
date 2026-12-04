@@ -259,6 +259,13 @@ Observations of web pages through the fetcher (`claim_fetcher`, branch v1/claim-
   and keeps exactly the fields above): what ended the page's settle wait, `network-idle` | `text-stable` | `deadline`, and
   how long it took in ms (README_FETCHER.md, Render until loaded). The signer refuses any other value; a malformed one from
   the fetcher is dropped, never signed.
+- `video {media_sha256, media_bytes, duration_s, frame_interval_s, frames, transcriber {engine, model, model_sha256}}`
+  (a `capture: video` observation only; every other observation has none and keeps exactly the fields above): the
+  downloaded media's sha256 and size (the media itself is not kept), the seconds transcribed and sampled, the frame interval
+  (1 to 30 s) and the number of frames, and the transcriber (`whisper.cpp`, the ggml model's name and sha256). Its files are
+  `transcript.txt` (`[hh:mm:ss] text`, one line per segment), `info.json`, `frame-<second>.jpg` and `text.canonical.txt`,
+  which is canon/1 of the transcript (plain text), so every method reads a video as its transcript. The signer refuses a
+  `video` with other keys or values (README_FETCHER.md, capture: video); a malformed one from the fetcher is dropped.
 - Public: subject `[{name: final URL, digest: H(canonical manifest)}]` (the signer refuses any other digest). Private (made for
   a private claim, or `POST /v1/observe` with `visibility: private`, the default): the payload is `{visibility,
   body_commitment, fetched_at, fetcher: {id, version}}` and the subject is `observation` with the body commitment.
@@ -267,7 +274,9 @@ Observations of web pages through the fetcher (`claim_fetcher`, branch v1/claim-
   observation's body and files are sealed (AES-256-GCM under keys derived from the master key, BD1). The reuse lookup is a
   keyed tag, never the URL in the clear.
 - `POST /v1/observe {url, capture: "page", visibility?, max_age?, wait?}` answers `{observation_id, envelope, seal, reused,
-  price, disclosure?}`; a failed fetch is 422 with the reason as `error`, and nothing is signed.
+  price, disclosure?}`; a failed fetch is 422 with the reason as `error`, and nothing is signed. `capture: "video"` observes
+  one public video (decision 252); a YouTube URL is 422 `method-not-applicable`, detail `youtube-needs-witness-apify-key`,
+  with no fetch.
   `GET /v1/observations/{id}` (and `/files/{name}`) serves a public observation to anyone and a private one to its account.
 - **`url` evidence**: `{slot, kind: "url", url, capture: "page", max_age?}`. `max_age` (seconds, default 0 = fresh) reuses the
   newest observation of that URL the reader may see: public ones and, for a private claim, the account's own private ones.
@@ -2727,3 +2736,31 @@ Secret) is loom-armarium's.
      Mutant-killing tests added after the review: a palette, greyscale or 16-bit tall PNG is not cut, a chunk with a wrong
      CRC is not sent, a stream shorter than its IHDR is not cut, and a witness whose models file marks no model `"images"`
      records `{"items": [], "models": []}`.
+252. **The witness watches a video (`capture: video`; brief witness-render-video-2026-12-04 part 4, the capture half).** In
+     D106 three claims were "cannot tell" because their evidence was a video. The fetcher now captures one public video in
+     its own sandbox with the binaries and flags social-transcribe uses (yt-dlp through the capture's egress proxy only,
+     ffprobe/ffmpeg on the one local file, whisper.cpp `small-q5_1`; README_FETCHER.md, capture: video): `transcript.txt`
+     with `[hh:mm:ss]` marks, a frame every 10 s, the media's sha256 (the media itself is not kept). The witness:
+     - signs `video {media_sha256, media_bytes, duration_s, frame_interval_s, frames, transcriber {engine, model,
+       model_sha256}}` into the observation exactly as part 1's `render`: optional, absent on every other capture, a
+       malformed one dropped (`observation.video_of`), a bad one refused by the signer (`schemas.check_observation`);
+     - makes `text.canonical.txt` canon/1 of `transcript.txt` (plain text), so judge.supports, match.text and every method
+       that reads an observation's text read a video as its transcript, with no method change and no new library version
+       (judge.supports reads it as any observation's text; a paraphrase of a sentence the video says is SUPPORTED through
+       the fake models);
+     - takes `POST /v1/observe {url, capture: "video"}` and url evidence `{kind: "url", url, capture: "video"}` wherever
+       `capture: "page"` is taken (not post.by-author, which observes with `capture: post` only); a video observation is
+       reused only for a video request (the capture is in the lookup tag);
+     - answers a YouTube URL (host `youtube.com`, `youtube-nocookie.com` or `youtu.be`, or any subdomain of them: `www.`,
+       `m.`, `music.`, `gaming.`) without calling the fetcher: YouTube needs a witness-owned Apify key, a spend item for
+       Michal that is not built. `POST /v1/observe` is 422 `method-not-applicable` with detail
+       `youtube-needs-witness-apify-key`; a claim is CANNOT_WITNESS `method-not-applicable` with
+       `detail.note: "youtube-needs-witness-apify-key"`, no fresh observation and no url of that claim fetched (the
+       precedent: X, LinkedIn, TikTok for post.by-author). A URL whose host is not YouTube but that yt-dlp resolves to
+       YouTube (a page embedding a YouTube player, a short link redirecting there) is refused by the fetcher after its
+       metadata call and before any download (`bad-request`, detail starting with the note), and the witness answers it
+       exactly as a typed YouTube URL (trilix's review of #35);
+     - waits for a video capture `FETCHER_VIDEO_TIMEOUT_S` (default 240, the fetcher's own bound) plus 30 s, read from the
+       same variable as the fetcher; page and post captures keep `FETCHER_CLIENT_TIMEOUT_S` (45).
+     The frames are in the observation for a person and for a later image-reading judge; judge.supports does not send them
+     to a model yet. Tests (RED first): `tests_claim/test_video_observation.py`, `tests_fetcher/test_video.py`.

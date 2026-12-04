@@ -1,30 +1,109 @@
 # claim-fetcher: the claim witness's page fetcher (slice B2a). See README_FETCHER.md.
 # Chromium (Playwright for Python, headless shell) runs inside an unprivileged user + network + mount namespace made by
 # util-linux `unshare`; no Linux capability is added and the container never runs as root.
+#
+# capture: video (README_FETCHER.md "capture: video") adds the open-source tools social-transcribe runs, mirroring
+# trilix-social-mcp 746e02d docker/Dockerfile.transcribe, every one pinned:
+#   * whisper.cpp   by release tag, AND the build fails if the tag no longer points at the commit below (CPU only, static)
+#   * the ggml model by Hugging Face revision AND sha256 (the build fails on any difference)
+#   * yt-dlp        by version AND wheel hash (requirements-video.txt)
+#   * ffmpeg        the Debian package of the base image
+# The image build ends with a REAL transcription of a synthesised sentence with the baked model, as the runtime user, so a
+# build whose model, whisper-cli or ffmpeg is broken does not produce an image.
+
+# debian:bookworm-slim, resolved 2026-10-29 (`crane digest debian:bookworm-slim`), as Dockerfile.transcribe
+ARG DEBIAN_IMAGE=debian:bookworm-slim@sha256:99c0b25c46d0214d5a2091092e7908907dcaecd6a962cde0ac700acee222b6f3
+ARG WHISPER_CPP_VERSION=v1.9.4
+ARG WHISPER_CPP_COMMIT=927cfce34f31707e17f2bff35c349632fb9e2c3a
+# Official ggml models: https://huggingface.co/ggerganov/whisper.cpp (revision of 2024-10-29); small-q5_1 is
+# social-transcribe's default (measured there: 0.63x real time on 4 shared threads, clean text)
+ARG WHISPER_MODEL=small-q5_1
+ARG WHISPER_MODEL_SHA256=ae85e4a935d7a567bd102fe55afc16bb595bdb618e11b2fc7591bc08120411bb
+ARG WHISPER_MODEL_REVISION=5359861c739e955e79d9a303bcbc70fb988958b1
+
+# ============================================================================
+# whisper.cpp (CPU only, static, no -march=native so it runs on any x86-64 node)
+# ============================================================================
+FROM ${DEBIAN_IMAGE} AS whisper
+ARG WHISPER_CPP_VERSION
+ARG WHISPER_CPP_COMMIT
+RUN apt-get update && apt-get install -y --no-install-recommends build-essential cmake git ca-certificates \
+    && rm -rf /var/lib/apt/lists/*
+RUN git clone -q --depth 1 --branch "${WHISPER_CPP_VERSION}" https://github.com/ggml-org/whisper.cpp /src \
+ && head="$(git -C /src rev-parse HEAD)" \
+ && echo "whisper.cpp ${WHISPER_CPP_VERSION} is ${head}" \
+ && [ "${head}" = "${WHISPER_CPP_COMMIT}" ] || { echo "tag ${WHISPER_CPP_VERSION} moved: ${head} != ${WHISPER_CPP_COMMIT}"; exit 1; }
+WORKDIR /src
+RUN set -eu; \
+    EXTRA=""; \
+    if [ "$(uname -m)" = "x86_64" ]; then EXTRA="-DGGML_AVX=ON -DGGML_AVX2=ON -DGGML_FMA=ON -DGGML_F16C=ON"; fi; \
+    cmake -B build -DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=OFF -DGGML_NATIVE=OFF -DGGML_OPENMP=OFF \
+          -DWHISPER_BUILD_TESTS=OFF -DWHISPER_BUILD_SERVER=OFF ${EXTRA}; \
+    cmake --build build -j"$(nproc)" --config Release --target whisper-cli; \
+    install -D -m 0755 build/bin/whisper-cli /out/whisper-cli; \
+    ldd /out/whisper-cli
+
+# ============================================================================
+# the model, fetched at build time and verified
+# ============================================================================
+FROM ${DEBIAN_IMAGE} AS model
+ARG WHISPER_MODEL
+ARG WHISPER_MODEL_SHA256
+ARG WHISPER_MODEL_REVISION
+RUN apt-get update && apt-get install -y --no-install-recommends curl ca-certificates && rm -rf /var/lib/apt/lists/*
+RUN mkdir -p /out && curl -fsSL --retry 5 --retry-delay 5 \
+      -o "/out/ggml-${WHISPER_MODEL}.bin" \
+      "https://huggingface.co/ggerganov/whisper.cpp/resolve/${WHISPER_MODEL_REVISION}/ggml-${WHISPER_MODEL}.bin" \
+ && echo "${WHISPER_MODEL_SHA256}  /out/ggml-${WHISPER_MODEL}.bin" | sha256sum -c -
+
+# ============================================================================
+# runtime
+# ============================================================================
 FROM python:3.12-slim
+ARG WHISPER_MODEL
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
     PLAYWRIGHT_BROWSERS_PATH=/ms-playwright
 
-COPY requirements-fetcher.txt /app/requirements-fetcher.txt
+COPY requirements-fetcher.txt requirements-video.txt /app/
 # util-linux gives unshare; ca-certificates is what robots.txt over https verifies against; playwright installs the
-# headless shell and the shared libraries it needs (as root, at build time only)
+# headless shell and the shared libraries it needs (as root, at build time only); ffmpeg/ffprobe and yt-dlp (hash-pinned)
+# are capture: video's
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends util-linux ca-certificates libatomic1 \
+    && apt-get install -y --no-install-recommends util-linux ca-certificates libatomic1 ffmpeg \
     && pip install --no-cache-dir -r /app/requirements-fetcher.txt \
+    && pip install --no-cache-dir --require-hashes --no-deps -r /app/requirements-video.txt \
     && python -m playwright install --with-deps --only-shell chromium \
     && rm -rf /var/lib/apt/lists/* \
     && useradd --create-home --uid 10001 fetcher
 
+COPY --from=whisper /out/whisper-cli /usr/local/bin/whisper-cli
+COPY --from=model /out/ /opt/whisper-models/
+
 WORKDIR /app
 COPY claim_fetcher /app/claim_fetcher
 # the build context may carry owner-only modes (a workspace with umask 077); the service runs as an unprivileged user
-RUN chmod -R a+rX /app /ms-playwright
+RUN chmod -R a+rX /app /ms-playwright /opt/whisper-models
 USER 10001
 ENV HOME=/tmp \
     FETCHER_WORK_DIR=/tmp \
-    FETCHER_PORT=8090
+    FETCHER_PORT=8090 \
+    FETCHER_YTDLP_BIN=/usr/local/bin/yt-dlp \
+    FETCHER_FFMPEG_BIN=/usr/bin/ffmpeg \
+    FETCHER_FFPROBE_BIN=/usr/bin/ffprobe \
+    FETCHER_WHISPER_BIN=/usr/local/bin/whisper-cli \
+    FETCHER_WHISPER_MODEL=/opt/whisper-models/ggml-${WHISPER_MODEL}.bin
+
+# Build gate, as the runtime user: every video tool starts, and the baked model transcribes a sentence that ffmpeg's flite
+# voice speaks. It fails the build if anything above is broken.
+RUN set -eu; mkdir -p /tmp/gate; \
+    yt-dlp --version; ffmpeg -version | head -1; ffprobe -version | head -1; \
+    ffmpeg -nostdin -hide_banner -loglevel error -f lavfi -i "flite=text='the quick brown fox jumps over the lazy dog':voice=slt" -ar 16000 -ac 1 -c:a pcm_s16le /tmp/gate/say.wav; \
+    whisper-cli -m "${FETCHER_WHISPER_MODEL}" -f /tmp/gate/say.wav -l en -nt -np -t 2 > /tmp/gate/out.txt; \
+    cat /tmp/gate/out.txt; grep -qi "quick brown fox" /tmp/gate/out.txt; \
+    rm -rf /tmp/gate
+
 EXPOSE 8090
 # serves only after the start-up self-test passed; `--selftest-only` prints it and exits
 ENTRYPOINT ["python3", "-m", "claim_fetcher"]

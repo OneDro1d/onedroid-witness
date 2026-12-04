@@ -36,7 +36,7 @@ import urllib.parse
 
 from . import (actions, attempts, crypto, dsse, ids, jcs, judge as judge_mod, methods, observation, ocr, record, screen,
                signer as signer_mod, tarball)
-from .fetcher import FetchFailed
+from .fetcher import YOUTUBE_NOTE, FetchFailed, needs_witness_apify_key, resolved_to_youtube
 from .methods import judge_supports, match_image_text, page_live, post_by_author, recordcheck
 from .methods.result import Result
 from .schemas import ACTION_TYPE, CLAIM_TYPE, KEYLIST_TYPE, OBSERVATION_TYPE
@@ -1091,6 +1091,9 @@ class Witness:
         evidence that cannot be trusted or read)."""
         m = p.method
         ev, rec = {}, []
+        # part 4: a YouTube video URL needs a witness-owned Apify key (not built): then no url of this claim is fetched
+        youtube = next((e["url"] for e in p.evidence if e["kind"] == "url" and e.get("capture") == "video"
+                        and needs_witness_apify_key(e["url"])), None)
         sub = next((e for e in p.evidence if e["kind"] == "object"), None)
         base_vars = {"sha": sub["sha256"]} if sub else {}
         try:
@@ -1123,7 +1126,10 @@ class Witness:
                                  "seal": self.sealer.seal_view(e["id"]), "ed25519_verify": crypto.ed25519_verify}
                 rec.append({"slot": e["slot"], "kind": "record", "id": e["id"]})
             elif e["kind"] == "url":
-                if m.id == "page.live":
+                if youtube:  # method-not-applicable below, with no fetch at all
+                    ev[e["slot"]] = {"slot": e["slot"], "kind": "url", "url": e["url"]}
+                    obs_ids = []
+                elif m.id == "page.live":
                     ev[e["slot"]] = self._page_live_attempts(p, e, ctx)
                     obs_ids = [a["observation"]["id"] for a in ev[e["slot"]]["attempts"] if "observation" in a]
                 elif m.id == "post.by-author" and not post_by_author.applicable(e["url"]):
@@ -1135,8 +1141,13 @@ class Witness:
                     ev[e["slot"]] = a["observation"] if "observation" in a else {"slot": e["slot"], "kind": "url", "url": e["url"],
                                                                                   "failure": a["failure"]}
                     obs_ids = [a["observation"]["id"]] if "observation" in a else []
+                    if "failure" in a and a["failure"].get("youtube"):
+                        youtube = youtube or e["url"]  # method-not-applicable below, as a typed YouTube URL
                 rec.append({"slot": e["slot"], "kind": "url", "url": e["url"], "capture": e["capture"], "observations": obs_ids})
         rec.sort(key=lambda r: [x["slot"] for x in p.evidence].index(r["slot"]))
+        if youtube:
+            vars_ = dict(base_vars, url=youtube, fetched_at="an unknown time")
+            return Result(None, {"note": YOUTUBE_NOTE}, vars_, reason="method-not-applicable"), rec
         if m.id == "match.screenshot":
             img = ev["submitted"]
             img["ocr_text"] = self._ocr().text(img["data"])
@@ -1270,6 +1281,8 @@ class Witness:
             at = part.get("fetched_at") if isinstance(part.get("fetched_at"), str) and ISO.match(part["fetched_at"]) else iso(self.now())
             fail = {"reason": f.reason, "code": f.code, "nxdomain": f.nxdomain, "partial": {k: part[k] for k in ("redirects", "robots") if k in part},
                     "at": at, "dns": []}
+            if resolved_to_youtube(f):  # an embed or a redirect yt-dlp resolved to YouTube: as a typed YouTube URL
+                fail["youtube"] = True
             if f.nxdomain and not part.get("redirects"):
                 try:
                     host = urllib.parse.urlsplit(e["url"]).hostname or ""
@@ -1516,9 +1529,9 @@ class Witness:
             raise WitnessError(422, "invalid-request", str(e)) from None
         capture = body.get("capture", "page")
         handle = body.get("handle")
-        if capture not in ("page", "post"):
-            raise WitnessError(422, "invalid-request", "capture: page or post")
-        if capture == "page" and handle is not None:
+        if capture not in ("page", "post", "video"):
+            raise WitnessError(422, "invalid-request", "capture: page, post or video")
+        if capture != "post" and handle is not None:
             raise WitnessError(422, "invalid-request", "handle goes with capture: post only")
         if capture == "post":  # B5a: a Bluesky post URL only; handle optional (the fetcher then checks the URL's handle)
             if not post_by_author.applicable(url):
@@ -1530,6 +1543,9 @@ class Witness:
                 except methods.ParamsError as e:
                     raise WitnessError(422, "invalid-request", str(e)) from None
                 handle = handle.lower()
+        if capture == "video" and needs_witness_apify_key(url):
+            # part 4: YouTube needs a witness-owned Apify key (a spend item, not built): answered without calling the fetcher
+            raise WitnessError(422, "method-not-applicable", YOUTUBE_NOTE)
         vis = body.get("visibility", "private")
         if vis not in ("public", "private"):
             raise WitnessError(422, "invalid-request", "visibility: public or private")
@@ -1581,6 +1597,8 @@ class Witness:
             try:
                 obs, env, disclosure = self._fresh(account, vis, url, capture, ctx, handle, tier)
             except FetchFailed as f:
+                if resolved_to_youtube(f):  # an embed or a redirect yt-dlp resolved to YouTube: as a typed YouTube URL
+                    raise WitnessError(422, "method-not-applicable", YOUTUBE_NOTE) from None
                 raise WitnessError(422, f.reason, f"the fetch failed ({f.code}); nothing was signed") from None
             out = {"observation_id": obs["id"], "envelope": env, "reused": False}
             if disclosure is not None:
@@ -1972,8 +1990,8 @@ class Witness:
                 raise WitnessError(422, "invalid-evidence", f"evidence {e['slot']}: post.by-author observes with capture: post")
         elif capture == "post":
             raise WitnessError(422, "capture-not-served", f"evidence {e['slot']}: post captures come with post.by-author")
-        elif capture != "page":
-            raise WitnessError(422, "invalid-evidence", f"evidence {e['slot']}: capture is page or post")
+        elif capture not in ("page", "video"):
+            raise WitnessError(422, "invalid-evidence", f"evidence {e['slot']}: capture is page, post or video")
         max_age = e.get("max_age", 0)
         if not isinstance(max_age, int) or isinstance(max_age, bool) or not 0 <= max_age <= MAX_AGE:
             raise WitnessError(422, "invalid-evidence", f"evidence {e['slot']}: max_age, seconds from 0 to {MAX_AGE}")
