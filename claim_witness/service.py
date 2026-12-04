@@ -397,7 +397,7 @@ class Witness:
         return dict(self.cfg.price, models=self._public_models(), free_observations_per_day=self.cfg.free_observations_per_day,
                     image_text=image_text,
                     listed_models=judge_mod.listed_terms(), unlisted_models=judge_mod.unlisted_terms(),
-                    seal=judge_mod.SEAL_RULE,
+                    seal=judge_mod.seal_rule(self.cfg.seal_charge),
                     note="Prices are provisional (DECISIONS BD3). The witness reports a price with each answer; the BFF holds "
                          "and settles the credits.")
 
@@ -405,7 +405,8 @@ class Witness:
         """GET /v1/models (WM-1, public): the ranked model list, rank 1 first, with each run's price and rank note, and the
         rules for naming them (options.models) or any other OpenRouter model."""
         return {"models": self._public_models(), "served": self.cfg.judge is not None, "selection": judge_mod.SHAPES,
-                "listed": judge_mod.listed_terms(), "unlisted": judge_mod.unlisted_terms()}
+                "listed": judge_mod.listed_terms(), "unlisted": judge_mod.unlisted_terms(),
+                "seal": judge_mod.seal_rule(self.cfg.seal_charge)}
 
     def _ocr(self):
         return ocr.Ocr(self.cfg.tesseract_bin)
