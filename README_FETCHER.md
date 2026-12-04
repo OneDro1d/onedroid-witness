@@ -55,8 +55,30 @@ or its host before anything was fetched has none):
 
 The manifest: `requested_url, final_url, redirects [{url, status, location}], fetched_at, fetch_ms, status,
 resolved_ips` (the vetted addresses of the final host), `tls {version, leaf_sha256}` (null over http), `robots`
-(`allowed` | `disallowed` | `unavailable`), `fetcher {id, version, browser, viewport, user_agent, isolation}`, and
-`files [{name, sha256, size, media_type}]`.
+(`allowed` | `disallowed` | `unavailable`), `fetcher {id, version, browser, viewport, user_agent, isolation}`,
+`files [{name, sha256, size, media_type}]`, and `render {settled_by, settle_ms}` (below).
+
+**Render until loaded** (`claim_fetcher/sandbox.py` `settle`, `settle_decision`). After `load` the capture does not wait a
+fixed time: every 250 ms it reads the visible text (`document.body.innerText`, its length and a hash) and the requests still
+open, and ends on the first of:
+- `network-idle`: no counted request open, none started or ended for 500 ms, and the visible text unchanged for 1 s (a
+  count-up animation after the data arrived, or a render deferred by a short timer, is waited out; text written after more
+  than 1 s of silence with no request open is not);
+- `text-stable`: the text unchanged for 3 s while every counted request still open has been open for at least 7 s and
+  none of them can carry the page's data (an image or font that never finishes). A fetch, XHR, script, document or
+  unclassified request still open, however old, keeps the capture going to its cap: a slow data API and a long poll look
+  the same from outside, so the capture never claims the page loaded while one is open, and ends `deadline` instead;
+- `deadline`: the settle time ran out: `FETCHER_SETTLE_MS` (default 10000), bounded by the capture's own 15 s.
+
+Requests of type EventSource, WebSocket, Ping, CSPViolationReport, Media, Prefetch and Manifest are not counted.
+`settle_ms` is how long the wait took, from `load`. A static page usually settles in about 1 s.
+
+What the label does and does not prove. `network-idle` says that for that moment nothing was open and the text had not
+moved for 1 s; it does not prove the page's data arrived. A page that starts its data request from a timer after more
+than 1 s of silence, with nothing open before it, is captured before the request (about 1 s, `network-idle`, data
+missing). `deadline` says the wait ran out: the text was still moving or a data request was still open (judge.supports
+1.7.0 holds such a capture back as `page-not-loaded`). A page that polls with fetch/XHR without end therefore always ends
+`deadline`.
 
 Files:
 - `capture.wacz`: WACZ 1.1.1, built by hand with `warcio` WARC records: `archive/data.warc.gz` (warcinfo, then a
@@ -67,7 +89,7 @@ Files:
 - `response.body`: the main document's bytes exactly as received (content-decoded, never charset-decoded), read through
   the DevTools Fetch domain at the Response stage.
 - `screenshot.png`: full page at the viewport width (1280), capped at 16384 px high.
-- `rendered.html`: the DOM after load (plus up to 5 s for scripts to settle), every element that is not visible carrying
+- `rendered.html`: the DOM once the page has settled (see Render until loaded), every element that is not visible carrying
   `data-witness-hidden="1"`.
 - `hidden-nodes.json`: `[{xpath, excerpt, sha256, reason}]` for the marked elements; `sha256` is over the element's
   whole whitespace-normalised text, `excerpt` its first 200 characters.

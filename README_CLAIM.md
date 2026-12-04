@@ -255,6 +255,10 @@ Observations of web pages through the fetcher (`claim_fetcher`, branch v1/claim-
 - The manifest is the §2.3 predicate with exactly its fields. `fetcher` is `{id, version, browser, viewport}`. `files` lists
   `capture.wacz`, `response.body`, `screenshot.png`, `rendered.html`, `hidden-nodes.json` and `text.canonical.txt`, each with
   `sha256`, `size` and `media_type`. `canonicaliser` is `canon/1`, `platform` is null.
+- `render {settled_by, settle_ms}` (present when the fetcher sent it; an observation from an older fetcher has no `render`
+  and keeps exactly the fields above): what ended the page's settle wait, `network-idle` | `text-stable` | `deadline`, and
+  how long it took in ms (README_FETCHER.md, Render until loaded). The signer refuses any other value; a malformed one from
+  the fetcher is dropped, never signed.
 - Public: subject `[{name: final URL, digest: H(canonical manifest)}]` (the signer refuses any other digest). Private (made for
   a private claim, or `POST /v1/observe` with `visibility: private`, the default): the payload is `{visibility,
   body_commitment, fetched_at, fetcher: {id, version}}` and the subject is `observation` with the body commitment.

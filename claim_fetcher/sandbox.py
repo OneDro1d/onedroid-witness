@@ -246,11 +246,73 @@ def _iso(ts=None):
     return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(ts))
 
 
+# Render until loaded (brief witness-render-video-2026-12-04, part 1). After `load`, the capture polls every SETTLE_POLL_S
+# and ends on the first of:
+# - network-idle: no counted request open, none started or ended for NETWORK_IDLE_MS, and the visible text unchanged for
+#   TEXT_QUIET_MS (a count-up animation after the data arrived is waited out);
+# - text-stable: the text unchanged for TEXT_STABLE_MS while every counted request still open has been open at least
+#   LONG_REQUEST_MS and none of them can carry the page's data (DATA_TYPES: a slow image or font cannot fill the text; a
+#   fetch, XHR, script, document or unclassified request can, however old it is: trilix's review of #31 showed an API
+#   answering at 8.5 s taken for a long poll, so a capture that ends with one open says deadline, never that it loaded);
+# - deadline: the settle time (Settings.settle_ms, bounded by the capture's own deadline) ran out.
+# network-idle proves only that nothing was open for that moment: a fetch a page starts after more than TEXT_QUIET_MS of
+# silence (a timer, nothing open before it) is not waited for (README_FETCHER, Render until loaded).
+SETTLE_POLL_S = 0.25
+NETWORK_IDLE_MS = 500
+TEXT_QUIET_MS = 1000
+TEXT_STABLE_MS = 3000
+LONG_REQUEST_MS = 7000
+# resource types that are long-lived or never carry the page's text: not counted as open requests
+UNCOUNTED_TYPES = frozenset({"EventSource", "WebSocket", "Ping", "CSPViolationReport", "Media", "Prefetch", "Manifest"})
+# counted request types that can carry the page's data: while one is open the capture never ends text-stable
+DATA_TYPES = frozenset({"XHR", "Fetch", "Script", "Document", "Other"})
+SETTLED_BY = ("network-idle", "text-stable", "deadline")
+TEXT_PROBE_JS = """() => { const t = document.body ? document.body.innerText : "";
+    let h = 2166136261; for (let i = 0; i < t.length; i++) { h ^= t.charCodeAt(i); h = Math.imul(h, 16777619) >>> 0; }
+    return t.length + ":" + h; }"""
+
+
+def settle_decision(elapsed_ms, cap_ms, open_ms, net_quiet_ms, text_quiet_ms):
+    """What ends the wait now: "network-idle", "text-stable", "deadline", or None to keep waiting. open_ms: (ms open, CDP
+    resource type) of each counted request still open; net_quiet_ms: since a counted request last started or ended;
+    text_quiet_ms: since the visible text last changed."""
+    if not open_ms and net_quiet_ms >= NETWORK_IDLE_MS and text_quiet_ms >= TEXT_QUIET_MS:
+        return "network-idle"
+    if (open_ms and not any(t in DATA_TYPES for _, t in open_ms) and min(ms for ms, _ in open_ms) >= LONG_REQUEST_MS
+            and text_quiet_ms >= TEXT_STABLE_MS):
+        return "text-stable"
+    if elapsed_ms >= cap_ms:
+        return "deadline"
+    return None
+
+
+async def settle(page, rec, cap_s):
+    """Wait until the page has loaded its data (settle_decision), at most cap_s. Returns {settled_by, settle_ms}."""
+    t0 = time.monotonic()
+    last_text, text_at = None, t0
+    while True:
+        try:
+            probe = await asyncio.wait_for(page.evaluate(TEXT_PROBE_JS), 2)
+        except Exception:  # noqa: BLE001 - a navigation in progress or a busy page: counts as a change
+            probe = object()
+        now = time.monotonic()
+        if probe != last_text:
+            last_text, text_at = probe, now
+        open_ms = rec.open_ms(now)
+        net_quiet_s = now - max(rec.net_at or t0, t0)
+        by = settle_decision(int((now - t0) * 1000), int(cap_s * 1000), open_ms, int(net_quiet_s * 1000),
+                             int((now - text_at) * 1000))
+        if by:
+            return {"settled_by": by, "settle_ms": int((now - t0) * 1000)}
+        await asyncio.sleep(max(0.0, min(SETTLE_POLL_S, cap_s - (now - t0))))
+
+
 class Recorder:
     """Collects the Network domain events of one page."""
 
     def __init__(self, max_response_bytes):
         self.max = max_response_bytes
+        self.net_at = None  # monotonic time a counted request last started or ended
         self.order, self.req = [], {}
         self.main_id = None
         self.main_frame = None
@@ -271,13 +333,24 @@ class Recorder:
                 self.chain.append(p["request"]["url"])
         entry = {"id": rid, "url": p["request"]["url"], "method": p["request"].get("method", "GET"),
                  "headers": p["request"].get("headers") or {}, "type": p.get("type"), "frame": p.get("frameId"),
-                 "wall": p.get("wallTime"), "response": None, "finished": False, "failed": None, "bytes": 0}
+                 "wall": p.get("wallTime"), "response": None, "finished": False, "failed": None, "bytes": 0,
+                 "t0": time.monotonic()}
         self.req[rid] = entry
         self.order.append(entry)
+        self._net(entry)
         if self.main_id is None and p.get("type") == "Document" and (self.main_frame is None
                                                                      or p.get("frameId") == self.main_frame):
             self.main_id = rid
             self.chain.append(entry["url"])
+
+    def _net(self, e):
+        if e.get("type") not in UNCOUNTED_TYPES:
+            self.net_at = time.monotonic()
+
+    def open_ms(self, now):
+        """(ms open, CDP resource type) of each counted request still open (a missing type counts as Other)."""
+        return [(int((now - e["t0"]) * 1000), e.get("type") or "Other") for e in self.req.values()
+                if not e["finished"] and not e["failed"] and e.get("type") not in UNCOUNTED_TYPES]
 
     def on_response(self, p):
         e = self.req.get(p["requestId"])
@@ -297,6 +370,7 @@ class Recorder:
         if e is not None:
             e["finished"] = True
             e["encoded"] = p.get("encodedDataLength", 0)
+            self._net(e)
             if p["requestId"] == self.main_id and e["bytes"] > self.max:
                 self.too_large = "main document"
 
@@ -304,6 +378,7 @@ class Recorder:
         e = self.req.get(p["requestId"])
         if e is not None:
             e["failed"] = p.get("errorText") or "failed"
+            self._net(e)
 
 
 async def _body(cdp, rec, e, deadline):
@@ -402,9 +477,8 @@ async def capture(req):
                 with contextlib.suppress(Exception):
                     await page.wait_for_load_state("load", timeout=max(1, int((deadline - time.monotonic() - reserve)
                                                                               * 1000)))
-                settle = min(req["settle_ms"] / 1000.0, deadline - time.monotonic() - reserve)
-                if settle > 0:
-                    await asyncio.sleep(settle)
+                cap = max(0.0, min(req["settle_ms"] / 1000.0, deadline - time.monotonic() - reserve))
+                render = await settle(page, rec, cap)
                 if rec.too_large:
                     return {"ok": False, "code": "too-large", "detail": rec.too_large, "chain": rec.chain,
                             "redirects": rec.redirects}
@@ -478,7 +552,7 @@ async def capture(req):
         (out_dir / name).write_bytes(blob)
     return {"ok": True, "final_url": main["url"], "status": main["response"].get("status"), "redirects": rec.redirects,
             "chain": rec.chain, "browser": browser_version, "tls": tls,
-            "main_body_source": body_source, "user_agent": user_agent,
+            "main_body_source": body_source, "user_agent": user_agent, "render": render,
             "mime": main["response"].get("mimeType") or None,
             "requests": len(rec.order)}
 

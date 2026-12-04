@@ -130,6 +130,10 @@ PROBE_JS = """
 <script>
 const out = document.getElementById("results");
 function row(t, r){ const li = document.createElement("li"); li.textContent = t + " => " + r; out.appendChild(li); }
+// the capture ends once the page is quiet (render until loaded): a ticker keeps it visibly busy until every probe answered
+const busy = document.createElement("p"); document.body.appendChild(busy);
+let n = 0; const tick = setInterval(() => { busy.textContent = "probing " + (++n); }, 100);
+setTimeout(() => clearInterval(tick), 3300);
 const targets = TARGETS;
 for (const t of targets) {
   const c = new AbortController(); setTimeout(() => c.abort(), 3000);

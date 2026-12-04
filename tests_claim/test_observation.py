@@ -101,5 +101,56 @@ class FromCapture(unittest.TestCase):
             core.sign(schemas.OBSERVATION_TYPE, bad)
 
 
+class Render(unittest.TestCase):
+    """Brief witness-render-video-2026-12-04 part 1: the fetcher's manifest.render {settled_by, settle_ms} is signed into the
+    observation; an observation from an older fetcher (no render) keeps exactly the old shape and stays valid."""
+
+    def setUp(self):
+        self.clock = h.Clock()
+
+    def _pred(self, render):
+        manifest, files = capture(self.clock, render=render)
+        return observation.from_capture(manifest, files, "public")[0]
+
+    def test_render_is_copied_into_the_predicate(self):
+        pred = self._pred({"settled_by": "network-idle", "settle_ms": 812})
+        self.assertEqual(pred["render"], {"settled_by": "network-idle", "settle_ms": 812})
+        self.assertEqual(set(pred), set(schemas.OBS_PUBLIC_KEYS) | {"render"})
+        stmt, _ = observation.statement(pred)
+        schemas.check(schemas.OBSERVATION_TYPE, stmt)
+
+    def test_every_settled_by_value_is_valid(self):
+        for by in ("network-idle", "text-stable", "deadline"):
+            pred = self._pred({"settled_by": by, "settle_ms": 10})
+            self.assertEqual(pred["render"]["settled_by"], by)
+            stmt, _ = observation.statement(pred)
+            schemas.check(schemas.OBSERVATION_TYPE, stmt)
+
+    def test_no_render_keeps_the_old_shape(self):
+        pred = self._pred(None)
+        self.assertNotIn("render", pred)
+        self.assertEqual(set(pred), set(schemas.OBS_PUBLIC_KEYS))
+
+    def test_a_malformed_render_from_the_fetcher_is_dropped_not_signed(self):
+        for bad in ({"settled_by": "whenever", "settle_ms": 5}, {"settled_by": "deadline", "settle_ms": -1},
+                    {"settled_by": "deadline", "settle_ms": 1.5}, {"settled_by": "deadline"}, "deadline"):
+            self.assertNotIn("render", self._pred(bad), bad)
+
+    def test_schema_refuses_a_bad_render(self):
+        pred = self._pred({"settled_by": "deadline", "settle_ms": 10})
+        for bad in ({"settled_by": "soon", "settle_ms": 10}, {"settled_by": "deadline", "settle_ms": -3},
+                    {"settled_by": "deadline", "settle_ms": 10, "extra": 1}, None):
+            stmt, _ = observation.statement(dict(pred, render=bad))  # a correct subject digest over the bad predicate
+            with self.assertRaises(schemas.SchemaError, msg=repr(bad)):
+                schemas.check(schemas.OBSERVATION_TYPE, stmt)
+
+    def test_private_body_carries_render(self):
+        manifest, files = capture(self.clock, render={"settled_by": "text-stable", "settle_ms": 3100})
+        pred, _ = observation.from_capture(manifest, files, "private")
+        stmt, disclosure = observation.statement(pred, salt=bytes(16))
+        self.assertEqual(disclosure["body"]["render"], {"settled_by": "text-stable", "settle_ms": 3100})
+        self.assertNotIn("render", stmt["predicate"])
+
+
 if __name__ == "__main__":
     unittest.main()

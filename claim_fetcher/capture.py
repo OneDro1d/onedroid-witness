@@ -57,7 +57,7 @@ class Settings:
     resolvers: tuple = dnsclient.DEFAULT_RESOLVERS  # public DNS resolvers; each must pass the address rules
     connect_timeout_s: float = 5.0  # per vetted address; no SYN-ACK on every one of them is `timeout`
     max_redirects: int = addr.MAX_REDIRECTS
-    settle_ms: int = 5000
+    settle_ms: int = 10000  # the most a page capture waits after load for its data (sandbox.settle), FETCHER_SETTLE_MS
     robots_unavailable: str = "allow"
     work_dir: str = None
     python: str = None
@@ -124,15 +124,19 @@ def file_entries(files, body_media_type=None):
 
 
 def build_manifest(requested_url, final_url, redirects, fetched_at, fetch_ms, status, resolved_ips, tls, robots,
-                   browser, viewport, files, body_media_type=None, user_agent=None):
+                   browser, viewport, files, body_media_type=None, user_agent=None, render=None):
+    """`render` {settled_by, settle_ms}: what ended the page's settle wait and how long it took (sandbox.settle)."""
     entries = file_entries(files, body_media_type)
-    return {"requested_url": requested_url, "final_url": final_url, "redirects": list(redirects),
+    out = {"requested_url": requested_url, "final_url": final_url, "redirects": list(redirects),
             "fetched_at": fetched_at, "fetch_ms": int(fetch_ms), "status": status, "resolved_ips": list(resolved_ips),
             "tls": tls, "robots": robots,
             "fetcher": {"id": FETCHER_ID, "version": VERSION, "browser": browser, "viewport": list(viewport),
                         "user_agent": user_agent,
                         "isolation": "userns+netns(lo only)+mountns, unix-socket egress proxy"},
             "files": entries}
+    if render is not None:
+        out["render"] = {"settled_by": render.get("settled_by"), "settle_ms": int(render.get("settle_ms") or 0)}
+    return out
 
 
 def to_tar(manifest, files):
@@ -287,7 +291,7 @@ async def capture(url, viewport=(1280, 900), settings=None, resolver=None, conne
             fetched_at=fetched_at, fetch_ms=(time.monotonic() - t0) * 1000, status=res.get("status"),
             resolved_ips=proxy.resolved.get(final_host) or (ips if final_host == host else []), tls=res.get("tls"),
             robots=decision, browser=res.get("browser"), viewport=viewport, files=files,
-            body_media_type=res.get("mime") or None, user_agent=res.get("user_agent"))
+            body_media_type=res.get("mime") or None, user_agent=res.get("user_agent"), render=res.get("render"))
         return Result(manifest, files, list(proxy.log))
     except CaptureError as e:
         if e.manifest is None:  # every error after the first request (robots.txt) carries what was seen

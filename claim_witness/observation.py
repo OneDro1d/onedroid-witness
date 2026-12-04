@@ -62,6 +62,20 @@ def platform_of(p):
     return {k: out[k] for k in PLATFORM_FIELDS}
 
 
+SETTLED_BY = ("network-idle", "text-stable", "deadline")
+
+
+def render_of(r):
+    """The fetcher's `render` {settled_by, settle_ms} (what ended a page capture's settle wait, and how long it took), exactly
+    those two fields, or None: an older fetcher sends none, and a malformed one is dropped rather than signed."""
+    if not isinstance(r, dict) or set(r) != {"settled_by", "settle_ms"} or r["settled_by"] not in SETTLED_BY:
+        return None
+    ms = r["settle_ms"]
+    if not isinstance(ms, int) or isinstance(ms, bool) or ms < 0:
+        return None
+    return {"settled_by": r["settled_by"], "settle_ms": ms}
+
+
 def from_capture(manifest, files, visibility):
     """(the §2.3 manifest predicate, the files with text.canonical.txt added)."""
     out = {k: v for k, v in files.items() if k != TEXT_FILE}
@@ -91,6 +105,9 @@ def from_capture(manifest, files, visibility):
                          "viewport": list(f.get("viewport") or [])},
                 files=entries, canonicaliser=canon.CANON_ID, platform=platform_of(manifest.get("platform")),
                 visibility=visibility)
+    render = render_of(manifest.get("render"))
+    if render is not None:  # absent for an older fetcher: the predicate keeps exactly the old shape
+        pred["render"] = render
     jcs.canonical(pred)  # integers only (BD9): a float from the fetcher stops here
     return pred, out
 
