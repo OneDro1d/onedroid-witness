@@ -430,7 +430,9 @@ Decisions for the four acceptance defects of 24 Nov 2026 (D1-D4; tests `tests_fe
     (4 Dec 2026: a dev node dropped UDP/53 to 1.1.1.1, 8.8.8.8, 9.9.9.9 and 208.67.222.222 while TCP answered, and
     every capture there was `host-not-found`). A UDP reply that does not check out is not trusted and does not switch.
     It asks A, then AAAA, of the first resolver; no answer over either transport, SERVFAIL or a malformed reply moves
-    to the next resolver; 1 s per UDP try, 2 s per TCP try, 4 s per name (inside the proxy's 5 s resolve limit).
+    to the next resolver; 1 s per UDP try, 2 s per TCP try, 4 s per name (inside the proxy's 5 s resolve limit). So
+    when the first resolver drops both UDP and TCP it uses 1 s + 2 s, and the second gets only the 1 s left, over TCP
+    only (before the fallback it was 2 s + 2 s). A reply still truncated over TCP is not used: the next resolver is asked.
     NXDOMAIN is final (no second opinion). If A answers but AAAA fails on every resolver, the A addresses are used.
     Addresses are returned A first: the pod has no IPv6 egress to fall back from.
 16. **Only the CNAME chain counts** (D1): addresses whose owner name is not on the chain from the asked name are ignored,
