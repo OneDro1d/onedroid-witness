@@ -59,6 +59,9 @@ from .methods import judge_supports as js
 MODEL_KEYS = {"id", "vendor", "price_factor", "timeout"}
 OPTIONAL_MODEL_KEYS = {"kind", "rank_note", "reasoning", "images"}  # images: judge.supports 1.8.0 (options.screenshot)
 REASONING_OFF = {"enabled": False}  # OpenRouter's request field for a model listed with "reasoning": false (BRIEF-W3)
+# judge.supports 1.9.0 (WM-4): prompt tokens an over-cap estimate counts per image sent to a model marked images (a fixed
+# figure: what an image costs depends on the model and its provider; the run's usage.cost is what is charged)
+IMAGE_TOKENS_ESTIMATE = 1500
 KINDS = ("chat", "decision")
 MAX_MODELS = 5
 MAX_RANK_NOTE = 200
@@ -570,13 +573,16 @@ class Backend:
         return ans, out
 
     def chat_body(self, spec, system, user, max_tokens, images=None):
-        """The chat request body. `images` (judge.supports 1.8.0, options.screenshot): PNG bytes, each an image_url part (a
-        data URL) after the text part of the user message; without images the user content is the string, as before."""
+        """The chat request body. `images` (judge.supports 1.8.0, options.screenshot): image bytes, each an image_url part (a
+        data URL) after the text part of the user message; without images the user content is the string, as before. 1.9.0:
+        each data URL carries the image's own media type, detected from its bytes (js.image_media_type: image/jpeg for a
+        video frame, image/png for a screenshot)."""
         content = user
         if images:
             content = [{"type": "text", "text": user}] + [
-                {"type": "image_url", "image_url": {"url": "data:image/png;base64," + base64.b64encode(png).decode("ascii")}}
-                for png in images]
+                {"type": "image_url", "image_url": {"url": "data:" + js.image_media_type(img) + ";base64," +
+                                                           base64.b64encode(img).decode("ascii")}}
+                for img in images]
         body = {"model": spec.id, "messages": [{"role": "system", "content": system}, {"role": "user", "content": content}],
                 "temperature": 0, "max_tokens": max_tokens}
         if getattr(spec, "reasoning", None) is False:  # BRIEF-W3: listed with "reasoning": false; added last, nothing else
@@ -940,11 +946,13 @@ class Judge:
                     m.named = True
         return out
 
-    def estimate(self, spec, prep, pl=None, second_question=False):
+    def estimate(self, spec, prep, pl=None, second_question=False, images=0):
         """WM-4 with R5: the most one run can cost, in credits: its prompt tokens (the estimate of judge_supports,
         ceil(characters / 4)) and max_tokens at its catalogue prices, x 1.055 x 2, at least MIN_RUN; an unlisted model adds
         the run fee. A listed model without catalogue pricing estimates MIN_RUN. With the second question a chat run counts
-        its longer prompt and its max_tokens (max_tokens_for)."""
+        its longer prompt and its max_tokens (max_tokens_for). `images` (judge.supports 1.9.0): how many images the call
+        sends (options.screenshot); a chat model marked images counts IMAGE_TOKENS_ESTIMATE prompt tokens for each, any other
+        model none (it is sent no image)."""
         pl = pl if pl is not None else price_list()
         floor, fee = min_run(spec, pl), (0 if spec.listed else RUN_FEE)
         if not usable_pricing(spec.pricing):
@@ -955,6 +963,8 @@ class Judge:
         tokens = prep["detail"]["input_tokens_est"]
         if second_question:
             tokens += js.estimate_tokens(js.prompt_text(True)) - js.estimate_tokens(js.prompt_text())
+        if images and getattr(spec, "images", False):  # 1.9.0: the images this model is sent
+            tokens += images * IMAGE_TOKENS_ESTIMATE
         return estimate_credits(spec.pricing, tokens, self.max_tokens_for(second_question), min_run=floor, run_fee=fee)
 
     def run(self, statement, assertion, objects, count, require, api_key=None, selection=None, max_credits=CAP_DEFAULT,
@@ -983,9 +993,11 @@ class Judge:
         batch starts only with at least DEADLINE_MIN_START_S left; stopped for that reason, judgment.fallthrough gains
         "stopped": "deadline". The exception check starts only with at least DEADLINE_MIN_START_S left; else
         judgment.exception_check is {"state": "not-run-deadline", "model": <id>}, finding None, reason
-        exception-check-failed, nothing charged. `images` (judge.supports 1.8.0, options.screenshot): PNG bytes sent after
+        exception-check-failed, nothing charged. `images` (judge.supports 1.8.0, options.screenshot): image bytes sent after
         the text to every chat run whose model is marked images; `saw_image` lists those models (never the exception check,
-        a decision model or a model not marked). Without images every request is 1.7.0's."""
+        a decision model or a model not marked). Without images every request is 1.7.0's. 1.9.0: the images are screenshots
+        (PNG) and video frames (JPEG), in the order given; an unlisted model's over-cap estimate counts
+        IMAGE_TOKENS_ESTIMATE per image when that model is marked images (estimate)."""
         vars_ = {"statement": statement}
         saw_image = []
         dl = Deadline(self.deadline_s)
@@ -1003,7 +1015,7 @@ class Judge:
         if prep["stop"] is None:
             for spec in selection:
                 if not spec.listed:
-                    spec.estimate = self.estimate(spec, prep, pl, second_question)
+                    spec.estimate = self.estimate(spec, prep, pl, second_question, len(images or ()))
                     if api_key is None and spec.estimate > max_credits:
                         return {"over_cap": {"model": spec.id, "estimate": spec.estimate, "cap": max_credits},
                                 "model_runs": [], "raw": [], "key_rejected": None}

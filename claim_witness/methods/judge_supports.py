@@ -87,6 +87,17 @@ The witness's model backend (claim_witness/judge.py) calls the models; everythin
      a source a quote can point into), so the screenshot can help a model read the page, never stand in for its text.
      judgment.screenshot {items: [{source, sha256, rows}], models: [ids]} says what was sent and which models saw it. The
      prompts are 1.7.0's byte for byte, renamed; a call without the option is 1.7.0's in every byte but the version.
+ 18. a video's frames (method 1.9.0, library 1.22.0, brief witness-render-video-2026-12-04 part 4b), under the same opt-in
+     options.screenshot (no new option; still refused with options.cascade): each evidence item that is a capture: video
+     observation (its observation carries video, its files hold frame-NNNNNN.jpg) sends at most VIDEO_FRAMES_MAX of its
+     frames (frames_for_model, pure: the frames in time order that are JPEGs of at most VIDEO_FRAME_MAX_BYTES, a failing
+     file skipped and not counted; with n of them and k = min(n, VIDEO_FRAMES_MAX), the indices round(i*(n-1)/(k-1)), k = 1
+     the first). They go to the same models as item 17's screenshot, after the text, in evidence order then time order,
+     each image with its own media type (image_media_type, from the bytes: image/jpeg for a frame, image/png for a
+     screenshot). judgment.screenshot.items gains {source, sha256, frame, second} per frame sent (sha256 of the exact bytes
+     sent, frame the file name, second its integer second); a page observation's item is item 17's. An observation with no
+     frames (audio only) sends none. The prompts are 1.8.0's byte for byte, renamed; a call without the option, or with it
+     on page observations only, is 1.8.0's in every byte but the version.
 """
 import hashlib
 import html.parser
@@ -99,7 +110,7 @@ import zlib
 
 from . import canon
 
-VERSION = "1.8.0"
+VERSION = "1.9.0"
 PROMPT_FILE = pathlib.Path(__file__).resolve().parent / "prompts" / f"judge.supports-{VERSION}.txt"
 SECOND_QUESTION_FILE = pathlib.Path(__file__).resolve().parent / "prompts" / f"judge.supports-{VERSION}-second-question.txt"
 EXCEPTION_PROMPT_FILE = pathlib.Path(__file__).resolve().parent / "prompts" / f"judge.supports-{VERSION}-exceptions.txt"
@@ -300,6 +311,41 @@ def screenshot_for_model(png):
         return out, SCREENSHOT_MAX_ROWS
     except (struct.error, zlib.error):
         return None
+
+
+VIDEO_FRAMES_MAX = 8  # 1.9.0: the most frames of one video observation sent to a model
+VIDEO_FRAME_MAX_BYTES = 1_000_000  # 1.9.0: a frame larger than this is not sent
+_JPEG_SIG = b"\xff\xd8\xff"
+_FRAME_NAME = re.compile(r"^frame-([0-9]{6})\.jpg\Z")  # claim_fetcher/video.py FRAME_RE: frame-<second, 6 digits>.jpg
+
+
+def image_media_type(data):
+    """1.9.0: the media type of an image sent to a model, from its bytes: image/jpeg for a JPEG (FF D8 FF, a video frame),
+    else image/png (1.8.0's screenshot, the only other image sent)."""
+    return "image/jpeg" if bytes(data[:3]) == _JPEG_SIG else "image/png"
+
+
+def frames_for_model(files):
+    """[(jpeg bytes, name, second)] of a capture: video observation's files as judge.supports 1.9.0 sends them: the files named
+    frame-NNNNNN.jpg in time order (the name's second, six digits), keeping only those that are JPEGs (start FF D8 FF) of at
+    most VIDEO_FRAME_MAX_BYTES (a file that fails is skipped and does not count), then at most VIDEO_FRAMES_MAX of them,
+    evenly spaced: with n frames and k = min(n, VIDEO_FRAMES_MAX), the indices round(i*(n-1)/(k-1)) for i in 0..k-1 (k = 1:
+    the first frame). The denominator is n-1 or VIDEO_FRAMES_MAX-1 = 7, so no index is ever a half and round() has no tie
+    to break. No frames (an audio-only video, any other observation) -> []. Pure."""
+    if not isinstance(files, dict):
+        return []
+    ok = []
+    for name in sorted(n for n in files if isinstance(n, str) and _FRAME_NAME.match(n)):
+        data = files[name]
+        if isinstance(data, (bytes, bytearray)) and bytes(data[:3]) == _JPEG_SIG and len(data) <= VIDEO_FRAME_MAX_BYTES:
+            ok.append((bytes(data), name, int(_FRAME_NAME.match(name).group(1))))
+    n = len(ok)
+    k = min(n, VIDEO_FRAMES_MAX)
+    if k == 0:
+        return []
+    if k == 1:
+        return [ok[0]]
+    return [ok[round(i * (n - 1) / (k - 1))] for i in range(k)]
 
 
 PAGE_NOT_LOADED = "page-not-loaded"  # 1.7.0: the pre-check stop for an observation of a page that did not load

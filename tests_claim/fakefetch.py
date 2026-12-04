@@ -67,20 +67,26 @@ def video_block(**kw):
 _DEFAULT = object()
 
 
-def video(transcript=VIDEO_TRANSCRIPT, frames=3, block=_DEFAULT, info=None, status=200):
+def video(transcript=VIDEO_TRANSCRIPT, frames=3, block=_DEFAULT, info=None, status=200, frame_files=None):
     """A `capture: video` answer as claim_fetcher's video capture builds it: transcript.txt, info.json, frame-<s>.jpg, and
     manifest.video; no rendered.html, response.body, screenshot.png or WACZ. block: the manifest's video (default video_block
-    with frames=frames; any value, None included, to test what the witness does with a malformed one)."""
+    with frames=frames; any value, None included, to test what the witness does with a malformed one). frame_files
+    (judge.supports 1.9.0 tests): {name: bytes} in place of the generated frames (frames is then their count)."""
+    if frame_files is not None:
+        frames = len(frame_files)
     return {"kind": "video", "transcript": transcript, "frames": frames,
             "block": video_block(frames=frames) if block is _DEFAULT else block,
             "info": info if info is not None else {"title": "Fixture talk", "webpage_url": "https://videos.example/talk"},
-            "status": status, "tamper": None}
+            "status": status, "tamper": None, "frame_files": dict(frame_files) if frame_files is not None else None}
 
 
 def build_video(url, spec, fetched_at):
     files = {"transcript.txt": spec["transcript"], "info.json": json.dumps(spec["info"], sort_keys=True).encode("utf-8")}
-    for i in range(spec["frames"]):
-        files[f"frame-{i * 10:06d}.jpg"] = b"\xff\xd8\xff\xe0 fake frame %d of " % i + url.encode("utf-8")
+    if spec.get("frame_files") is not None:
+        files.update(spec["frame_files"])
+    else:
+        for i in range(spec["frames"]):
+            files[f"frame-{i * 10:06d}.jpg"] = b"\xff\xd8\xff\xe0 fake frame %d of " % i + url.encode("utf-8")
     media = {"transcript.txt": "text/plain; charset=utf-8", "info.json": "application/json"}
     entries = [{"name": n, "sha256": hashlib.sha256(b).hexdigest(), "size": len(b), "media_type": media.get(n, "image/jpeg")}
                for n, b in files.items()]
