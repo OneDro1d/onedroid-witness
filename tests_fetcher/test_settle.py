@@ -421,8 +421,12 @@ def test_build_manifest_keeps_the_deadline_detail_out_of_the_record():
 
 
 def test_a_deadline_capture_logs_why_without_a_url(site_factory, caplog):
-    """The slow data API of the test above, end to end: the capture ends `deadline` and logs one settle-deadline event whose
-    open list holds the API's request (a first-party data request open a second or more), and no URL or path."""
+    """The slow data API of the test above, end to end: the capture ends `deadline` and logs one settle-deadline event that
+    names the API's request, and no URL or path. The API sends nothing for 14 s, and the egress proxy gives up on a response
+    head after 10 s, the settle cap: whichever ends first decides where the request shows. Still open at the cap, it is in
+    the open list (a first-party data request open a second or more); given up by the proxy first, the open list is empty
+    and the proxy's view holds it (a first-party entry that is not "ok", with 0 bytes down). Either names why; the test
+    asserted only the first and failed in CI run 47889221479 (proxy ["http", "first", 80, "unreachable", 0])."""
     need_sandbox()
     site = site_factory({"/": page(BROWSER_BUILT),
                          "/api/stats": (200, {"Content-Type": "application/json"},
@@ -439,7 +443,9 @@ def test_a_deadline_capture_logs_why_without_a_url(site_factory, caplog):
     assert ev["proxy"] and all(len(p) == 5 and p[0] in ("connect", "http", "origin-form") and p[1] in ("first", "third")
                                and isinstance(p[2], (int, type(None))) and isinstance(p[4], int) for p in ev["proxy"]), ev
     assert any(p[3] == "ok" and p[1] == "first" for p in ev["proxy"]), ev
-    assert any(r[0] in sandbox.DATA_TYPES and r[1] >= 1000 and r[2] == "first" for r in ev["open"]), ev
+    api_open = any(r[0] in sandbox.DATA_TYPES and r[1] >= 1000 and r[2] == "first" for r in ev["open"])
+    api_given_up = any(p[1] == "first" and p[3] != "ok" and p[4] == 0 for p in ev["proxy"])
+    assert api_open or api_given_up, ev
     assert all(len(r) == 8 and isinstance(r[3], bool) and isinstance(r[4], int) for r in ev["open"]), ev
     text = json.dumps(ev)
     assert "/api/stats" not in text and "fixture.test" not in text and "://" not in text
