@@ -111,6 +111,13 @@ class NotALimit(unittest.TestCase):
         d = decide(st, page, "our second shop opened its doors", "On March 14th, 2025, our second shop opened its doors")
         self.assert_dropped(d, "no-narrowing-mark")
 
+    def test_where_backported_fixes_came_from_is_no_limit_with_a_capitalised_name(self):
+        st = "Version 2.4.0 of Tidepool ships with faster indexing and backported crash fixes."
+        page = ("Release notes.\nTidepool 2.4.0 is out. It brings faster indexing and backported crash fixes from Tidepool "
+                "Next 3.1.rc2, which is still being tested by the maintainers of the project.")
+        d = decide(st, page, "faster indexing", "backported crash fixes from Tidepool Next 3.1.rc2")
+        self.assert_dropped(d, "no-narrowing-mark")
+
     def test_co_actors_named_after_with_are_no_limit(self):
         st = "The museum opened a new wing in 2024."
         page = ("News from the museum.\nThe new wing opened in 2024 with our partners at the Lisbon Arts Council and the "

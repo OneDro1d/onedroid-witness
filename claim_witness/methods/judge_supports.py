@@ -128,7 +128,9 @@ The witness's model backend (claim_witness/judge.py) calls the models; everythin
      English item (ENGLISH_HINTS at least ENGLISH_MIN_SHARE of its words): the passage's sentence holds no NARROW_MARKS word
      or NARROW_PHRASES phrase and no negation that the statement does not hold, and no number the statement does not hold
      (a number word or an ordinal is its number; a date's day or year beside a month, when the statement names a month or a
-     year, and a part of a version string, when the statement holds one, are detail, not a conflict). exception_check
+     year, and a part of a version string, when the statement holds one, are detail, not a conflict), and no capitalised
+     name the statement does not hold (capital_marks: a place, a language, a group; not first in the sentence or after a
+     colon, not a month, not after a CO_ACTOR_OPENERS word, not in the run of names right after "from"). exception_check
      gains `dropped` [{source, start, end, why}] (why: menu, provenance, no-narrowing-mark), recorded beside `verified`. On
      an item that is not English only rules 1 and 2 apply. The cascade's Stage 1 check is unchanged. The prompts are
      1.12.0's byte for byte, renamed.
@@ -1157,7 +1159,10 @@ NARROW_MARKS = frozenset((
     "plus extra additional surcharge fee fees "
     # time
     "until till through thru temporary temporarily ends expires expiry expiring starting later soon upcoming planned yet "
-    "pending deadline deprecated discontinued "
+    "pending deadline deprecated discontinued ended expired closed weekday weekdays weekend weekends monday mondays "
+    "tuesday tuesdays wednesday wednesdays thursday thursdays friday fridays saturday saturdays sunday sundays "
+    # a kind of place or seller ("partner shops"; the plural "partners" is a co-actor, decision 255)
+    "partner "
     # stage
     "beta alpha preview pilot trial experimental waitlist invite invitation testing prototype rollout gradually phased labs "
     # platform
@@ -1172,7 +1177,12 @@ NARROW_MARKS = frozenset((
     "admin admins administrator administrators owner owners manager managers moderator moderators staff employee employees "
     "editor editors developer developers verified approved").split())
 NARROW_PHRASES = (("up", "to"), ("at", "most"), ("at", "least"), ("other", "than"), ("apart", "from"), ("subject", "to"),
-                  ("early", "access"), ("coming", "soon"), ("rolling", "out"), ("opt", "in"), ("while", "supplies"))
+                  ("early", "access"), ("coming", "soon"), ("rolling", "out"), ("opt", "in"), ("while", "supplies"),
+                  ("sold", "out"), ("no", "longer"))
+# A word that opens a co-actor phrase (decision 255's carve-out: a co-actor or partner keeps the claim true): the capitalised
+# names after it, to the sentence's end, are who helped, not a limit.
+CO_ACTOR_OPENERS = frozenset("partners partnership collaboration cooperation funding funded grant grants sponsor sponsors "
+                             "sponsored thanks together".split())
 _NUMBER_WORDS = dict(zip(
     "zero one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen seventeen "
     "eighteen nineteen twenty".split(), range(21)))
@@ -1279,7 +1289,31 @@ def narrowing_marks(sentence, statement):
             found.add(" ".join(p))
     if _negation(se) and not (_negation(st) or "not" in sts):
         found.add("not")
-    return sorted(found)
+    return sorted(found | set(capital_marks(sentence, statement)))
+
+
+def capital_marks(sentence, statement):
+    """Names that narrow (trilix's probe on #58: a country, a city, a language, a group): each word with a capital first
+    letter that the statement does not hold, and that is not first in the sentence or after a colon, not a month, not "I",
+    holds no digit, does not follow a CO_ACTOR_OPENERS word in the sentence, and is not in the run of names right after
+    "from" (where something came from, decision 261's carve-out; "the" may sit inside the run) (casefolded, sorted)."""
+    sts = set(_toks(statement))
+    text = sentence.replace(MARK, " ")
+    out, first, co_actor, origin, prev = set(), True, False, False, 0
+    for m in _WORD_RE.finditer(text):
+        w, lw = m.group(), m.group().casefold()
+        if ":" in text[prev:m.start()]:
+            first = True
+        capital = w[0].isupper() and w != "I" and not any(c.isdigit() for c in w)
+        origin = origin and (capital or lw == "the")
+        if (capital and not first and not co_actor and not origin and lw not in sts and lw not in _MONTHS):
+            out.add(lw)
+        if lw in CO_ACTOR_OPENERS:
+            co_actor = True
+        if lw == "from":
+            origin = True
+        first, prev = False, m.end()
+    return sorted(out)
 
 
 def new_numbers(sentence, statement):
