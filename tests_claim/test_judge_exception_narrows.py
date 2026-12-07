@@ -106,9 +106,16 @@ class NotALimit(unittest.TestCase):
 
     def test_a_restatement_with_the_day_of_a_dated_claim_is_no_limit(self):
         st = "The Harbor Bakery opened its second shop in March 2025."
-        page = ("About the Harbor Bakery.\nOn March 14th, 2025, our second shop opened its doors on Quay Street. "
+        page = ("About the Harbor Bakery.\nOn March 14th, 2025, our second shop opened its doors. "
                 "We bake the bread for both shops in the first one every morning.")
         d = decide(st, page, "our second shop opened its doors", "On March 14th, 2025, our second shop opened its doors")
+        self.assert_dropped(d, "no-narrowing-mark")
+
+    def test_co_actors_named_after_with_are_no_limit(self):
+        st = "The museum opened a new wing in 2024."
+        page = ("News from the museum.\nThe new wing opened in 2024 with our partners at the Lisbon Arts Council and the "
+                "Harbor Trust. It holds the maps of the old port.")
+        d = decide(st, page, "It holds the maps of the old port", "with our partners at the Lisbon Arts Council and the Harbor Trust")
         self.assert_dropped(d, "no-narrowing-mark")
 
     def test_the_start_of_a_window_whose_end_the_claim_states_is_no_limit(self):
@@ -181,6 +188,53 @@ class StillALimit(unittest.TestCase):
         st = "Quayride dostarcza zakupy w ciągu godziny."
         page = "Zamówienia Quayride docierają do klienta w ciągu 45 minut. Usługa działa w Porto, gdzie flota jest mała."
         self.assert_kept(decide(st, page, "Zamówienia Quayride docierają do klienta", "Usługa działa w Porto"))
+
+
+FILLER = ("Product news.\nWe ship new things every month and we write about each one here. {} "
+          "Thank you for reading this page.")
+
+
+class StillALimitTrilix(unittest.TestCase):
+    """trilix's probe on #58 (msg 63df2ec0, synthetic): seven real limits that 007ba8c dropped as no-narrowing-mark: a place,
+    a city, a language, a group of people, a kind of shop, a time that has passed, days of the week."""
+
+    def kept(self, statement, sentence):
+        d = decide(statement, FILLER.format(sentence), "We ship new things every month", sentence)
+        StillALimit.assert_kept(self, d)
+
+    def test_1_a_country(self):
+        self.kept("The app lets you pay with your phone.", "Phone payments are available in Germany.")
+
+    def test_2_a_city(self):
+        self.kept("Same-day delivery is here.", "Same-day delivery covers London addresses.")
+
+    def test_3_a_language(self):
+        self.kept("The assistant answers questions about your bill.", "The assistant answers in English.")
+
+    def test_4_a_group_of_people(self):
+        self.kept("Anyone can open an account.", "Accounts are open to residents of the EU.")
+
+    def test_5_partner_shops(self):
+        self.kept("The card works at every shop.", "The card works at partner shops.")
+
+    def test_6_a_time_that_has_passed(self):
+        self.kept("The discount is on.", "The discount ended last week.")
+
+    def test_7_days_of_the_week(self):
+        self.kept("Support answers around the clock.", "Support answers on weekdays.")
+
+
+class KnownLimit(unittest.TestCase):
+    """What the capitalised-word mark costs (decision 264): a place named beside a restatement counts as narrowing, so the
+    passage is kept and the finding is judged-partly-supported."""
+
+    def test_a_place_named_beside_a_restatement_counts_as_narrowing(self):
+        st = "The Harbor Bakery opened its second shop in March 2025."
+        page = ("About the Harbor Bakery.\nOn March 14th, 2025, our second shop opened its doors on Quay Street. "
+                "We bake the bread for both shops in the first one every morning.")
+        d = decide(st, page, "We bake the bread for both shops",
+                   "On March 14th, 2025, our second shop opened its doors on Quay Street")
+        StillALimit.assert_kept(self, d)
 
 
 # ======================================================================================================== the public set
