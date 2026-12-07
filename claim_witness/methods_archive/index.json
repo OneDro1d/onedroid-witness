@@ -215,6 +215,12 @@
    "library_version": "1.26.0",
    "commit": "554169ca942afd57ad5355cc5c34bb07423e5518",
    "first_commit_date": "2026-12-04T18:46:04Z"
+  },
+  {
+   "sha256": "c7ea9b0b9c489ecea5ceb002bfa7ac0b32dbfa670c854439b2b6d11548dff2e0",
+   "library_version": "1.27.0",
+   "commit": "69bd815654c8999502f282497a9621709f783e8d",
+   "first_commit_date": "2026-12-07T18:53:24Z"
   }
  ]
 }

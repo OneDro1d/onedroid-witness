@@ -276,7 +276,7 @@ class AThroughTheApi(ThroughTheApi):
         self.assertEqual(len(ec["verified"]), 1)
         self.assertEqual(len(ec["raw_output_sha256"]), 64)
         self.assertEqual(ec["prompt_sha256"], js.exception_prompt_sha256())
-        self.assertEqual(p["method"]["version"], "1.12.0")
+        self.assertEqual(p["method"]["version"], "1.13.0")
         req = [r for r in self.fake.chat_requests() if r["body"]["model"] == CHECK]
         self.assertEqual(len(req), 1)
         self.assertEqual(req[0]["body"]["messages"][0]["content"], js.exception_prompt_text())
@@ -384,12 +384,12 @@ class CheckNotConfigured(ThroughTheApi):
 
 class Versions(ThroughTheApi):
     def test_versions_and_methods_list(self):
-        self.assertEqual(js.VERSION, "1.12.0")
-        self.assertEqual(methods.LIBRARY_VERSION, "1.26.0")
+        self.assertEqual(js.VERSION, "1.13.0")
+        self.assertEqual(methods.LIBRARY_VERSION, "1.27.0")
         code, m, _ = self.s.call("GET", "/v1/methods", key=None)
         self.assertEqual(code, 200, m)
         entry = [x for x in m["methods"] if x["id"] == "judge.supports"][0]
-        self.assertEqual(entry["version"], "1.12.0")
+        self.assertEqual(entry["version"], "1.13.0")
         self.assertEqual(entry["check_model"], CHECK)
         self.assertEqual(entry["exception_prompt_sha256"], js.exception_prompt_sha256())
 
