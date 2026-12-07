@@ -37,7 +37,8 @@ from .result import Result
 # 1.23.0: judge.supports 1.10.0, a frame is sent only whole (ends FF D9) and of at least 1000 bytes (whole_frame), and each
 # image sent is preceded by a text label, "evidence N, video frame at M:SS" or "evidence N, screenshot" (image_label)
 # 1.25.0: record.valid and record.disclose 1.4.0, Base mainnet ("base", 8453) is a public chain beside base-sepolia (D6)
-LIBRARY_VERSION = "1.26.0"
+# 1.27.0: judge.supports 1.13.0, a verified exception must narrow the claim (exception_narrows: menu, provenance, no mark)
+LIBRARY_VERSION = "1.27.0"
 POSITIVE, NEGATIVE, NEUTRAL = "positive", "negative", "neutral"
 HEX_COMMIT = re.compile(r"^[0-9a-f]{7,40}$")
 MAX_QUOTE = 4000

@@ -247,5 +247,31 @@ class ThroughTheApi(unittest.TestCase):
         self.assertEqual(ec.get("dropped"), [{"source": 0, "start": start, "end": start + len("Enterprise"), "why": "menu"}])
 
 
+# ======================================================================================================== versions
+
+PROMPTS_1_12_0 = {  # suffix -> sha256 of the 1.12.0 file; 1.13.0 changes code only
+    "": "78fc2b6ec04e9fbbc43c5142e5540f8fbe8e27e95f2044969954c88f863f31d3",
+    "-exceptions": "565458d4e2a03fe359005cb2d4206f6a0f7cf56fb214984481b69aa07ed776af",
+    "-others": "a4f3371f4c61ca29a24ff15c5ab041e4e3eb9e63688c4d0f00de8cd3861d93f0",
+    "-second-question": "e3b1a49796169f01302a5a9d71165043c0b666ec628885e8926dad14a4f8a88d",
+    "-shows": "4304a09668c71d63b80cb7b6e9845b6f48800ff3ff6927ce6752c53c9e85fbae",
+    "-stage": "f225a26474beeb969296d573511036c25e1f8abd8a9d5e38d38a7ef2f60a2970",
+}
+
+
+class Versions(unittest.TestCase):
+    def test_method_and_library(self):
+        self.assertEqual(js.VERSION, "1.13.0")
+        self.assertEqual(methods.LIBRARY_VERSION, "1.27.0")
+
+    def test_the_prompts_are_1_12_0_byte_for_byte(self):
+        import hashlib
+        d = js.EXCEPTION_PROMPT_FILE.parent
+        self.assertEqual(sorted(p.name for p in d.iterdir()), sorted(f"judge.supports-1.13.0{s}.txt" for s in PROMPTS_1_12_0))
+        for suffix, sha in PROMPTS_1_12_0.items():
+            p = d / f"judge.supports-1.13.0{suffix}.txt"
+            self.assertEqual(hashlib.sha256(p.read_bytes()).hexdigest(), sha, p.name)
+
+
 if __name__ == "__main__":
     unittest.main()

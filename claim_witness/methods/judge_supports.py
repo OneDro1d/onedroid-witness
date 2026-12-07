@@ -119,6 +119,19 @@ The witness's model backend (claim_witness/judge.py) calls the models; everythin
      example one test the model applies before quoting: "if the passage is true, is every word of the STATEMENT still true?
      If yes, do not quote it." Run 3's two wrong quotes were the page passages that SAY the claim (one with an origin added,
      one a lone heading word). Everything else in that prompt, the five other prompts and all code are 1.11.0's.
+ 22. a verified exception must narrow the claim (method 1.13.0, library 1.27.0, D106 run 4, trilix 8a3a8e65): the prompt
+     changes of 1.11.0 and 1.12.0 did not hold on the check model, so the plain check now decides in code, after the quotes
+     are verified and the reliance lines dropped (exception_narrows, pure). A verified passage is dropped, and does not count,
+     when (1) menu: every line it touches is a short line (at most MENU_MAX_WORDS words, no closing punctuation) in a run of
+     at least MENU_MIN_LINES such lines; (2) provenance: the first line it touches starts by naming where something came
+     from (PROVENANCE_LINE: "Source:", "Credit:", "By <Name>", "Originally published", ...); (3) no narrowing mark, on an
+     English item (ENGLISH_HINTS at least ENGLISH_MIN_SHARE of its words): the passage's sentence holds no NARROW_MARKS word
+     or NARROW_PHRASES phrase and no negation that the statement does not hold, and no number the statement does not hold
+     (a number word or an ordinal is its number; a date's day or year beside a month, when the statement names a month or a
+     year, and a part of a version string, when the statement holds one, are detail, not a conflict). exception_check
+     gains `dropped` [{source, start, end, why}] (why: menu, provenance, no-narrowing-mark), recorded beside `verified`. On
+     an item that is not English only rules 1 and 2 apply. The cascade's Stage 1 check is unchanged. The prompts are
+     1.12.0's byte for byte, renamed.
 """
 import hashlib
 import html.parser
@@ -131,7 +144,7 @@ import zlib
 
 from . import canon
 
-VERSION = "1.12.0"
+VERSION = "1.13.0"
 PROMPT_FILE = pathlib.Path(__file__).resolve().parent / "prompts" / f"judge.supports-{VERSION}.txt"
 SECOND_QUESTION_FILE = pathlib.Path(__file__).resolve().parent / "prompts" / f"judge.supports-{VERSION}-second-question.txt"
 EXCEPTION_PROMPT_FILE = pathlib.Path(__file__).resolve().parent / "prompts" / f"judge.supports-{VERSION}-exceptions.txt"
@@ -1122,6 +1135,195 @@ def prepare(statement, assertion, items):
             "input_sha256": hashlib.sha256(pc["input"].encode("utf-8")).hexdigest(), "items": masked}
 
 
+# ------------------------------------------------------------------------------------------------------------- narrowing (1.13.0)
+
+MENU_MAX_WORDS = 3  # a menu line: at most this many words, and no closing punctuation
+MENU_MIN_LINES = 4  # ... in a run of at least this many such lines
+ENGLISH_HINTS = frozenset("the and of is are was were with this that which your have has will been you our for from it at "
+                          "up new can not all".split())
+ENGLISH_MIN_SHARE = 0.03  # an item is English when at least this share of its words are ENGLISH_HINTS
+# Words that narrow a claim, by kind. A word the statement already holds narrows nothing.
+NARROW_MARKS = frozenset((
+    # scope
+    "only solely exclusively except excepting excluding excludes excluded exclusion exclusions limited limit limits "
+    "limitation limitations restricted restriction restrictions restrict some select selected certain specific partial "
+    "partially partly maximum minimum max min capped eligible eligibility qualifying conditions terms "
+    # condition
+    "if unless provided requires required require requiring needs must optional optionally enable enabled disable "
+    "disabled default "
+    # negation
+    "no not none never without cannot unavailable "
+    # an added cost
+    "plus extra additional surcharge fee fees "
+    # time
+    "until till through thru temporary temporarily ends expires expiry expiring starting later soon upcoming planned yet "
+    "pending deadline deprecated discontinued "
+    # stage
+    "beta alpha preview pilot trial experimental waitlist invite invitation testing prototype rollout gradually phased labs "
+    # platform
+    "ios android iphone ipad mac macos windows linux desktop mobile phone tablet web browser chrome firefox safari app apps "
+    "console pc playstation xbox "
+    # place
+    "region regions regional country countries city cities market markets local locally single "
+    # plan
+    "plan plans tier tiers paid premium pro enterprise business subscriber subscribers subscription member members "
+    "membership supporter supporters license licence licensed basic starter free team teams "
+    # role
+    "admin admins administrator administrators owner owners manager managers moderator moderators staff employee employees "
+    "editor editors developer developers verified approved").split())
+NARROW_PHRASES = (("up", "to"), ("at", "most"), ("at", "least"), ("other", "than"), ("apart", "from"), ("subject", "to"),
+                  ("early", "access"), ("coming", "soon"), ("rolling", "out"), ("opt", "in"), ("while", "supplies"))
+_NUMBER_WORDS = dict(zip(
+    "zero one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen seventeen "
+    "eighteen nineteen twenty".split(), range(21)))
+_NUMBER_WORDS.update(dict(zip("thirty forty fifty sixty seventy eighty ninety hundred thousand".split(),
+                              (30, 40, 50, 60, 70, 80, 90, 100, 1000))))
+_NUMBER_WORDS.update(dict(zip(
+    "first second third fourth fifth sixth seventh eighth ninth tenth eleventh twelfth thirteenth fourteenth fifteenth "
+    "sixteenth seventeenth eighteenth nineteenth twentieth".split(), range(1, 21))))
+_MONTHS = frozenset("january february march april may june july august september october november december jan feb mar apr "
+                    "jun jul aug sep sept oct nov dec".split())
+_NUMBER_TOKEN = re.compile(r"^([0-9]+)(?:st|nd|rd|th)?$")
+_VERSION = re.compile(r"\b[0-9]+\.[0-9]+(?:\.[0-9A-Za-z]+)+\b|\b[0-9]+(?:\.[0-9]+)*[.-]?(?:alpha|beta|rc|pre|dev)[0-9]*\b"
+                      r"|\bv[0-9]+(?:\.[0-9]+)+\b", re.IGNORECASE)
+_SENTENCE_END = re.compile(r"[.!?](?=\s|$)")
+_TIMESTAMP = re.compile(r"\[[0-9]{1,2}(?::[0-9]{2}){1,2}(?:\.[0-9]+)?\]")  # a transcript's cue time, "[00:01:12]": no number
+PROVENANCE_LINE = re.compile(
+    r"^[\W_]*(?:(?:sources?|via|credits?|image\s+credits?|photo\s+credits?|photos?|images?|pictures?|captions?|citations?|"
+    r"references?|tags?|filed\s+under|courtesy(?:\s+of)?)\s*[:|–—-]"
+    r"|(?:copyright|(?:originally|first)\s+(?:published|posted|appeared|reported)|"
+    r"(?:written|posted|published|reported|updated|edited|reviewed|shared|translated)\s+(?:by|on)|read\s+more|see\s+also)\b)",
+    re.IGNORECASE)
+_BYLINE = re.compile(r"^[\W_]*[Bb]y\s+[A-Z][\w'’-]*|^\s*(?:©|\([cC]\))")
+
+
+def _toks(text):
+    return [w.casefold() for w in _WORD_RE.findall(text.replace(MARK, " "))]
+
+
+def _number_of(tok):
+    m = _NUMBER_TOKEN.match(tok)
+    return int(m.group(1)) if m else _NUMBER_WORDS.get(tok)
+
+
+def _lines(vis):
+    out, pos = [], 0
+    for line in vis.split("\n"):
+        out.append((pos, pos + len(line)))
+        pos += len(line) + 1
+    return out
+
+
+def _menu_line(text):
+    s = text.replace(MARK, " ").strip()
+    return bool(s) and 1 <= len(_WORD_RE.findall(s)) <= MENU_MAX_WORDS and s[-1] not in ".!?:;,"
+
+
+def in_menu(vis, start, end):
+    """True when every line the span touches is a short line (_menu_line) in a run of at least MENU_MIN_LINES of them."""
+    lines = _lines(vis)
+    touched = [i for i, (a, b) in enumerate(lines) if a < end and start < b] or \
+              [i for i, (a, b) in enumerate(lines) if a <= start <= b][:1]
+    if not touched or not all(_menu_line(vis[slice(*lines[i])]) for i in touched):
+        return False
+    lo, hi = touched[0], touched[-1]
+    while lo > 0 and _menu_line(vis[slice(*lines[lo - 1])]):
+        lo -= 1
+    while hi + 1 < len(lines) and _menu_line(vis[slice(*lines[hi + 1])]):
+        hi += 1
+    return hi - lo + 1 >= MENU_MIN_LINES
+
+
+def is_provenance(vis, start):
+    """True when the first line the span touches starts by naming where something came from (PROVENANCE_LINE, a byline)."""
+    a = vis.rfind("\n", 0, start) + 1
+    b = vis.find("\n", start)
+    line = vis[a:len(vis) if b < 0 else b].replace(MARK, " ")
+    return bool(PROVENANCE_LINE.match(line) or _BYLINE.match(line))
+
+
+def is_english(vis):
+    words = _toks(vis)
+    return bool(words) and sum(1 for w in words if w in ENGLISH_HINTS) >= ENGLISH_MIN_SHARE * len(words)
+
+
+def sentence_of(vis, start, end):
+    """The sentence holding the span: from the last sentence end or line break before it to the next one after it."""
+    lo = vis.rfind("\n", 0, start) + 1
+    for m in _SENTENCE_END.finditer(vis, lo, start):
+        lo = m.end()
+    hi = vis.find("\n", end)
+    hi = len(vis) if hi < 0 else hi
+    if end > 0 and vis[end - 1] in ".!?":
+        hi = min(hi, end)
+    else:
+        m = _SENTENCE_END.search(vis, end, hi)
+        hi = m.end() if m else hi
+    return vis[lo:hi]
+
+
+def _negation(toks):
+    """A contracted negation ("can't", "isn't": the tokens "...n", "t")."""
+    return any(t == "t" and i > 0 and toks[i - 1].endswith("n") for i, t in enumerate(toks))
+
+
+def narrowing_marks(sentence, statement):
+    """The narrowing words and phrases of a sentence that the statement does not hold (sorted)."""
+    st, se = _toks(statement), _toks(sentence)
+    sts = set(st)
+    found = {w for w in se if w in NARROW_MARKS and w not in sts}
+    for p in NARROW_PHRASES:
+        n = len(p)
+        if any(tuple(se[i:i + n]) == p for i in range(len(se) - n + 1)) and \
+                not any(tuple(st[i:i + n]) == p for i in range(len(st) - n + 1)):
+            found.add(" ".join(p))
+    if _negation(se) and not (_negation(st) or "not" in sts):
+        found.add("not")
+    return sorted(found)
+
+
+def new_numbers(sentence, statement):
+    """The numbers of a sentence that the statement does not hold, as tokens: a number word or an ordinal is its number; a day
+    or a year beside a month, or a four-digit year, is a date's detail when the statement names a month or a year; a part of
+    a version string is detail when the statement holds a version; any other token with a digit counts."""
+    st, se = _toks(statement), _toks(sentence)
+    st_nums = {_number_of(t) for t in st} - {None}
+    st_dated = any(t in _MONTHS for t in st) or any(len(t) == 4 and t.isdigit() and 1900 <= int(t) <= 2100 for t in st)
+    st_versioned = bool(_VERSION.search(statement or ""))
+    in_version = set()
+    for m in _VERSION.finditer(sentence.replace(MARK, " ")):
+        in_version.update(_toks(m.group()))
+    out = []
+    for i, t in enumerate(se):
+        n = _number_of(t)
+        if n is None and not any(c.isdigit() for c in t):
+            continue
+        if t in st or (n is not None and n in st_nums):
+            continue
+        near = se[max(0, i - 2):i] + se[i + 1:i + 3]
+        if st_dated and (any(w in _MONTHS for w in near) or (len(t) == 4 and t.isdigit() and 1900 <= int(t) <= 2100)):
+            continue
+        if st_versioned and t in in_version:
+            continue
+        out.append(t)
+    return out
+
+
+def exception_narrows(vis, start, end, statement, english=True):
+    """1.13.0: None when a verified exception passage (start, end) of an item's visible text narrows the claim, else why it
+    does not: "menu" (in_menu), "provenance" (is_provenance), or, on an English item, "no-narrowing-mark" (its sentence, a
+    transcript's cue times taken out, holds no narrowing_marks and no new_numbers)."""
+    if in_menu(vis, start, end):
+        return "menu"
+    if is_provenance(vis, start):
+        return "provenance"
+    if english:
+        s = _TIMESTAMP.sub(" ", sentence_of(vis, start, end))
+        if not narrowing_marks(s, statement) and not new_numbers(s, statement):
+            return "no-narrowing-mark"
+    return None
+
+
 # ------------------------------------------------------------------------------------------------------------- exception check
 
 EXCEPTION_FAILED = "exception-check-failed"
@@ -1135,18 +1337,31 @@ def exception_check_applies(finding, assertion):
     return finding == "judged-supports" and assertion is True
 
 
-def exception_check(text, items):
-    """The check's answer (1.3.0): {state: "ok" | "failed", verified: [{source, start, end}], rejected}. `exceptions` must be a
-    list of objects in the first JSON object of the answer; anything else (no answer, empty, unparseable, another shape) is
-    failed. Each exception is a quote ({source, text}) verified by verify_quotes over the masked items; one lying wholly in
-    reliance lines is dropped. Only offsets are kept, never the model's prose."""
+def exception_check(text, items, statement):
+    """The check's answer (1.3.0): {state: "ok" | "failed", verified: [{source, start, end}], rejected, dropped}. `exceptions`
+    must be a list of objects in the first JSON object of the answer; anything else (no answer, empty, unparseable, another
+    shape) is failed. Each exception is a quote ({source, text}) verified by verify_quotes over the masked items; one lying
+    wholly in reliance lines is dropped. 1.13.0: a verified passage that does not narrow the claim (exception_narrows) moves to
+    `dropped` as {source, start, end, why}. Only offsets are kept, never the model's prose."""
     obj = first_object(text) if isinstance(text, str) and text.strip() else None
     exc = obj.get("exceptions") if isinstance(obj, dict) else None
     if not isinstance(exc, list) or not all(isinstance(e, dict) for e in exc):
-        return {"state": "failed", "verified": [], "rejected": 0}
+        return {"state": "failed", "verified": [], "rejected": 0, "dropped": []}
     quotes = [{k: e[k] for k in ("source", "start", "end", "text") if k in e} for e in exc]
     ok, rejected = verify_quotes(quotes, items)
-    return {"state": "ok", "verified": [q for q in ok if not _in_reliance_lines(q, items)], "rejected": rejected}
+    kept, dropped, english = [], [], {}
+    for q in ok:
+        if _in_reliance_lines(q, items):
+            continue
+        vis = items[q["source"]]["visible"]
+        if q["source"] not in english:
+            english[q["source"]] = is_english(vis)
+        why = exception_narrows(vis, q["start"], q["end"], statement, english[q["source"]])
+        if why is None:
+            kept.append(q)
+        else:
+            dropped.append(dict(q, why=why))
+    return {"state": "ok", "verified": kept, "rejected": rejected, "dropped": dropped}
 
 
 def apply_exception_check(finding, reason, check):
@@ -1444,12 +1659,12 @@ def decide(statement, assertion, items, outputs, require, second_question=False,
             ec = {"state": NOT_RUN_DEADLINE}
             finding, reason = apply_exception_check(finding, reason, {"state": NOT_RUN_DEADLINE, "verified": [], "rejected": 0})
         else:
-            chk = exception_check(check_output, items)
+            chk = exception_check(check_output, items, statement)
             finding, reason = apply_exception_check(finding, reason, chk)
             ec = {"state": chk["state"], "prompt_sha256": exception_prompt_sha256(),
                   "raw_output_sha256": hashlib.sha256(check_output.encode("utf-8")).hexdigest()
                   if isinstance(check_output, str) and check_output else None,
-                  "verified": chk["verified"], "rejected": chk["rejected"]}
+                  "verified": chk["verified"], "rejected": chk["rejected"], "dropped": chk["dropped"]}
     out = {"finding": finding, "reason": reason, "detail": c["detail"], "vars": {"statement": statement},
            "runs": runs, "agreement": c["agreement"], "injection_flags": prep["flags"], "input_sha256": prep["input_sha256"]}
     if second_question:

@@ -218,7 +218,7 @@ class VideoRecord(_Witness):
                       for n in names],
             "models": ["acme/judge-1"]})
         self.assertIs(p["options_used"]["screenshot"], True)
-        self.assertEqual(p["method"]["version"], "1.12.0")
+        self.assertEqual(p["method"]["version"], "1.13.0")
         self.assertEqual(p["outcome"], "SUPPORTED")  # quotes are still verified against the transcript
 
     def test_at_most_eight_evenly_spaced_and_sha256_of_the_bytes_sent(self):
@@ -274,8 +274,8 @@ class VideoRecord(_Witness):
         self.assertEqual((code, out["error"]), (422, "invalid-options"))
 
     def test_versions(self):
-        self.assertEqual(js.VERSION, "1.12.0")
-        self.assertEqual(methods.LIBRARY_VERSION, "1.26.0")
+        self.assertEqual(js.VERSION, "1.13.0")
+        self.assertEqual(methods.LIBRARY_VERSION, "1.27.0")
 
 
 class MixedRecord(_Witness):
@@ -392,7 +392,7 @@ class LabelledRecord(_Witness):
         self.assertEqual(p["judgment"]["screenshot"]["items"], [
             {"source": 0, "sha256": hashlib.sha256(f[n]).hexdigest(), "frame": n, "second": int(n[6:12])}
             for n in ("frame-000000.jpg", "frame-000010.jpg", "frame-000075.jpg")], "the items are 1.9.0's")
-        self.assertEqual(p["method"]["version"], "1.12.0")
+        self.assertEqual(p["method"]["version"], "1.13.0")
 
     def test_screenshot_and_frames_labelled_with_the_prompts_evidence_numbers(self):
         png = make_png(16, 40)

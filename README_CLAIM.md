@@ -3008,3 +3008,34 @@ Secret) is loom-armarium's.
      for a heartbeat diagnosed outside the sandbox; the pages were held by prefetches, and both settle `network-idle` without
      it. Its four unit tests and the synthetic heartbeat page test go with it. Test (RED first):
      `test_a_data_request_that_just_failed_does_not_make_the_page_loaded`.
+264. **A verified exception must narrow the claim (judge.supports 1.13.0, library 1.27.0; D106 run 4, trilix 8a3a8e65).**
+     Run 4 (judge.supports 1.12.0, prod) scored 14 of 18; every wrong answer came from the exception check: a
+     judged-supports at 96 to 98% turned `judged-partly-supported` (NOT_SUPPORTED) on a check quote that narrows nothing.
+     Read on dev captures of the same pages (same text lengths, 14,938, 9,030 and 11,400 characters), the three new quotes
+     are body text, not navigation: a sentence that says the claim again with its day added (the claim names the month), the
+     start of a sale window whose end the claim states, and a sentence that says the claim in another order (decision 261's
+     target, which the 1.12.0 prompt did not stop); run 3's origin quote is unchanged. Two prompt changes did not hold on the
+     check model, so 1.13.0 decides in code, after the quotes are verified and the reliance lines dropped
+     (`exception_narrows`, pure, in the tarball). A verified passage is dropped, recorded in `exception_check.dropped` as
+     `{source, start, end, why}`, and does not count, when: (1) `menu`: every line it touches is a short line (at most 3
+     words, no closing punctuation) in a run of at least 4 such lines; (2) `provenance`: the first line it touches starts by
+     naming where something came from (`Source:`, `Credit:`, `Photo:`, `By <Name>`, `Originally published`, `Written by`,
+     `Read more`, `©`, ...); (3) `no-narrowing-mark`, on an English item (at least 3% of its words in a list of common
+     English words): the passage's sentence (a transcript's `[00:01:12]` cue times taken out) holds no narrowing word or
+     phrase the statement does not hold (scope: only, except, limited, some, up to; condition: if, unless, requires,
+     optional; negation: no, not, never, without, can't; an added cost: plus, fee; time: until, through, temporary; stage:
+     beta, preview, pilot, waitlist; platform: iOS, Android, desktop, web, app; place: country, city, region, single; plan:
+     plan, tier, paid, pro, enterprise, free, basic; role: admins, owners, staff, verified), and no number the statement
+     does not hold. A number word or an ordinal is its number; a day or a year beside a month (or a four-digit year) is a
+     date's detail when the statement names a month or a year, and a part of a version string (`3.1.rc2`) is detail when
+     the statement holds a version; any other new number counts as narrowing ("cost 0 credits" beside "at least 10"). On an
+     item that is not English only (1) and (2) apply. The rules only ever drop a quote, so they can move a finding from
+     `judged-partly-supported` to `judged-supports`, never the other way. **Known limits**: a real limit worded with no
+     listed word and no new number on an English page is dropped (a time window on a claim that names no date counts only
+     through its numbers; a place with no listed word, "launched in Porto", is detail, as the 1.11.0 carve-out says); a
+     real limit in a list of short lines is read as a menu; the word lists are English only. The cascade's Stage 1 check
+     is unchanged. Measured on dev captures of the private run-3 and run-4 cases (trilix's files, in no file of this
+     repository): all five wrong quotes are dropped (`no-narrowing-mark`); the public regression set's three falsifying
+     rows keep their quotes and its three not-falsifying rows drop theirs. Run 3's five real limits (decision 228) are not
+     in the private files and were not measured here; trilix's D106 run 5 measures them. The prompts are 1.12.0's byte for
+     byte, renamed. Tests (RED first, d92989d): `tests_claim/test_judge_exception_narrows.py`.

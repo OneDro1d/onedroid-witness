@@ -1152,7 +1152,7 @@ class Judge:
                 finding, reason = js.apply_exception_check(finding, reason,
                                                            {"state": js.NOT_RUN_DEADLINE, "verified": [], "rejected": 0})
             else:
-                finding, reason, ec, spec = self._exception_check(prep, finding, reason, api_key,
+                finding, reason, ec, spec = self._exception_check(prep, finding, reason, statement, api_key,
                                                                   timeout=dl.cap(self.check_model.timeout))
                 judgment["exception_check"] = ec
                 model_runs.append(spec)
@@ -1160,22 +1160,23 @@ class Judge:
                 "raw": raw, "judgment": judgment, "key_rejected": None, "over_cap": None,
                 "saw_image": list(dict.fromkeys(saw_image))}
 
-    def _exception_check(self, prep, finding, reason, api_key=None, timeout=None):
+    def _exception_check(self, prep, finding, reason, statement, api_key=None, timeout=None):
         """Option A (judge.supports 1.3.0, D122): ONE chat call to the check model, system = the exception prompt, user = the
         same masked, datamarked input. (finding, reason, judgment.exception_check, the run's spec with its usage.cost). The
         answer's raw text is hashed and never kept (not in `raw`, so never in the 24 h judge-output store); only offsets are
-        recorded, never the model's prose."""
+        recorded, never the model's prose. 1.13.0: a verified passage that does not narrow the statement is recorded in
+        `dropped` with why, and does not count."""
         spec = self.check_model.for_run()
         kw = {"api_key": api_key} if api_key is not None else {}
         res = self.backend.chat(spec, js.exception_prompt_text(), prep["input"], timeout=timeout, **kw)
         text = res.get("text") if res.get("note") is None else None
-        chk = js.exception_check(text, prep["items"])
+        chk = js.exception_check(text, prep["items"], statement)
         finding, reason = js.apply_exception_check(finding, reason, chk)
         spec.cost_usd = res.get("cost") if api_key is None else None
         ec = {"state": chk["state"], "model": spec.id, "version": res.get("served_model"),
               "prompt_sha256": js.exception_prompt_sha256(),
               "raw_output_sha256": hashlib.sha256(text.encode("utf-8")).hexdigest() if text else None,
-              "verified": chk["verified"], "rejected": chk["rejected"]}
+              "verified": chk["verified"], "rejected": chk["rejected"], "dropped": chk["dropped"]}
         return finding, reason, ec, spec
 
     def _judgment(self, models_rec, runs, agreement, flags, input_sha256, second_question=False, uncovered=None):
