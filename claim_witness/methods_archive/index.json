@@ -217,10 +217,10 @@
    "first_commit_date": "2026-12-04T18:46:04Z"
   },
   {
-   "sha256": "33bbd6fc7f66cb99e79595bc09a90b7cb4f167883a02a44e8021d6181fc171ca",
+   "sha256": "c7ea9b0b9c489ecea5ceb002bfa7ac0b32dbfa670c854439b2b6d11548dff2e0",
    "library_version": "1.27.0",
-   "commit": "efc528f60366638a03ca3b9f1b3475f796ab52ee",
-   "first_commit_date": "2026-12-07T18:01:24Z"
+   "commit": "69bd815654c8999502f282497a9621709f783e8d",
+   "first_commit_date": "2026-12-07T18:53:24Z"
   }
  ]
 }
