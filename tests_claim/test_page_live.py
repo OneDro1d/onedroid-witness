@@ -61,7 +61,7 @@ class Live(Base):
         self.assertEqual([r["predicate_type"] for r in log[-2:]], [schemas.OBSERVATION_TYPE, schemas.CLAIM_TYPE])
         self.assertEqual(log[-2]["payload_id"], oid)
         self.assertEqual(self.ff.urls_called(), [U])
-        self.assertEqual(out["price"]["credits"], 0)
+        self.assertEqual(out["price"]["credits"], 5)  # its fresh observation (decision 265: no free allowance)
         self.assertEqual(out["price"]["fresh_observations"], 1)
 
     def test_assertion_false_on_a_live_page_is_not_supported(self):

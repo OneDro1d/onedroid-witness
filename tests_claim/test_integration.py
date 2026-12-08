@@ -106,7 +106,7 @@ class JudgeOverObservation(Base):
         self.assertNotIn("lifetime", sent.replace(js.MARK, " "))
         # D122 per claim: the judgment line (the floor 10, no usage.cost reported) and the run fee 2
         self.assertEqual(out["price"], {"credits": 12, "lines": [{"item": "judgment", "credits": 10}, {"item": "run-fee", "credits": 2}],
-                                        "fresh_observations": 0, "reused_observations": 0, "free_left_today": 49})
+                                        "fresh_observations": 0, "reused_observations": 0})
 
     def test_an_object_and_an_observation_in_one_claim(self):
         obs = self.observe()
@@ -283,12 +283,13 @@ class OneLibraryOnePriceList(Base):
         self.assertEqual(by_id["judge.supports"]["code_sha256"], reg["library"]["code_sha256"])
         self.assertTrue(by_id["judge.supports"]["served"])
         self.assertIn("thresholds", by_id["match.text"])
-        self.assertEqual(reg["observations"], {"free_per_day": 50, "price": 5})
+        self.assertEqual(reg["observations"], {"price": 5})
         self.assertEqual(reg["price"]["observation"], reg["observations"]["price"])
         self.assertEqual([m["credits_per_run"] for m in reg["models"]], [10, 20])
         code, pl, _ = self.s.call("GET", "/v1/price", key=None)
         self.assertEqual(code, 200)
-        self.assertEqual((pl["check"], pl["observation"], pl["model_run"], pl["free_observations_per_day"]), (1, 5, 10, 50))
+        self.assertEqual((pl["check"], pl["observation"], pl["model_run"]), (1, 5, 10))
+        self.assertNotIn("free_observations_per_day", pl)
         self.assertNotIn(self.fake.api_key, json.dumps(pl) + json.dumps(reg))
 
     def test_tarball_holds_every_method_and_the_prompt(self):
@@ -310,8 +311,8 @@ class OneLibraryOnePriceList(Base):
     def test_price_of_a_mechanical_check_over_a_url_has_no_check_line(self):
         code, out, _ = self.s.witness_call(request(claim("page.live", {"url": U}), [url_item(U)], "private"))
         self.assertEqual(code, 200, out)
-        self.assertEqual(out["price"], {"credits": 0, "lines": [], "fresh_observations": 1, "reused_observations": 0,
-                                        "free_left_today": 49})
+        self.assertEqual(out["price"], {"credits": 5, "lines": [{"item": "observation", "credits": 5}], "fresh_observations": 1,
+                                        "reused_observations": 0})
 
     def test_price_of_a_mechanical_check_over_objects_is_one_check(self):
         out = self.s.witness_call(h.exact_request(b"same", b"same"))[1]

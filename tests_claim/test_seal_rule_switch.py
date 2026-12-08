@@ -6,8 +6,8 @@ Now each state has one true sentence, and GET /v1/price (`seal`) and GET /v1/mod
 - off: sealing costs 0 credits; once the charge is on, a public record sealed on Base mainnet will cost 3x its share of the
   anchor's gas fee, at least 1 credit (true on a Base Sepolia deployment too, so it names no chain the records are on);
 - on: what is charged (a public record in a batch anchored on Base mainnet: 3x its exact share of the gas fee, at least 1
-  credit, free-allowance checks included: service.py charges every public-tier record) and what is not (Base Sepolia only,
-  OneDroid's own chain, own-tier records)."""
+  credit: service.py charges every public-tier record) and what is not (Base Sepolia only, OneDroid's own chain, own-tier
+  records). It names no free allowance: there is none (decision 265)."""
 import unittest
 
 from claim_witness import judge
@@ -16,7 +16,7 @@ from tests_claim import helpers as h
 OFF = ("Sealing costs 0 credits: the seal charge is not switched on. Once it is, a public record sealed in a batch anchored on "
        "Base mainnet will cost 3x its exact share of the anchor's gas fee, at least 1 credit, and this line will say so.")
 ON = ("A public record sealed in a batch anchored on Base mainnet costs 3x its exact share of the anchor's gas fee, at least 1 "
-      "credit, including checks made under a free allowance. Records sealed only on Base Sepolia or on OneDroid's own chain, "
+      "credit. Records sealed only on Base Sepolia or on OneDroid's own chain, "
       "and own-tier records (your own model key), cost 0 for sealing.")
 
 
