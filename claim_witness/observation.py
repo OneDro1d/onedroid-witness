@@ -95,9 +95,13 @@ def _nat(v, lo=0, hi=None):
 
 def video_of(v):
     """The fetcher's `video` of a `capture: video` (brief witness-render-video-2026-12-04 part 4): exactly {media_sha256,
-    media_bytes, duration_s, frame_interval_s, frames, transcriber {engine, model, model_sha256}}, or None: every other capture
-    has none, and a malformed one is dropped rather than signed."""
-    if not isinstance(v, dict) or set(v) != set(VIDEO_KEYS):
+    media_bytes, duration_s, frame_interval_s, frames, transcriber {engine, model, model_sha256}}, plus `via` {service "apify",
+    actor, run_id} when the witness had the video downloaded through Apify (D125), or None: every other capture has none, and a
+    malformed one is dropped rather than signed."""
+    if not isinstance(v, dict) or set(v) - {"via"} != set(VIDEO_KEYS):
+        return None
+    via = v.get("via")
+    if "via" in v and not via_ok(via):
         return None
     t = v["transcriber"]
     if not isinstance(t, dict) or set(t) != set(TRANSCRIBER_KEYS) or t["engine"] not in TRANSCRIBERS:
@@ -107,9 +111,24 @@ def video_of(v):
     if not (_hex64(v["media_sha256"]) and _nat(v["media_bytes"]) and _nat(v["duration_s"]) and _nat(v["frames"])
             and _nat(v["frame_interval_s"], 1, MAX_FRAME_INTERVAL_S)):
         return None
-    return {"media_sha256": v["media_sha256"], "media_bytes": v["media_bytes"], "duration_s": v["duration_s"],
-            "frame_interval_s": v["frame_interval_s"], "frames": v["frames"],
-            "transcriber": {"engine": t["engine"], "model": t["model"], "model_sha256": t["model_sha256"]}}
+    out = {"media_sha256": v["media_sha256"], "media_bytes": v["media_bytes"], "duration_s": v["duration_s"],
+           "frame_interval_s": v["frame_interval_s"], "frames": v["frames"],
+           "transcriber": {"engine": t["engine"], "model": t["model"], "model_sha256": t["model_sha256"]}}
+    if via is not None:
+        out["via"] = {"service": via["service"], "actor": via["actor"], "run_id": via["run_id"]}
+    return out
+
+
+VIA_KEYS = ("service", "actor", "run_id")
+VIA_SERVICES = ("apify",)
+VIA_TEXT = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.~/-]{0,99}")
+
+
+def via_ok(via):
+    """D125: video.via is exactly {service: "apify", actor, run_id}, actor and run_id plain names (letters, digits, _ . ~ / -,
+    at most 100)."""
+    return (isinstance(via, dict) and set(via) == set(VIA_KEYS) and via["service"] in VIA_SERVICES
+            and all(isinstance(via[k], str) and VIA_TEXT.fullmatch(via[k]) for k in ("actor", "run_id")))
 
 
 IMAGE_DIGEST = re.compile(r"sha256:[0-9a-f]{64}")

@@ -33,6 +33,10 @@
            WITNESS_BLOB_S3_SECRET_ACCESS_KEY_FILE, WITNESS_BLOB_S3_CA_FILE, WITNESS_BLOB_S3_REGION (us-east-1); file:///path),
            WITNESS_BLOB_RECOVERY_DAYS (7), WITNESS_BLOB_KEEP_DB_COPY (0; 1 keeps the database copy of every moved file
            and reads try the store first, then that copy). README_CLAIM decisions 232 and 246.
+           D125: WITNESS_APIFY_TOKEN_FILE (unset: a YouTube video is method-not-applicable; set: it is downloaded through
+           the Apify actor streamers/youtube-video-downloader, the run's charge a `video-download` price line),
+           WITNESS_APIFY_MAX_CHARGE_USD (0.50; clamped to 0.50-3.00, the run's maxTotalChargeUsd), WITNESS_APIFY_TIMEOUT_S
+           (180), WITNESS_APIFY_BASE_URL (https://api.apify.com).
   blobs    `blobs move --to URL [--prefix P]`: copy the WITNESS_BLOB_URL store into another (every blob the target lacks),
            verify count and sha256 of every blob on both sides, print counts only; safe to re-run (decision 246).
            `blobs drop-db-copies`: only when WITNESS_BLOB_URL is the Azure store; checks every kept database copy against
@@ -73,7 +77,7 @@ def observation_price_from_env(env):
 def run_api(env, signer_client, storage, attempt_key, master_key):
     import shutil
 
-    from . import api, blobs, browse, dns, fetcher, judge, ndim, notary, receipts, search, service, transcribe
+    from . import api, apify, blobs, browse, dns, fetcher, judge, ndim, notary, receipts, search, service, transcribe
     log = lambda line: print(line, flush=True)  # noqa: E731
     armarium, case = ndim.from_env(env)
     cfg = service.Config(witness_id=env.get("WITNESS_ID") or "witness:onedroid", attempt_key=attempt_key, master_key=master_key,
@@ -97,7 +101,10 @@ def run_api(env, signer_client, storage, attempt_key, master_key):
                          image_text=transcribe.from_env(env, log=log), blobs=blobs.from_env(env, log=log),
                          blob_recovery_days=int(env.get("WITNESS_BLOB_RECOVERY_DAYS") or 7),
                          blob_keep_db_copy=blobs.keep_db_copy_from_env(env), receipts=receipts.from_env(env),
-                         seal_charge=(env.get("WITNESS_SEAL_CHARGE") or "0").strip() == "1")
+                         seal_charge=(env.get("WITNESS_SEAL_CHARGE") or "0").strip() == "1",
+                         apify=apify.ApifyYouTube.from_env(env))
+    print(f"claim-witness: YouTube video {'through Apify, ' + repr(cfg.apify) if cfg.apify else 'method-not-applicable (no WITNESS_APIFY_TOKEN_FILE)'}",
+          flush=True)
     print(f"claim-witness: fetcher {'configured' if cfg.fetcher else 'not configured (url evidence answers 503)'}; "
           f"match.screenshot {'ready' if cfg.image_digest and cfg.tesseract_bin else 'unavailable (needs WITNESS_IMAGE_DIGEST and tesseract)'}; "
           f"match.image-text {('transcribes with ' + ', '.join(m.id for m in cfg.image_text.models)) if cfg.image_text else 'unavailable (needs WITNESS_IMAGE_TEXT_MODELS_FILE)'}",

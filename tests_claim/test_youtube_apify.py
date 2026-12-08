@@ -172,6 +172,13 @@ class Client(unittest.TestCase):
         self.assertNotIn(TOKEN, str(cm.exception))
         self.assertEqual(cm.exception.run["credits"], 2)
 
+    def test_a_run_that_does_not_end_is_aborted_and_timeout(self):
+        self.fa = FakeApify(statuses=("RUNNING",))
+        with self.assertRaises(apify.ApifyFailed) as cm:
+            self.fa.client(timeout_s=10, settle_s=0).download(YT)
+        self.assertEqual((cm.exception.code, cm.exception.reason), ("apify-timeout", "timeout"))
+        self.assertIn("/v2/actor-runs/RUN1/abort", [c["path"] for c in self.fa.calls if c["method"] == "POST"])
+
     def test_a_refused_start_is_failed_with_no_run(self):
         self.fa = FakeApify(start_status=400)
         with self.assertRaises(apify.ApifyFailed) as cm:
@@ -195,8 +202,12 @@ class Client(unittest.TestCase):
             a = apify.ApifyYouTube.from_env({"WITNESS_APIFY_TOKEN_FILE": p, "WITNESS_APIFY_MAX_CHARGE_USD": "2"})
             self.assertEqual(str(a.max_charge_usd), "2")
             self.assertNotIn(TOKEN, repr(a))
+            # the Secret is mounted optional: no file is "not configured", an empty file stops the start
+            self.assertIsNone(apify.ApifyYouTube.from_env({"WITNESS_APIFY_TOKEN_FILE": os.path.join(d, "missing")}))
+            empty = os.path.join(d, "empty")
+            open(empty, "w").close()
             with self.assertRaises(SystemExit):
-                apify.ApifyYouTube.from_env({"WITNESS_APIFY_TOKEN_FILE": os.path.join(d, "missing")})
+                apify.ApifyYouTube.from_env({"WITNESS_APIFY_TOKEN_FILE": empty})
 
 
 class Service(unittest.TestCase):

@@ -250,9 +250,11 @@ number of frame files. `files`: `transcript.txt` (`text/plain; charset=utf-8`), 
 | `FETCHER_VIDEO_TIMEOUT_S` runs out | `timeout` |
 | a missing model, ffmpeg or whisper failing | `internal` |
 
-**YouTube** blocks server downloads; social-transcribe reads it through an Apify key of its own. A witness-owned Apify key
-is a spend item for Michal and is not built: without it YouTube is refused here and answered `method-not-applicable` by the
-witness without calling the fetcher, as X, LinkedIn and TikTok are for `capture: post`.
+**YouTube** blocks server downloads, and the fetcher still never reaches it: every YouTube host is refused here as above.
+The witness reads YouTube itself through its own Apify key (README_CLAIM decision 266, D125): it has the Apify actor
+download the video, then asks this service for an ordinary `capture: video` of the file the run returns (an https
+apify.com address), so nothing here changes. Without that key the witness answers YouTube `method-not-applicable` without
+calling the fetcher, as X, LinkedIn and TikTok are for `capture: post`.
 
 **The real binaries** are proven by `tools/e2e_video_capture.py URL OUT_DIR --model …` (the namespace, bridge, proxy,
 yt-dlp, ffprobe, ffmpeg and whisper-cli as deployed); the tests use stub binaries (`FETCHER_*_BIN`, a stub model file), so
@@ -547,7 +549,7 @@ Decisions for `capture: video` (brief witness-render-video-2026-12-04 part 4; te
 - On https, the 10 MB per-response cap for subresources is enforced in the browser recorder, not at the proxy (it sees
   only the tunnel); the 30 MB per-capture budget is enforced at the proxy.
 - `text.canonical.txt` (SPEC §2.3) is not produced here: the witness computes it with canon/1.
-- `capture: video` does not read YouTube (no witness-owned Apify key), keeps no media file (only its sha256), and its
+- `capture: video` does not reach YouTube itself (the witness hands it the Apify copy, README_CLAIM decision 266), keeps no media file (only its sha256), and its
   transcript is whisper's reading: a model can mishear a word. The time to transcribe grows with the video's length and
   the CPU, so the length cap is set per deployment (below).
 
