@@ -118,9 +118,9 @@ kubectl --context <ctx> -n <ns> port-forward svc/claim-witness 8082:80
    the keys file>`, e.g. method `page.live`, params `{"url": "https://example.com/"}`, evidence
    `[{"slot": "page", "kind": "url", "url": "https://example.com/"}]`, options `{"wait": 120}`. It answers `record_id`,
    `envelope` (signed by `witness:<ns>:1`), `seal`, `disclosure` and `price`. Nothing is billed here: there are no credits
-   on a private instance. ⚠️ The `price` block still shows the public price list's figure for the check (0 for this
-   `page.live` within the free observations, 1 for a `quote.in-source`), and the answer says `"anchoring": "public"`
-   although nothing is anchored (issue #25).
+   on a private instance. ⚠️ The `price` block still shows the public price list's figures (a `quote.in-source` shows
+   1 credit; a `page.live` shows its fresh observations at the list's observation price, as onedroid.ai has no free
+   allowance since decision 265), and the answer says `"anchoring": "public"` although nothing is anchored (issue #25).
 3. Verify the record yourself, with no call to the instance: save the answer's `envelope`, `seal` and `disclosure` as JSON
    files, and the `key_list` field of step 1's `witness.json` as `keylist.json`:
    `curl -s http://localhost:8082/.well-known/witness.json | python3 -c 'import json,sys; json.dump(json.load(sys.stdin)["key_list"], sys.stdout)' > keylist.json`.
@@ -134,19 +134,30 @@ kubectl --context <ctx> -n <ns> port-forward svc/claim-witness 8082:80
    not anchor) and `RESULT: PASS`. A record with one changed byte gives `FAIL signature`; the same record against another
    witness's key list gives `FAIL signature: key ... is not in the key list` and `FAIL key-list`. Do not use the witness's
    `record.valid` method for this: it answers "undecided, seal pending" for every record of an unanchored instance.
-4. Indie (0.6.2 or later) can send its turn-end claims here. Two details matter:
+
+   To hand a record on as one proof file instead, keep it first: `POST http://localhost:8082/v1/records/<id>/keep` with
+   `{"envelope": <the answer's envelope>, "disclosure": <its disclosure>}` and the same Bearer key (a record that is not
+   kept answers 404 "no kept record with this id"). Then `GET /v1/records/<id>/bundle` is a tar of the envelope, the seal,
+   the key list and the methods tarball; unpack it and run
+   `python3 -I claim_witness/verify.py --bundle <dir> --disclosure disclosure.json` (a bundle never carries the disclosure).
+4. Indie (0.6.3 or later) can send its turn-end claims here. Two details matter:
    - **The address names `/mcp`.** Indie posts to the address exactly as given: `http://localhost:8081/mcp`, not
      `http://localhost:8081`. `http://` is accepted for this machine only (the port-forward); anything else needs `https://`.
-   - **The key goes in the environment.** `onedroid claims remote key` stores only keys that start with `odk_`, and this
-     instance's keys do not. Set `ONEDROID_WITNESS_KEY` to a key from the keys file in the environment Claude Code starts
-     from; Indie sends it as the Bearer header and never writes it to disk.
+   - **Store the key, from a file.** `onedroid claims remote key` reads the key on standard input and stores it in Indie's
+     store (mode 0600, never printed). From Indie 0.6.3 it accepts this instance's keys (not `odk_`), and never sends such
+     a key to evidence.onedroid.ai: give the instance's address with `--url` before it is used. Older Indie refused these
+     keys; with it, set `ONEDROID_WITNESS_KEY` in the environment Claude Code starts from instead (still honoured, never
+     written to disk, `key: set (environment)`).
 
    ```
-   export ONEDROID_WITNESS_KEY='<a key from the keys file>'
+   onedroid claims remote key < <a file holding one key from the keys file>
    onedroid claims remote show --url http://localhost:8081/mcp --yes
-   onedroid claims remote    # address: http://localhost:8081/mcp, key: set (environment), consent: given ...
+   onedroid claims remote    # address: http://localhost:8081/mcp, key: set (file), consent: given ...
    onedroid egress           # names the claim witness at http://localhost:8081/mcp
    ```
+
+   The claims ask (an agent asked for a claims block when a turn changed something) is off by default; turn it on for the
+   project's store with `onedroid claims ask on`, or for one session with `onedroid claims ask on --session`.
 
    At the end of a turn with a claims block, Indie shows the instance's answer beside its own mark, e.g.
    `witness: SUPPORTED (quote-found, quote.in-source)`. What reaches this instance without a model:
@@ -164,6 +175,11 @@ kubectl --context <ctx> -n <ns> port-forward svc/claim-witness 8082:80
 
    Proven 3 Dec 2026 on prov-poland-aks in namespaces `evidence-raptor` and `evidence-chairside` (both deleted): Indie 0.6.2,
    one turn per instance, answer `SUPPORTED (quote-found, quote.in-source)`; a plain file-line claim got the 503 above.
+   Again on 8 Dec 2026 in a fresh `evidence-raptor` (deleted): witness `claim-witness:dev-35cde31`, fetcher
+   `claim-fetcher:dev-61e29d7`, claims MCP `onedroid-claims-mcp:dev-5b932c5` (all pinned by digest), Indie 0.6.5 with the
+   stored key (`key: set (file)`), the claims ask on with `onedroid claims ask on`: turn-end `witness: SUPPORTED
+   (quote-found, quote.in-source)`; a kept `quote.in-source` record's bundle gave `RESULT: PASS`, and one changed byte
+   `FAIL signature`.
 
 ## Operating it
 
