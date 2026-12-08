@@ -5,7 +5,8 @@ C1: billing is a known option whose only value is "own-key"; billing own-key wit
 header without billing is ignored. An own-key judged run calls the configured models with the header key (never the
 witness's own key); the key is never logged, stored or echoed. A key the router refuses on every run (401, 402, 403) is 422
 model-key-rejected with nothing signed. The price is {credits: 0, billing: own-key, lines}, model-run lines paid_by own-key.
-Fresh observations past the free allowance are 402 own-key-observation-limit. Answers carry top-level `anchoring`.
+A fresh observation is charged in credits like any other (decision 265: no free allowance, no own-key observation limit;
+test_no_free_allowance.py). Answers carry top-level `anchoring`.
 
 C2: every signing-log row signed while serving an own-key request has tier own; the sealer never mixes tiers in a batch; the
 header carries `anchoring`; own batches go only to the own notary profile (never hash/1), unanchored without one, and an
@@ -315,7 +316,7 @@ class OwnKeyMechanical(unittest.TestCase):
 
 class OwnKeyObservations(unittest.TestCase):
     def setUp(self):
-        self.s, self.ff, self.sleeper = fetch_stack(free_observations_per_day=2)
+        self.s, self.ff, self.sleeper = fetch_stack()
         self.ff.set(U, page())
 
     def tearDown(self):
@@ -329,11 +330,11 @@ class OwnKeyObservations(unittest.TestCase):
         body.update(extra)
         return self.s.call("POST", "/v1/observe", body, headers=headers)
 
-    def test_an_own_key_observation_is_free_own_and_says_so(self):
+    def test_an_own_key_observation_is_own_paid_in_credits_and_says_so(self):
         code, out, _ = self.observe()
         self.assertEqual(code, 200, out)
         self.assertEqual(out["anchoring"], "own")
-        self.assertEqual(out["price"]["credits"], 0)
+        self.assertEqual(out["price"]["credits"], 5)
         self.assertEqual(out["price"]["billing"], "own-key")
         self.assertEqual(self.s.storage.log_tier(out["observation_id"]), "own")
 
@@ -348,19 +349,6 @@ class OwnKeyObservations(unittest.TestCase):
         self.assertEqual((code, out["anchoring"]), (200, "public"), out)
         self.assertNotIn("billing", out["price"])
 
-    def test_past_the_free_allowance_own_key_observations_are_refused_before_any_fetch(self):
-        for _ in range(2):
-            code, out, _ = self.observe()
-            self.assertEqual(code, 200, out)
-        n, calls = self.s.log_count(), len(self.ff.calls)
-        code, out, _ = self.observe()
-        self.assertEqual((code, out["error"]), (402, "own-key-observation-limit"), out)
-        self.assertEqual(out["detail"], "own-key checks include 2 fresh page observations a day")
-        self.assertEqual((self.s.log_count(), len(self.ff.calls)), (n, calls))
-        code, out, _ = self.observe(billing=None)  # a paid observation past the allowance is still served, and priced
-        self.assertEqual(code, 200, out)
-        self.assertGreater(out["price"]["credits"], 0)
-
     def test_an_own_key_check_with_url_evidence_signs_its_observation_own(self):
         body = own(request(claim("page.live", {"url": U}), [url_item(U)], "public"))
         code, out, _ = self.s.witness_call(body, headers=HDR)
@@ -370,16 +358,7 @@ class OwnKeyObservations(unittest.TestCase):
         self.assertEqual(self.s.storage.log_tier(oid), "own")
         self.assertEqual(self.s.storage.log_tier(out["record_id"]), "own")
         self.assertEqual(out["price"]["billing"], "own-key")
-        self.assertEqual(out["price"]["credits"], 0)
-
-    def test_an_own_key_check_past_the_allowance_is_refused_up_front(self):
-        for _ in range(2):
-            self.assertEqual(self.observe()[0], 200)
-        n = self.s.log_count()
-        body = own(request(claim("page.live", {"url": U}), [url_item(U)], "public"))
-        code, out, _ = self.s.witness_call(body, headers=HDR)
-        self.assertEqual((code, out["error"]), (402, "own-key-observation-limit"), out)
-        self.assertEqual(self.s.log_count(), n)
+        self.assertEqual(out["price"]["credits"], 5)  # its fresh observation, in credits (decision 265)
 
     def test_a_paid_check_never_reuses_an_own_observation(self):
         code, mine, _ = self.observe()

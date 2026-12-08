@@ -446,12 +446,12 @@ OWN_KEY_RULE = ("With your own key (billing own-key) every model call goes on yo
 # The price list's seal sentence follows WITNESS_SEAL_CHARGE (decisions 257-259, README_CLAIM decision 262): GET /v1/price and
 # GET /v1/models serve seal_rule(cfg.seal_charge). The off sentence names no chain the records are on (dev anchors on Base
 # Sepolia, prod on Base mainnet); the on sentence says what service.py charges (every public-tier record of a batch with a
-# landed Base mainnet anchor, free-allowance checks included) and what it does not.
+# landed Base mainnet anchor) and what it does not. There is no free allowance to name (decision 265).
 SEAL_RULE_OFF = ("Sealing costs 0 credits: the seal charge is not switched on. Once it is, a public record sealed in a batch "
                  "anchored on Base mainnet will cost 3x its exact share of the anchor's gas fee, at least 1 credit, and this "
                  "line will say so.")
 SEAL_RULE_ON = ("A public record sealed in a batch anchored on Base mainnet costs 3x its exact share of the anchor's gas fee, at "
-                "least 1 credit, including checks made under a free allowance. Records sealed only on Base Sepolia or on "
+                "least 1 credit. Records sealed only on Base Sepolia or on "
                 "OneDroid's own chain, and own-tier records (your own model key), cost 0 for sealing.")
 
 

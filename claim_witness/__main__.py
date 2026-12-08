@@ -6,9 +6,9 @@
            WITNESS_HOST (0.0.0.0), WITNESS_PORT (8080). judge.supports: WITNESS_JUDGE_BASE_URL, WITNESS_JUDGE_API_KEY_FILE,
            WITNESS_JUDGE_MODELS_FILE (all three, else judge.supports answers 503), optionally WITNESS_JUDGE_MAX_TOKENS and
            WITNESS_PRICE_LIST_FILE (claim_witness/judge.py). Observations: FETCHER_URL and FETCHER_SECRET_FILE (url evidence),
-           WITNESS_RESOLVERS (1.1.1.1,8.8.8.8), WITNESS_CONFIRM_DELAY_S (60), WITNESS_FREE_OBSERVATIONS_PER_DAY (50),
-           WITNESS_OBSERVATION_PRICE (5), WITNESS_HOST_FETCHES_PER_MINUTE (6), WITNESS_IMAGE_DIGEST and WITNESS_TESSERACT_BIN
-           (match.screenshot). B3: WITNESS_BATCH_INTERVAL_S (3600), WITNESS_BATCH_MAX_LEAVES (100000), WITNESS_SEALER
+           WITNESS_RESOLVERS (1.1.1.1,8.8.8.8), WITNESS_CONFIRM_DELAY_S (60), WITNESS_OBSERVATION_PRICE (unset: the price
+           list's observation, 5; every fresh observation pays it, decision 265), WITNESS_HOST_FETCHES_PER_MINUTE (6),
+           WITNESS_IMAGE_DIGEST and WITNESS_TESSERACT_BIN (match.screenshot). B3: WITNESS_BATCH_INTERVAL_S (3600), WITNESS_BATCH_MAX_LEAVES (100000), WITNESS_SEALER
            (1; 0 runs no sealer in this process), WITNESS_SEALER_POLL_S (30), WITNESS_NOTARY_URL, WITNESS_NOTARY_TOKEN_FILE,
            WITNESS_NOTARY_CA_FILE, WITNESS_NOTARY_TIMEOUT_S (no token file: batches are closed but never anchored),
            WITNESS_NOTARY_PROFILE (hash/1: lab-qbft + Base Sepolia; prod hash/1-base: lab-qbft + Base mainnet, D6),
@@ -63,6 +63,13 @@ def _auth(env):
                     caller_keys=reqauth.CallerKeys(url, log=lambda line: print(line, flush=True)) if url else None)
 
 
+def observation_price_from_env(env):
+    """WITNESS_OBSERVATION_PRICE as an int, or None when it is unset or blank: the price list's `observation` then applies
+    (service.Config). It used to fall back to 5 here, so a price list file's observation never applied."""
+    raw = (env.get("WITNESS_OBSERVATION_PRICE") or "").strip()
+    return int(raw) if raw else None
+
+
 def run_api(env, signer_client, storage, attempt_key, master_key):
     import shutil
 
@@ -75,8 +82,7 @@ def run_api(env, signer_client, storage, attempt_key, master_key):
                          judge=judge.from_env(env, log=log), price=judge.price_from_env(env),
                          fetcher=fetcher.FetcherClient.from_env(env), resolvers=dns.resolvers_from_env(env),
                          confirm_delay_s=int(env.get("WITNESS_CONFIRM_DELAY_S") or 60),
-                         free_observations_per_day=int(env.get("WITNESS_FREE_OBSERVATIONS_PER_DAY") or 50),
-                         observation_price=int(env.get("WITNESS_OBSERVATION_PRICE") or 5),
+                         observation_price=observation_price_from_env(env),
                          image_digest=(env.get("WITNESS_IMAGE_DIGEST") or "").strip() or None,
                          tesseract_bin=(env.get("WITNESS_TESSERACT_BIN") or "").strip() or shutil.which("tesseract"),
                          host_fetches_per_minute=int(env.get("WITNESS_HOST_FETCHES_PER_MINUTE") or 6),

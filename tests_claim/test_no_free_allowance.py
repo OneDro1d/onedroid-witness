@@ -128,7 +128,9 @@ class NothingPublishesAnAllowance(Base):
         self.assertEqual(code, 200, pl)
         self.assertEqual(pl["observation"], 5)
         self.assertNotIn("free_observations_per_day", pl)
-        self.assertNotIn("free", json.dumps(pl).lower().replace("freshly", "").replace("fresh", ""))
+        # the only "free" left is the model rule: OpenRouter's free tiers (:free) are refused as model ids, not an allowance
+        text = json.dumps(pl).lower().replace("free tiers (:free", "")
+        self.assertNotIn("free", text)
 
     def test_the_methods_registry_names_only_the_observation_price(self):
         code, reg, _ = self.s.call("GET", "/v1/methods", key=None)

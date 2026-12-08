@@ -1,6 +1,6 @@
 """B2b (b, c, g): POST /v1/observe and GET /v1/observations/{id}; `max_age` reuse of only the observations the reader may see
-(public ones, or the same account's private ones); observation files kept 24 h; the free quota (50 fresh observations per
-account per day, then 5 credits each; a reused observation is free; BD3)."""
+(public ones, or the same account's private ones); observation files kept 24 h; the price (5 credits for every fresh
+observation, a reused observation is free; BD3, decision 265: no free allowance, see test_no_free_allowance.py)."""
 import hashlib
 import unittest
 
@@ -46,7 +46,7 @@ class Observe(Base):
         self.assertEqual(stmt["subject"][0]["name"], U)
         self.assertEqual(self.s.storage.signing_log()[-1]["payload_id"], oid)
         self.assertFalse(out["reused"])
-        self.assertEqual(out["price"]["credits"], 0)
+        self.assertEqual(out["price"]["credits"], 5)
         code, got, _ = self.s.call("GET", f"/v1/observations/{oid}", key=B)
         self.assertEqual(code, 200, got)
         self.assertEqual(got["envelope"], out["envelope"])
@@ -146,40 +146,25 @@ class Reuse(Base):
         self.assertEqual(len(self.ff.calls), 1)
 
 
-class Quota(Base):
-    overrides = {"free_observations_per_day": 2}
-
+class Price(Base):
+    # the free quota (50 a day) is gone (decision 265); test_no_free_allowance.py pins every fresh observation at 5
     def test_defaults_are_bd3(self):
         cfg = service.Config(witness_id="w", attempt_key=b"A" * 32, master_key=b"M" * 32)
-        self.assertEqual((cfg.free_observations_per_day, cfg.observation_price), (50, 5))
+        self.assertEqual(cfg.observation_price, 5)
 
-    def test_free_then_paid_then_free_again_tomorrow(self):
+    def test_paid_every_time_and_free_when_reused(self):
         prices = [self.observe()[1]["price"]["credits"] for _ in range(3)]
-        self.assertEqual(prices, [0, 0, 5])
+        self.assertEqual(prices, [5, 5, 5])
         out, _ = self.live()
         self.assertEqual(out["price"]["credits"], 5)
-        self.assertEqual(out["price"]["free_left_today"], 0)
         out, _ = self.live(max_age=3600)
         self.assertEqual(out["price"]["credits"], 0)  # reused: free
-        self.assertEqual(self.observe(key=B)[1]["price"]["credits"], 0)  # per account
         self.s.clock.advance(service.DAY)
-        self.assertEqual(self.observe()[1]["price"]["credits"], 0)
+        self.assertEqual(self.observe()[1]["price"]["credits"], 5)
 
     def test_methods_registry_publishes_the_observation_price(self):
         code, reg, _ = self.s.call("GET", "/v1/methods", key=None)
-        self.assertEqual(reg["observations"], {"free_per_day": 2, "price": 5})
-
-
-class FiftyFree(unittest.TestCase):
-    def test_the_51st_fresh_observation_of_a_day_costs_5(self):
-        s, ff, _ = stack()
-        try:
-            ff.set(U, page())
-            prices = [s.call("POST", "/v1/observe", {"url": U})[1]["price"]["credits"] for _ in range(51)]
-            self.assertEqual(prices, [0] * 50 + [5])
-        finally:
-            s.close()
-            ff.close()
+        self.assertEqual(reg["observations"], {"price": 5})
 
 
 if __name__ == "__main__":

@@ -293,10 +293,10 @@ Observations of web pages through the fetcher (`claim_fetcher`, branch v1/claim-
   an unknown signer, an id that is not the payload's hash, a bad manifest digest or a file that does not match the manifest
   gives `evidence-untrusted`, and nothing is fetched. A valid observation from another witness (its key list sent with it) is
   outside the trust list: used only with `options.accept_untrusted: true`, recorded in `options_used`, `trusted: false`.
-- **Price** (BD3): each account has 50 free fresh observations per UTC day (`WITNESS_FREE_OBSERVATIONS_PER_DAY`), then 5
-  credits each (`WITNESS_OBSERVATION_PRICE`, else the price list's `observation`); a reused observation is free. Answers
-  over observations carry `fresh_observations`, `reused_observations` and `free_left_today` in their `price` ("Price" below).
-  `/v1/methods` publishes both numbers under `observations`.
+- **Price** (BD3, decision 265): every fresh observation costs 5 credits (`WITNESS_OBSERVATION_PRICE`, else the price
+  list's `observation`), the first of the day as any other, on an own model key too; there is no free allowance. A reused
+  observation is free. Answers over observations carry `fresh_observations` and `reused_observations` in their `price`
+  ("Price" below). `/v1/methods` publishes the price under `observations`.
 
 ### page.live
 
@@ -464,12 +464,12 @@ Every answer of `POST /v1/witness` and `POST /v1/observe` carries one `price` ob
 and the witness holds no balance: the BFF holds and settles the credits (BD3).
 
 ```
-price: {credits, lines: [{item, credits, model?}, ...], fresh_observations?, reused_observations?, free_left_today?}
+price: {credits, lines: [{item, credits, model?}, ...], fresh_observations?, reused_observations?}
 ```
 
 - `lines` has a `check` line (1) for a mechanical check over objects and for every `judge.supports` claim; a `model-run` line
-  (with `model`) for each model run made; and an `observation` line (5) for each fresh observation past the free 50 of the
-  day. `credits` is the sum of the lines.
+  (with `model`) for each model run made; and an `observation` line (5) for each fresh observation (decision 265: there is
+  no free allowance; a reused observation adds no line). `credits` is the sum of the lines.
 - The price of a model run (rule of 28 Nov 2026). A run billed on the witness's OpenRouter key costs twice what the call cost
   us, with OpenRouter's 5.5% purchase fee, and at least the model's minimum:
   `max(MIN_RUN, ceil(usage.cost × 1.055 × 2 / US$0.001))` credits, in decimal arithmetic. `usage.cost` is the US$
@@ -491,31 +491,32 @@ price: {credits, lines: [{item, credits, model?}, ...], fresh_observations?, reu
     when the caller named an unlisted model in `options.models.ids`, so listed models only cost 0 (decision 248).
 - Sealing: the price list's `seal` sentence (GET /v1/price and GET /v1/models) follows `WITNESS_SEAL_CHARGE` (decision
   262). Off: sealing costs 0 credits, and the sentence says what a seal will cost once the charge is on. On: a public record
-  sealed in a batch anchored on Base mainnet costs 3x its exact share of the anchor's gas fee, at least 1 credit, including
-  checks made under a free allowance; records sealed only on Base Sepolia or on OneDroid's own chain, and own-tier records,
-  cost 0 for sealing. (Michal decided the rate on 28 Nov 2026. The witness computes each charge and reports it as the
+  sealed in a batch anchored on Base mainnet costs 3x its exact share of the anchor's gas fee, at least 1 credit; records
+  sealed only on Base Sepolia or on OneDroid's own chain, and own-tier records, cost 0 for sealing. (Michal decided the rate on 28 Nov 2026. The witness computes each charge and reports it as the
   seal's `charge` (decision 257) and, with the switch on, signs one statement per record for the BFF to settle (decision
   258).)
 - An answer from the object-only idempotency rule (item 5 under the order of checks) is a replay: `"replayed": true` beside
   the envelope and `price: {credits: 0, lines: []}`, since its record was already priced and the BFF charges a record once.
 - A mechanical check whose evidence includes a `url` or an `observation` has no `check` line: BD3 prices a check over objects
   at 1 and a fresh observation at 5, and a check over observations pays for its fresh observations only. So a `page.live`
-  with one free fresh observation costs 0, and the 51st fresh observation of the day costs 5.
+  with one fresh observation costs 5, one that reuses an observation costs 0, and one whose page is gone pays 10 (the
+  confirmation is a second fresh observation).
 - When the evidence includes a `url` or an `observation` (and for `POST /v1/observe`), the object also has
-  `fresh_observations`, `reused_observations` and `free_left_today`.
+  `fresh_observations` and `reused_observations`.
 
 Examples: `match.exact` over two objects `{credits: 1, lines: [{item: check, credits: 1}]}`; `judge.supports` with two models
-of factors 1 and 2 whose answers carry no `usage.cost` `{credits: 31, lines: [check 1, model-run 10, model-run 20]}`, and the same two when the first call cost US$0.006 `{credits: 34, lines: [check 1, model-run 13, model-run 20]}`; a `page.live` past the free quota
-`{credits: 5, lines: [{item: observation, credits: 5}], fresh_observations: 1, reused_observations: 0, free_left_today: 0}`.
+of factors 1 and 2 whose answers carry no `usage.cost` `{credits: 31, lines: [check 1, model-run 10, model-run 20]}`, and the same two when the first call cost US$0.006 `{credits: 34, lines: [check 1, model-run 13, model-run 20]}`; a `page.live`
+with a fresh observation `{credits: 5, lines: [{item: observation, credits: 5}], fresh_observations: 1, reused_observations: 0}`.
 
 `GET /v1/price` and `GET /v1/methods` publish the list: check 1, observation 5, model run 10, kept evidence 1 per MB-month,
-each model's `credits_per_run` (its minimum per run), and the free fresh observations a day. `GET /v1/price` also states both
+and each model's `credits_per_run` (its minimum per run); there is no free allowance to publish. `GET /v1/price` also states both
 model rules: `listed_models` (`rule`, `pricing`, `markup` 2, `provider_fee` "0.055", `credit_usd` "0.001") and
 `unlisted_models` (`rule`, `run_fee` 2, `credit_usd` "0.001", `markup` 2, `provider_fee` "0.055", `min_per_run` 10,
 `max_credits_per_run` {default 50, min 12, max 1000}, `own_key`, `id_pattern`, `refused`), and the seal sentence under
 `seal`. `GET /v1/models` (public) is the ranked list with the same rules (`listed`, `unlisted`); its entries keep their
 shape. `WITNESS_PRICE_LIST_FILE` overrides the list;
-`WITNESS_OBSERVATION_PRICE`, when set, overrides its `observation`, so the two numbers never differ.
+`WITNESS_OBSERVATION_PRICE`, when set, overrides its `observation`, so the two numbers never differ; unset, the list's
+`observation` is the charge.
 
 ## Integration (v1/claim-integrate)
 
@@ -703,12 +704,12 @@ does what it is told in the body the BFF signs. Name in code and APIs: **own key
 - **A refused key**: when every model run of the check is answered 401, 402 or 403, there is no record: 422
   `model-key-rejected`, detail `OpenRouter answered 401: the key is not valid` / `402: the key's OpenRouter account is out of
   credit` / `403: the key is disabled or not allowed to use this model`. Nothing is signed, nothing is counted.
-- **Price**: `{"credits": 0, "billing": "own-key", "lines": [...]}`, every line `credits: 0`, model-run lines with
+- **Price**: `{"credits": N, "billing": "own-key", "lines": [...]}`, model-run lines `credits: 0` with
   `"paid_by": "own-key"`; a judge.supports claim is `[{judgment, credits 0, paid_by own-key}]` with listed models only (0
   credits), plus `{run-fee, credits 2}` (one per claim) when the caller named an unlisted model in `options.models.ids`
-  (decision 248). The exception check and a cascade's stages are the witness's choice and add no run fee. Fresh observations stay free within the daily allowance (`WITNESS_FREE_OBSERVATIONS_PER_DAY`, 50);
-  past it an own-key request is 402 `own-key-observation-limit` ("own-key checks include 50 fresh page observations a day"),
-  refused before anything is fetched or signed.
+  (decision 248). The exception check and a cascade's stages are the witness's choice and add no run fee. A fresh
+  observation is paid in credits like any other: an `{observation, credits 5}` line each (decision 265; there is no free
+  allowance and no own-key observation limit). A reused observation is free.
 - **Anchoring**: answers (`POST /v1/witness`, `GET /v1/jobs/{id}`, `POST /v1/observe`) and the record view (`GET
   /v1/records/{id}`) carry top-level `"anchoring": "own"` for what was signed while serving an own-key request, `"public"` for
   everything else. The signed record itself is the same record as a paid check's.
@@ -3049,3 +3050,21 @@ Secret) is loom-armarium's.
      not-falsifying rows drop theirs. Run 3's real limits, measured by trilix on their copies where they line up: 75d5bb56,
      85736248 and 96e7a7d6 kept on the first cut (the second cut only adds marks). The prompts are 1.12.0's byte for byte,
      renamed. Tests (RED first, d92989d and d718cc6): `tests_claim/test_judge_exception_narrows.py`.
+265. **No free allowance: every fresh observation is paid (Michal's rule, 8 Dec 2026, Slack C0C2V4LADEK 1796725275.658049;
+     trilix d94565ed).** People get a credit balance on signup, which OneDroid can renew, and every service is billed against
+     it; there is no "N free a day". Every fresh observation now carries an `observation` line at the observation price (5),
+     the first of the day as the 51st, on credits and on an own model key; a `page.live` whose page is gone pays its
+     confirmation too (two fresh observations, 10); reuse is free as before. The allowance is dropped, not set to 0: a knob
+     at 0 is a free allowance one setting away from coming back. Gone: `Config.free_observations_per_day` and
+     `WITNESS_FREE_OBSERVATIONS_PER_DAY`, `free_left_today` in answers, `free_observations_per_day` in GET /v1/price,
+     `observations.free_per_day` in GET /v1/methods (now `{price}`), and the own-key observation limit with its 402
+     `own-key-observation-limit` (decision 168 is superseded; decision 167's "every line credits 0" now leaves observation
+     lines at their price). Every reader on main takes the fields' absence (the BFF reads check, observation, model_run,
+     models and unlisted_models; the site maps a missing free_observations_per_day to null). The daily `fresh_observations`
+     counter table stays, unused, so no migration is needed. The seal sentence (`SEAL_RULE_ON`, decision 262) no longer
+     names "checks made under a free allowance". `WITNESS_OBSERVATION_PRICE` unset now leaves the price list's
+     `observation` in charge (`observation_price_from_env`; the API used to pass 5, so a price list file's observation
+     never applied). The witness holds no balance: a 0-credit account is refused by the BFF's hold, and own-key mode in the
+     BFF holds the observation credits from this version on (onedroid-bus, same change). Not changed here (listed for
+     Michal): an own-key mechanical check's `check` line, and match.image-text's on an own key, are 0 credits. Tests (RED
+     first, 7bd5c6b): `tests_claim/test_no_free_allowance.py`.

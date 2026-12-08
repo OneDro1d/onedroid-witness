@@ -135,8 +135,7 @@ class Config:
     def __init__(self, witness_id, attempt_key, master_key, redact_bin=None, clock=time.time, max_object_bytes=20 << 20,
                  max_body_bytes=25 << 20, default_wait=10, max_wait=60, rate_per_minute=60, workers=8, trust_list=None,
                  judge=None, price=None, judge_output_ttl=DAY,
-                 fetcher=None, resolvers=None, confirm_delay_s=60, sleep=time.sleep, free_observations_per_day=50,
-                 observation_price=None, image_digest=None, tesseract_bin=None, host_fetches_per_minute=6, observation_ttl=DAY,
+                 fetcher=None, resolvers=None, confirm_delay_s=60, sleep=time.sleep, observation_price=None, image_digest=None, tesseract_bin=None, host_fetches_per_minute=6, observation_ttl=DAY,
                  notary=None, armarium=None, ndim_case=None, ndim_store_evidence=False, batch_interval_s=3600,
                  batch_max_leaves=100000, sealer_poll_s=30, link_base="https://evidence.onedroid.ai", operator_accounts=None,
                  embedder=None, notary_own=None, keyword_denylist=None, image_text=None, blobs=None, blob_recovery_days=7,
@@ -157,10 +156,11 @@ class Config:
         self.fetcher, self.resolvers = fetcher, list(resolvers or [])
         self.confirm_delay_s, self.sleep = int(confirm_delay_s), sleep
         # One observation price: WITNESS_OBSERVATION_PRICE when set, else the price list's `observation` (BD3: 5). The
-        # price list that /v1/price and /v1/methods publish carries the same number.
+        # price list that /v1/price and /v1/methods publish carries the same number. Every fresh observation pays it: there
+        # is no free allowance (decision 265, Michal's rule of 8 Dec 2026).
         if observation_price is not None:
             self.price["observation"] = int(observation_price)
-        self.free_observations_per_day, self.observation_price = int(free_observations_per_day), self.price["observation"]
+        self.observation_price = self.price["observation"]
         self.image_digest, self.tesseract_bin = ocr.parse_digest(image_digest), tesseract_bin
         self.host_fetches_per_minute, self.observation_ttl = int(host_fetches_per_minute), int(observation_ttl)
         self.blobs = blobs  # P3: a blobs.BlobStore for kept observation files, or None (they stay in the database)
@@ -255,7 +255,7 @@ class Ctx:
     """What one check used: the observations it rests on and how many were fresh or reused (for the price)."""
 
     def __init__(self):
-        self.fresh, self.paid, self.reused, self.relied_on = 0, 0, 0, []
+        self.fresh, self.reused, self.relied_on = 0, 0, []
         self.judgment = None  # match.image-text (NS-11): the transcription and R1's details, for the record's body
 
     def rely(self, oid, signer, trusted):
@@ -381,7 +381,7 @@ class Witness:
         return {"library": {"version": tarball.library_version(), "tarball": tarball.tarball_name(), "code_sha256": code,
                             "runtime": RUNTIME, "canonicaliser": "canon/1"},
                 "methods": out, "models": self._public_models(), "price": dict(self.cfg.price),
-                "observations": {"free_per_day": self.cfg.free_observations_per_day, "price": self.cfg.observation_price}}
+                "observations": {"price": self.cfg.observation_price}}
 
     def _public_models(self):
         return judge_mod.public_models(self.cfg.judge.models, self.cfg.price) if self.cfg.judge is not None else []
@@ -390,12 +390,11 @@ class Witness:
         return self.cfg.image_text.public_models() if self.cfg.image_text is not None else []
 
     def price_view(self):
-        """GET /v1/price (BD3): the provisional price list in credits, the model list with each run's price, and the free
-        fresh observations a day; match.image-text's price and its transcriber list (NS-11)."""
+        """GET /v1/price (BD3): the provisional price list in credits (`observation`: what every fresh observation costs) and
+        the model list with each run's price; match.image-text's price and its transcriber list (NS-11)."""
         image_text = {"method": "match.image-text", "credits": self.cfg.price["check"], "rule": IMAGE_TEXT_PRICE_RULE,
                       "models": self._image_text_models()}
-        return dict(self.cfg.price, models=self._public_models(), free_observations_per_day=self.cfg.free_observations_per_day,
-                    image_text=image_text,
+        return dict(self.cfg.price, models=self._public_models(), image_text=image_text,
                     listed_models=judge_mod.listed_terms(), unlisted_models=judge_mod.unlisted_terms(),
                     seal=judge_mod.seal_rule(self.cfg.seal_charge),
                     note="Prices are provisional (DECISIONS BD3). The witness reports a price with each answer; the BFF holds "
@@ -780,9 +779,6 @@ class Witness:
         if p.options["visibility"] == "public":
             self._screen(p, statement=None)
         self._require_services(p)
-        if p.tier == "own":  # before anything is fetched or signed: every fetch this check may need must be free
-            needs = sum(2 if p.method.id == "page.live" else 1 for e in p.evidence if e["kind"] == "url")
-            self._own_observations_left(account, needs)
         if p.agent is not None:
             self._check_agent(p, now)
         if p.auto_fp is not None:
@@ -962,25 +958,28 @@ class Witness:
 
     def _price(self, account, ctx, check=False, model_runs=(), observations=True, own_key=False, claim=False):
         """The one `price` object of an answer (BD3, never signed): {credits, lines} with a `check` line (1) for a mechanical
-        check over objects, and an `observation` line per paid fresh observation (B2b: the first 50 fresh a day are free, reuse
-        is free). A judge.supports claim (`claim`, D116/D122 Q1, Q2) is priced per claim instead (judge.claim_lines): a
-        `judgment` line, max(model_run, ceil(sum of its calls' usage.cost x 1.055 x 2 / US$0.001)), and the `run-fee` (2);
-        a claim that called no model costs the run fee only. When the evidence includes a url or an observation it also
-        carries fresh_observations, reused_observations and free_left_today. credits is the sum of the lines."""
+        check over objects, and an `observation` line per fresh observation (decision 265: every fresh observation is paid,
+        there is no free allowance; reuse is free). A judge.supports claim (`claim`, D116/D122 Q1, Q2) is priced per claim
+        instead (judge.claim_lines): a `judgment` line, max(model_run, ceil(sum of its calls' usage.cost x 1.055 x 2 /
+        US$0.001)), and the `run-fee` (2); a claim that called no model costs the run fee only. When the evidence includes a
+        url or an observation it also carries fresh_observations and reused_observations. credits is the sum of the lines."""
         pl = self.cfg.price
+        obs = [{"item": "observation", "credits": self.cfg.observation_price} for _ in range(ctx.fresh)]
         if claim:
             head = judge_mod.claim_lines(list(model_runs), pl, own_key=own_key)
-            lines = [{"item": "observation", "credits": self.cfg.observation_price} for _ in range(ctx.paid)]
+            lines = obs
         else:
             head = []
             lines = judge_mod.price_of(list(model_runs), pl)["lines"]
             if not check:
                 lines = lines[1:]
-            lines += [{"item": "observation", "credits": self.cfg.observation_price} for _ in range(ctx.paid)]
+            lines += obs
         out = {"credits": sum(x["credits"] for x in head + lines), "lines": head + lines}
         if own_key:  # own model key (C1): the user's own OpenRouter account pays for the model runs; an unlisted run (WM-4)
-            # still pays the run fee
+            # still pays the run fee, and a fresh observation is paid in credits like any other (decision 265)
             def own(x):
+                if x["item"] == "observation":
+                    return x
                 if x.get("unlisted"):
                     return {"item": x["item"], "model": x["model"], "credits": judge_mod.RUN_FEE, "unlisted": True,
                             "paid_by": "own-key"}
@@ -989,9 +988,7 @@ class Witness:
             lines = head + [own(x) for x in lines]  # a claim's lines are already own-key lines (claim_lines)
             out = {"credits": sum(x["credits"] for x in lines), "billing": "own-key", "lines": lines}
         if observations:
-            used = self.storage.fresh_count(account, self.now() // DAY)
-            out.update(fresh_observations=ctx.fresh, reused_observations=ctx.reused,
-                       free_left_today=max(0, self.cfg.free_observations_per_day - used))
+            out.update(fresh_observations=ctx.fresh, reused_observations=ctx.reused)
         return out
 
     # ------------------------------------------------------------------------------------------------------- judge.supports
@@ -1233,9 +1230,7 @@ class Witness:
     def _fresh(self, account, visibility, url, capture, ctx, handle=None, tier="public"):
         """Fetch, build, sign and store one observation: (method evidence, envelope, disclosure). FetchFailed passes through.
         A post capture (B5a) carries the claimed handle, which the fetcher resolves both ways. tier "own" (own model key): the
-        observation is signed in the own tier, and only within the free allowance (checked again here, before the fetch)."""
-        if tier == "own":
-            self._own_observations_left(account, 1)
+        observation is signed in the own tier; it is paid in credits like any fresh observation (decision 265)."""
         try:
             host = urllib.parse.urlsplit(url).hostname or ""
         except ValueError:
@@ -1264,10 +1259,7 @@ class Witness:
             self.graph.observation_signed(oid, visibility, account)
         except Exception as e:
             print(f"graph: node for {oid[:12]} not written ({type(e).__name__})", flush=True)
-        n = self.storage.bump_fresh(account, now // DAY)
         ctx.fresh += 1
-        if n > self.cfg.free_observations_per_day:
-            ctx.paid += 1
         ctx.rely(oid, row["signer"], True)
         return {"slot": "page", "kind": "observation", "id": oid, "manifest": disclosure["body"] if disclosure else pred,
                 "files": files}, env, disclosure
@@ -1601,8 +1593,6 @@ class Witness:
         tier = "own" if billing == "own-key" else "public"
         if self.cfg.fetcher is None:
             raise WitnessError(503, "fetcher-not-configured", "POST /v1/observe needs the fetcher (FETCHER_URL)")
-        if tier == "own":  # worst case one fresh fetch: refused before anything when the free allowance is used up
-            self._own_observations_left(account, 1)
         agent = self.check_action_agent(account, agent_block, "observe", url)
         p = Prepared()
         p.account, p.idem_key, p.auto_fp = account, None, None
@@ -1949,16 +1939,6 @@ class Witness:
             raise WitnessError(422, "model-key-missing", f"options.billing own-key comes with the {MODEL_KEY_HEADER} header "
                                                          "(one key, printable ASCII, no spaces); nothing was signed")
         return key
-
-    def _own_observations_left(self, account, needed):
-        """Own model key (C1): an own-key request may make fresh observations only within the free allowance of the day;
-        refused (402) before any fetch when `needed` more would go past it."""
-        if needed <= 0:
-            return
-        used = self.storage.fresh_count(account, self.now() // DAY)
-        if used + needed > self.cfg.free_observations_per_day:
-            raise WitnessError(402, "own-key-observation-limit", f"own-key checks include {self.cfg.free_observations_per_day} "
-                                                                 "fresh page observations a day")
 
     def _slots_text(self, m):
         def n(s):
