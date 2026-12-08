@@ -509,7 +509,10 @@ of factors 1 and 2 whose answers carry no `usage.cost` `{credits: 31, lines: [ch
 with a fresh observation `{credits: 5, lines: [{item: observation, credits: 5}], fresh_observations: 1, reused_observations: 0}`.
 
 `GET /v1/price` and `GET /v1/methods` publish the list: check 1, observation 5, model run 10, kept evidence 1 per MB-month,
-and each model's `credits_per_run` (its minimum per run); there is no free allowance to publish. `GET /v1/price` also states both
+and each model's `credits_per_run` (its minimum per run); there is no free allowance to publish. Kept evidence is charged
+when the record is kept (decision 267): the keep answer's `price` has a `kept-evidence` line, kept_evidence_mb_month x MB
+(1,000,000 bytes, rounded up) x months (30 days, rounded up) for the `keep_evidence_days` asked; `GET /v1/price` states it
+under `kept_evidence` {credits_per_mb_month, mb_bytes, month_days, rule}. `GET /v1/price` also states both
 model rules: `listed_models` (`rule`, `pricing`, `markup` 2, `provider_fee` "0.055", `credit_usd` "0.001") and
 `unlisted_models` (`rule`, `run_fee` 2, `credit_usd` "0.001", `markup` 2, `provider_fee` "0.055", `min_per_run` 10,
 `max_credits_per_run` {default 50, min 12, max 1000}, `own_key`, `id_pattern`, `refused`), and the seal sentence under
@@ -709,7 +712,8 @@ does what it is told in the body the BFF signs. Name in code and APIs: **own key
   credits), plus `{run-fee, credits 2}` (one per claim) when the caller named an unlisted model in `options.models.ids`
   (decision 248). The exception check and a cascade's stages are the witness's choice and add no run fee. A fresh
   observation is paid in credits like any other: an `{observation, credits 5}` line each (decision 265; there is no free
-  allowance and no own-key observation limit). A reused observation is free.
+  allowance and no own-key observation limit). A reused observation is free. A mechanical check over objects (match.image-text
+  included) keeps its `{check, credits 1}` line on an own key: the key pays for model calls only (decision 267).
 - **Anchoring**: answers (`POST /v1/witness`, `GET /v1/jobs/{id}`, `POST /v1/observe`) and the record view (`GET
   /v1/records/{id}`) carry top-level `"anchoring": "own"` for what was signed while serving an own-key request, `"public"` for
   everything else. The signed record itself is the same record as a paid check's.
@@ -1944,7 +1948,8 @@ in the tarball), `claim_witness/transcribe.py` (the model call), `service.py` (`
   run (401, 402, 403) is 422 `model-key-rejected` with nothing signed.
 - **Price**: the house rule for a mechanical check over objects, one `check` line (1 credit); the transcription is part of
   the check, its model runs are not billed apart (the eval's transcriptions cost US$0.0001 to US$0.0007 each, under one
-  credit's US$0.001 even when all three models are tried). Own key: the check costs 0, like every own-key mechanical check.
+  credit's US$0.001 even when all three models are tried). Own key: the transcription goes on the key and the check still
+  costs its `check` line (1 credit), like every own-key mechanical check (decision 267).
   `GET /v1/price` lists `image_text: {method, credits, rule, models}`; `GET /v1/methods` lists the method with
   `prompt_sha256`, `rule`, `media_types`, `models` and `served`.
 - **witness-verify** re-runs R1 offline from the tarball over the disclosed body's transcription: `PASS transcription-sha256`
@@ -3066,5 +3071,19 @@ Secret) is loom-armarium's.
      `observation` in charge (`observation_price_from_env`; the API used to pass 5, so a price list file's observation
      never applied). The witness holds no balance: a 0-credit account is refused by the BFF's hold, and own-key mode in the
      BFF holds the observation credits from this version on (onedroid-bus, same change). Not changed here (listed for
-     Michal): an own-key mechanical check's `check` line, and match.image-text's on an own key, are 0 credits. Tests (RED
-     first, 7bd5c6b): `tests_claim/test_no_free_allowance.py`.
+     Michal): an own-key mechanical check's `check` line, and match.image-text's on an own key, are 0 credits (decision 267
+     changes both). Tests (RED first, 7bd5c6b): `tests_claim/test_no_free_allowance.py`.
+267. **No free allowance, the follow-ups: the own key pays for model calls only, and kept evidence is charged (Michal's rule of
+     8 Dec 2026, Slack C0C2V4LADEK 1796725275.658049; trilix 56e67dad).** (1) An own-key mechanical check over objects keeps
+     its `check` line (1 credit), as without a key; `billing: own-key` and `anchoring: own` are unchanged. (2) So does
+     match.image-text on an own key: the transcription goes on the user's key, the check is paid (`IMAGE_TEXT_PRICE_RULE`
+     says so). Both are one rule in `_price`: `OWN_KEY_PAID_ITEMS` (observation, check, and video-download once decision 266
+     is in) keep their price on an own key; only model calls (model-run, judgment) go on the key. (3) Kept evidence was
+     listed at `kept_evidence_mb_month` 1 and never charged. `keep_evidence_days` is fixed when the record is kept (0 to
+     3650, no extension), so the whole charge is known then and needs no scheduler: the keep answer's `price` has a
+     `kept-evidence` line of kept_evidence_mb_month x MB (the evidence files' bytes, 1 MB = 1,000,000 bytes, rounded up) x
+     months (30 days, rounded up), with `bytes`, `mb`, `days`, `months`. A keep without evidence, a repeat keep (already
+     kept) and a keep that lost a concurrent race cost 0 (`{credits: 0, lines: []}`); deleting the evidence early returns
+     nothing. `GET /v1/price` states it under `kept_evidence`. The BFF holds and settles the keep price (onedroid-bus, same
+     change); until it does, the line is reported and not charged. Tests (RED first, 297c120):
+     `tests_claim/test_no_free_followups.py`; `test_own_key` and `test_match_image_text` now expect the paid check line.
