@@ -549,12 +549,13 @@ class OwnKey(Base):
         b["options"]["billing"] = "own-key"
         return b
 
-    def test_the_users_key_transcribes_and_the_check_is_free(self):
+    def test_the_users_key_transcribes_and_the_check_pays_its_check_line(self):
         self.fake.accepted_keys.add(self.OWN)
         out, b = self.ok(self.body(png(INVOICE)), headers={"X-Witness-Model-Key": self.OWN})
         self.assertEqual(b["finding"], "consistent")
         self.assertEqual(self.fake.chat_requests()[-1]["authorization"], f"Bearer {self.OWN}")
-        self.assertEqual(out["price"], {"credits": 0, "billing": "own-key", "lines": [{"item": "check", "credits": 0}]})
+        # decision 267: the key pays for the transcription (a model call) only; the check keeps its check line
+        self.assertEqual(out["price"], {"credits": 1, "billing": "own-key", "lines": [{"item": "check", "credits": 1}]})
         self.assertNotIn(self.OWN, json.dumps(out))
 
     def test_a_key_refused_on_every_run_is_model_key_rejected(self):

@@ -117,7 +117,18 @@ RUNTIME = f"python{sys.version_info[0]}.{sys.version_info[1]}"
 IMAGE_TEXT_PRICE_RULE = ("match.image-text costs one check line (the price list's check, 1 credit), like every mechanical check "
                          "over objects. Its transcription is part of the check: the models of the list it tries are not "
                          "billed apart (an eval transcription cost US$0.0001 to US$0.0007). With your own key (billing "
-                         "own-key) the transcription goes on your key and the check costs 0.")
+                         "own-key) the transcription goes on your key and the check still costs its check line, 1 credit: "
+                         "your key pays for model calls only (decision 267).")
+# decision 267 (no per-service free allowance, Michal 8 Dec 2026): on an own model key these lines keep their price; only model
+# calls (model-run, judgment) go on the key
+OWN_KEY_PAID_ITEMS = ("observation", "check", "video-download")
+# decision 267: kept evidence is charged when the record is kept, kept_evidence_mb_month x MB x months
+KEPT_EVIDENCE_MB = 1_000_000
+KEPT_EVIDENCE_MONTH_DAYS = 30
+KEPT_EVIDENCE_RULE = ("Kept evidence is charged when the record is kept, once, for the days asked (keep_evidence_days, at most "
+                      "3650): kept_evidence_mb_month credits x its size in MB (1 MB = 1,000,000 bytes, rounded up) x the "
+                      "months kept (30 days, rounded up). A keep without evidence, and keeping an already kept record "
+                      "again, cost 0. Deleting the evidence early returns nothing.")
 
 
 class WitnessError(Exception):
@@ -413,6 +424,8 @@ class Witness:
         return dict(self.cfg.price, models=self._public_models(), image_text=image_text,
                     listed_models=judge_mod.listed_terms(), unlisted_models=judge_mod.unlisted_terms(),
                     seal=judge_mod.seal_rule(self.cfg.seal_charge), video_download=self.video_download_terms(),
+                    kept_evidence={"credits_per_mb_month": self.cfg.price["kept_evidence_mb_month"], "mb_bytes": KEPT_EVIDENCE_MB,
+                                   "month_days": KEPT_EVIDENCE_MONTH_DAYS, "rule": KEPT_EVIDENCE_RULE},
                     note="Prices are provisional (DECISIONS BD3). The witness reports a price with each answer; the BFF holds "
                          "and settles the credits.")
 
@@ -1002,10 +1015,11 @@ class Witness:
                 lines = lines[1:]
             lines += obs
         out = {"credits": sum(x["credits"] for x in head + lines), "lines": head + lines}
-        if own_key:  # own model key (C1): the user's own OpenRouter account pays for the model runs; an unlisted run (WM-4)
-            # still pays the run fee, and a fresh observation is paid in credits like any other (decision 265)
+        if own_key:  # own model key (C1): the user's own OpenRouter account pays for the model runs ONLY; an unlisted run
+            # (WM-4) still pays the run fee, a fresh observation is paid in credits like any other (decision 265), and so is the
+            # `check` line of a mechanical check over objects, match.image-text's included (decision 267)
             def own(x):
-                if x["item"] in ("observation", "video-download"):
+                if x["item"] in OWN_KEY_PAID_ITEMS:
                     return x
                 if x.get("unlisted"):
                     return {"item": x["item"], "model": x["model"], "credits": judge_mod.RUN_FEE, "unlisted": True,

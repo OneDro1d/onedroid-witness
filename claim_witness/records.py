@@ -280,7 +280,7 @@ class Records:
                     except Exception as e:
                         print(f"blobs: files of observation {r['id'][:12]} not moved ({type(e).__name__}); the sweep retries",
                               flush=True)
-            out = self._keep_answer(self.st.get_kept(rid), already=False)
+            out = self._keep_answer(self.st.get_kept(rid), already=False, price=self._kept_price(files, days))
             if ek is not None:
                 out["evidence_key"] = ids.b64url(ek)
             return out
@@ -333,10 +333,26 @@ class Records:
             files[sha] = {"media_type": record_objects[sha]["media_type"], "name": record_objects[sha]["name"], "data": data}
         return days, files
 
-    def _keep_answer(self, row, already):
+    def _kept_price(self, files, days):
+        """decision 267: the keep answer's `price` (never signed; the BFF holds and settles it). Evidence kept for `days` costs
+        one `kept-evidence` line, kept_evidence_mb_month x MB (1,000,000 bytes, rounded up) x months (30 days, rounded up),
+        charged now for the whole time (keep_evidence_days is fixed at keep, no extension). No evidence: 0."""
+        if not files or days <= 0:
+            return {"credits": 0, "lines": []}
+        from .service import KEPT_EVIDENCE_MB, KEPT_EVIDENCE_MONTH_DAYS
+        size = sum(len(f["data"]) for f in files.values())
+        mb = max(1, -(-size // KEPT_EVIDENCE_MB))
+        months = -(-days // KEPT_EVIDENCE_MONTH_DAYS)
+        credits = int(self.w.cfg.price["kept_evidence_mb_month"]) * mb * months
+        return {"credits": credits, "lines": [{"item": "kept-evidence", "credits": credits, "bytes": size, "mb": mb,
+                                               "days": days, "months": months}]}
+
+    def _keep_answer(self, row, already, price=None):
         out = {"record_id": row["record_id"], "visibility": row["visibility"], "link": self._link(row["record_id"]),
                "kept_at": iso(row["kept_at"]), "already_kept": bool(already), "seal": self.w.sealer.seal_view(row["record_id"]),
-               "ndim": self.ndim_view(row)}
+               "ndim": self.ndim_view(row),
+               # decision 267: what this keep costs (a repeat keep, or a keep without evidence, 0)
+               "price": price if price is not None else {"credits": 0, "lines": []}}
         if row.get("evidence_expires_at") is not None:
             out["evidence"] = {"expires_at": iso(row["evidence_expires_at"])}
         return out

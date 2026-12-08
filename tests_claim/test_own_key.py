@@ -257,10 +257,11 @@ class OwnKeyMechanical(unittest.TestCase):
     def tearDown(self):
         self.s.close()
 
-    def test_a_mechanical_own_key_check_is_free_and_own(self):
+    def test_a_mechanical_own_key_check_pays_its_check_line_and_is_own(self):
+        # decision 267: the key pays for model calls only, so a mechanical check keeps its check line (1 credit)
         code, out, _ = self.s.witness_call(own(exact_request()), headers=HDR)
         self.assertEqual(code, 200, out)
-        self.assertEqual(out["price"], {"credits": 0, "billing": "own-key", "lines": [{"item": "check", "credits": 0}]})
+        self.assertEqual(out["price"], {"credits": 1, "billing": "own-key", "lines": [{"item": "check", "credits": 1}]})
         self.assertEqual(out["anchoring"], "own")
         self.assertEqual(self.s.storage.log_tier(out["record_id"]), "own")
 
