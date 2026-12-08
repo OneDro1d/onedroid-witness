@@ -34,8 +34,8 @@ import uuid
 
 import urllib.parse
 
-from . import (actions, attempts, crypto, dsse, ids, jcs, judge as judge_mod, methods, observation, ocr, record, screen,
-               signer as signer_mod, tarball)
+from . import (actions, apify as apify_mod, attempts, crypto, dsse, ids, jcs, judge as judge_mod, methods, observation, ocr,
+               record, screen, signer as signer_mod, tarball)
 from .fetcher import YOUTUBE_NOTE, FetchFailed, needs_witness_apify_key, resolved_to_youtube
 from .methods import judge_supports, match_image_text, page_live, post_by_author, recordcheck
 from .methods.result import Result
@@ -150,7 +150,7 @@ class Config:
                  notary=None, armarium=None, ndim_case=None, ndim_store_evidence=False, batch_interval_s=3600,
                  batch_max_leaves=100000, sealer_poll_s=30, link_base="https://evidence.onedroid.ai", operator_accounts=None,
                  embedder=None, notary_own=None, keyword_denylist=None, image_text=None, blobs=None, blob_recovery_days=7,
-                 blob_keep_db_copy=False, receipts=None, seal_charge=False):
+                 blob_keep_db_copy=False, receipts=None, seal_charge=False, apify=None):
         if not attempt_key or len(attempt_key) < 32:
             raise ValueError("attempt_key: at least 32 bytes")
         if not master_key or len(master_key) < 32:
@@ -165,6 +165,9 @@ class Config:
         self.price = judge_mod.price_list(price)  # BD3, reported with every answer; the BFF holds the credits
         self.judge_output_ttl = int(judge_output_ttl)
         self.fetcher, self.resolvers = fetcher, list(resolvers or [])
+        # D125: an apify.ApifyYouTube (WITNESS_APIFY_TOKEN_FILE) downloads a YouTube video for a `capture: video`; None keeps
+        # every YouTube URL method-not-applicable (youtube-needs-witness-apify-key)
+        self.apify = apify
         self.confirm_delay_s, self.sleep = int(confirm_delay_s), sleep
         # One observation price: WITNESS_OBSERVATION_PRICE when set, else the price list's `observation` (BD3: 5). The
         # price list that /v1/price and /v1/methods publish carries the same number. Every fresh observation pays it: there
@@ -268,10 +271,23 @@ class Ctx:
     def __init__(self):
         self.fresh, self.reused, self.relied_on = 0, 0, []
         self.judgment = None  # match.image-text (NS-11): the transcription and R1's details, for the record's body
+        self.downloads = []  # D125: every Apify run this check started (apify.ApifyYouTube._charge), one price line each
 
     def rely(self, oid, signer, trusted):
         if all(r["id"] != oid for r in self.relied_on):
             self.relied_on.append({"id": oid, "kind": "observation", "signer": signer, "trusted": bool(trusted)})
+
+
+def download_line(run):
+    """D125: the price line of one Apify run: `video-download`, its credits = the run's usageTotalUsd / US$0.001 rounded up,
+    cost_usd and the run id. A charge that could not be read is 0 credits with charge_read false and a note; one still moving
+    when the settle time ended is the last value read, settled false."""
+    line = {"item": "video-download", "credits": run["credits"], "cost_usd": run["charge_usd"], "run_id": run["run_id"]}
+    if not run["charge_read"]:
+        line.update(charge_read=False, note="the Apify run's charge could not be read: 0 credits")
+    elif not run["settled"]:
+        line.update(settled=False, note="the Apify run's charge was still changing: the last value read")
+    return line
 
 
 UNKNOWN_VAR = {"url": "an observation that could not be used", "fetched_at": "an unknown time", "anchor_time": "an unknown time",
@@ -407,11 +423,21 @@ class Witness:
                       "models": self._image_text_models()}
         return dict(self.cfg.price, models=self._public_models(), image_text=image_text,
                     listed_models=judge_mod.listed_terms(), unlisted_models=judge_mod.unlisted_terms(),
-                    seal=judge_mod.seal_rule(self.cfg.seal_charge),
+                    seal=judge_mod.seal_rule(self.cfg.seal_charge), video_download=self.video_download_terms(),
                     kept_evidence={"credits_per_mb_month": self.cfg.price["kept_evidence_mb_month"], "mb_bytes": KEPT_EVIDENCE_MB,
                                    "month_days": KEPT_EVIDENCE_MONTH_DAYS, "rule": KEPT_EVIDENCE_RULE},
                     note="Prices are provisional (DECISIONS BD3). The witness reports a price with each answer; the BFF holds "
                          "and settles the credits.")
+
+    def video_download_terms(self):
+        """D125: what a YouTube video costs on top of its observation. served false: no Apify key, a YouTube video is
+        method-not-applicable."""
+        if self.cfg.apify is None:
+            return {"served": False, "rule": "A YouTube video cannot be watched: the witness has no Apify key."}
+        return {"served": True, "actor": self.cfg.apify.actor, "max_total_charge_usd": float(self.cfg.apify.max_charge_usd),
+                "rule": "A YouTube video is downloaded through Apify. On top of the observation, the answer has a "
+                        "video-download line: what the Apify run cost, 1 credit per US$0.001, rounded up (at most "
+                        f"US${self.cfg.apify.max_charge_usd} a video). Reusing an observation starts no run."}
 
     def models_view(self):
         """GET /v1/models (WM-1, public): the ranked model list, rank 1 first, with each run's price and rank note, and the
@@ -978,6 +1004,7 @@ class Witness:
         url or an observation it also carries fresh_observations and reused_observations. credits is the sum of the lines."""
         pl = self.cfg.price
         obs = [{"item": "observation", "credits": self.cfg.observation_price} for _ in range(ctx.fresh)]
+        obs += [download_line(r) for r in ctx.downloads]  # D125: the Apify run's own charge, also on own key
         if claim:
             head = judge_mod.claim_lines(list(model_runs), pl, own_key=own_key)
             lines = obs
@@ -1130,9 +1157,9 @@ class Witness:
         evidence that cannot be trusted or read)."""
         m = p.method
         ev, rec = {}, []
-        # part 4: a YouTube video URL needs a witness-owned Apify key (not built): then no url of this claim is fetched
+        # part 4: a YouTube video URL needs the witness's Apify key (D125): without one no url of this claim is fetched
         youtube = next((e["url"] for e in p.evidence if e["kind"] == "url" and e.get("capture") == "video"
-                        and needs_witness_apify_key(e["url"])), None)
+                        and self._youtube_refused(e["url"])), None)
         sub = next((e for e in p.evidence if e["kind"] == "object"), None)
         base_vars = {"sha": sub["sha256"]} if sub else {}
         try:
@@ -1250,7 +1277,12 @@ class Witness:
         except ValueError:
             host = ""
         self.host_limit.wait(host.lower())
-        cap = self.cfg.fetcher.capture(url, capture, handle=handle) if capture == "post" else self.cfg.fetcher.capture(url, capture)
+        if capture == "video" and needs_witness_apify_key(url) and self.cfg.apify is not None:
+            cap = self._via_apify(url, ctx)
+        elif capture == "post":
+            cap = self.cfg.fetcher.capture(url, capture, handle=handle)
+        else:
+            cap = self.cfg.fetcher.capture(url, capture)
         pred, files = observation.from_capture(cap.manifest, cap.files, visibility)
         stmt, disclosure = observation.statement(pred)
         out = self._sign(OBSERVATION_TYPE, stmt, tier)
@@ -1277,6 +1309,33 @@ class Witness:
         ctx.rely(oid, row["signer"], True)
         return {"slot": "page", "kind": "observation", "id": oid, "manifest": disclosure["body"] if disclosure else pred,
                 "files": files}, env, disclosure
+
+    def _youtube_refused(self, url):
+        """True for a YouTube URL when the witness has no Apify key (D125): answered method-not-applicable, nothing fetched."""
+        return self.cfg.apify is None and needs_witness_apify_key(url)
+
+    def _via_apify(self, url, ctx):
+        """D125: one YouTube video through Apify, then the fetcher's ordinary `capture: video` of the file the run returns.
+        Every run started is a ctx.downloads entry (its charge is a price line), whether or not a capture follows. The
+        capture's manifest names the YouTube URL as requested_url, the file (no query string) as final_url, and
+        video.via = {service, actor, run_id}. A run that fails is FetchFailed with the run's code (apify-capped, apify-timeout,
+        apify-failed), so a claim answers CANNOT_WITNESS naming it."""
+        try:
+            got = self.cfg.apify.download(url)
+        except apify_mod.ApifyFailed as a:
+            if a.run is not None:
+                ctx.downloads.append(a.run)
+            raise FetchFailed(a.reason, a.code, a.detail) from None
+        run = got["run"]
+        ctx.downloads.append(run)
+        cap = self.cfg.fetcher.capture(got["file_url"], "video")
+        m = dict(cap.manifest)
+        final = m.get("final_url") if isinstance(m.get("final_url"), str) else got["file_url"]
+        m.update(requested_url=url, final_url=apify_mod.record_url(final))
+        if isinstance(m.get("video"), dict):
+            m["video"] = dict(m["video"], via={"service": "apify", "actor": run["actor"], "run_id": run["run_id"]})
+        cap.manifest = m
+        return cap
 
     def _reuse(self, account, visibility, url, capture, max_age, ctx, handle=None, tier="public"):
         """A visible observation of url no older than max_age (public ones; for a private request also the account's own
@@ -1577,8 +1636,8 @@ class Witness:
                 except methods.ParamsError as e:
                     raise WitnessError(422, "invalid-request", str(e)) from None
                 handle = handle.lower()
-        if capture == "video" and needs_witness_apify_key(url):
-            # part 4: YouTube needs a witness-owned Apify key (a spend item, not built): answered without calling the fetcher
+        if capture == "video" and self._youtube_refused(url):
+            # part 4: YouTube needs the witness's Apify key (D125): without one, answered without calling the fetcher
             raise WitnessError(422, "method-not-applicable", YOUTUBE_NOTE)
         vis = body.get("visibility", "private")
         if vis not in ("public", "private"):

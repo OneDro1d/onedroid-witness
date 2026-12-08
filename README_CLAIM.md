@@ -280,8 +280,9 @@ Observations of web pages through the fetcher (`claim_fetcher`, branch v1/claim-
   keyed tag, never the URL in the clear.
 - `POST /v1/observe {url, capture: "page", visibility?, max_age?, wait?}` answers `{observation_id, envelope, seal, reused,
   price, disclosure?}`; a failed fetch is 422 with the reason as `error`, and nothing is signed. `capture: "video"` observes
-  one public video (decision 252); a YouTube URL is 422 `method-not-applicable`, detail `youtube-needs-witness-apify-key`,
-  with no fetch.
+  one public video (decision 252). A YouTube URL is downloaded through Apify with the witness's own key (decision 266:
+  `video.via` names the run, the answer's price has a `video-download` line); without the key it is 422
+  `method-not-applicable`, detail `youtube-needs-witness-apify-key`, with no fetch.
   `GET /v1/observations/{id}` (and `/files/{name}`) serves a public observation to anyone and a private one to its account.
 - **`url` evidence**: `{slot, kind: "url", url, capture: "page", max_age?}`. `max_age` (seconds, default 0 = fresh) reuses the
   newest observation of that URL the reader may see: public ones and, for a private claim, the account's own private ones.
@@ -296,7 +297,9 @@ Observations of web pages through the fetcher (`claim_fetcher`, branch v1/claim-
 - **Price** (BD3, decision 265): every fresh observation costs 5 credits (`WITNESS_OBSERVATION_PRICE`, else the price
   list's `observation`), the first of the day as any other, on an own model key too; there is no free allowance. A reused
   observation is free. Answers over observations carry `fresh_observations` and `reused_observations` in their `price`
-  ("Price" below). `/v1/methods` publishes the price under `observations`.
+  ("Price" below). `/v1/methods` publishes the price under `observations`. A YouTube video watched through Apify
+  (decision 266) adds a `video-download` line: what the Apify run cost, 1 credit per US$0.001 rounded up, on an own
+  model key too; GET /v1/price states it under `video_download`.
 
 ### page.live
 
@@ -2772,8 +2775,8 @@ Secret) is loom-armarium's.
        reused only for a video request (the capture is in the lookup tag);
      - answers a YouTube URL (host `youtube.com`, `youtube-nocookie.com`, `youtu.be`, `youtubekids.com` or
        `youtube.googleapis.com`, or any subdomain of them: `www.`,
-       `m.`, `music.`, `gaming.`) without calling the fetcher: YouTube needs a witness-owned Apify key, a spend item for
-       Michal that is not built. `POST /v1/observe` is 422 `method-not-applicable` with detail
+       `m.`, `music.`, `gaming.`) without calling the fetcher when the witness has no Apify key (with one, decision 266:
+       the video is downloaded through Apify). `POST /v1/observe` is 422 `method-not-applicable` with detail
        `youtube-needs-witness-apify-key`; a claim is CANNOT_WITNESS `method-not-applicable` with
        `detail.note: "youtube-needs-witness-apify-key"`, no fresh observation and no url of that claim fetched (the
        precedent: X, LinkedIn, TikTok for post.by-author). A URL whose host is not YouTube but that yt-dlp resolves to
@@ -3073,12 +3076,35 @@ Secret) is loom-armarium's.
      BFF holds the observation credits from this version on (onedroid-bus, same change). Not changed here (listed for
      Michal): an own-key mechanical check's `check` line, and match.image-text's on an own key, are 0 credits (decision 267
      changes both). Tests (RED first, 7bd5c6b): `tests_claim/test_no_free_allowance.py`.
+266. **A YouTube video through the witness's Apify key (D125, Michal "D125 - A", Slack C0C2V4LADEK 1796725313.956539;
+     trilix ae89f90c).** YouTube refuses downloads from cloud IPs (Engram f1e1d3ef), so with `WITNESS_APIFY_TOKEN_FILE`
+     (k8s: Secret `witness-apify`, key `token`, mounted optional) a `capture: video` of a YouTube URL starts ONE run of
+     the actor `streamers/youtube-video-downloader` (144p mp4 kept in the run's key-value store) with `maxItems=1` and
+     `maxTotalChargeUsd` = `WITNESS_APIFY_MAX_CHARGE_USD` clamped to 0.50-3.00 (default 0.50; the actor refuses less),
+     both enforced by Apify. The witness, not the fetcher, calls Apify (`claim_witness/apify.py`): the key stays in the
+     witness pod, sent only in the Authorization header, never in a URL, a log, an error or a record. The file the run
+     returns (https on apify.com only) is then captured by the fetcher as any public video (same egress proxy, byte and
+     duration caps, whisper; robots.txt is api.apify.com's), so the fetcher image does not change. The signed observation
+     names the YouTube URL as `requested_url`, the file (query string dropped) as `final_url`, and `video.via =
+     {service: "apify", actor, run_id}` (optional, exact keys, checked by the signer's schema); the observation is reused
+     under the YouTube URL, and a reuse starts no run. Price: the run's own charge, its `usageTotalUsd` read after it ends
+     until two reads agree (the actor bills per event 10-30 s after SUCCEEDED; at most 90 s), as a `video-download` line,
+     1 credit per US$0.001 rounded up, with `cost_usd` and `run_id`, on an own model key too (the run is OneDroid's
+     money); a charge that cannot be read is 0 credits with `charge_read: false` and a note, one still moving at 90 s is
+     the last value read with `settled: false`. A run that reaches its cap without a file is CANNOT_WITNESS `too-large`,
+     `detail.fetch_error: "apify-capped"`; one that fails or returns no usable file is `unreachable`, `apify-failed`; one
+     that times out (`WITNESS_APIFY_TIMEOUT_S`, 180) is `timeout`, `apify-timeout`; the run's charge is a price line in
+     every answer that carries a price (a claim's), and `POST /v1/observe` answers such a failure 422 with no price, as
+     any failed fetch. A URL that is not a YouTube host never reaches Apify; no key keeps decision 252's answer
+     (`method-not-applicable`, `youtube-needs-witness-apify-key`). A page that embeds a YouTube player (the fetcher's
+     resolved-to-YouTube refusal) is still answered that way: its video URL is not known to the witness. The methods
+     library does not change (`claim_witness/methods/` untouched). Tests (RED first): `tests_claim/test_youtube_apify.py`.
 267. **No free allowance, the follow-ups: the own key pays for model calls only, and kept evidence is charged (Michal's rule of
      8 Dec 2026, Slack C0C2V4LADEK 1796725275.658049; trilix 56e67dad).** (1) An own-key mechanical check over objects keeps
      its `check` line (1 credit), as without a key; `billing: own-key` and `anchoring: own` are unchanged. (2) So does
      match.image-text on an own key: the transcription goes on the user's key, the check is paid (`IMAGE_TEXT_PRICE_RULE`
-     says so). Both are one rule in `_price`: `OWN_KEY_PAID_ITEMS` (observation, check, and video-download once decision 266
-     is in) keep their price on an own key; only model calls (model-run, judgment) go on the key. (3) Kept evidence was
+     says so). Both are one rule in `_price`: `OWN_KEY_PAID_ITEMS` (observation, check, and decision 266's video-download)
+     keep their price on an own key; only model calls (model-run, judgment) go on the key. (3) Kept evidence was
      listed at `kept_evidence_mb_month` 1 and never charged. `keep_evidence_days` is fixed when the record is kept (0 to
      3650, no extension), so the whole charge is known then and needs no scheduler: the keep answer's `price` has a
      `kept-evidence` line of kept_evidence_mb_month x MB (the evidence files' bytes, 1 MB = 1,000,000 bytes, rounded up) x
