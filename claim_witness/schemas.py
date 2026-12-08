@@ -40,6 +40,8 @@ OBS_PUBLIC_KEYS = ("requested_url", "final_url", "redirects", "fetched_at", "fet
 OBS_SETTLED_BY = ("network-idle", "text-stable", "deadline")
 OBS_VIDEO_KEYS = ("media_sha256", "media_bytes", "duration_s", "frame_interval_s", "frames", "transcriber")
 OBS_TRANSCRIBERS = ("whisper.cpp",)
+OBS_VIA_SERVICES = ("apify",)  # D125: video.via.service
+OBS_VIA_TEXT = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.~/-]{0,99}")
 PAGE_NOT_LOADED_WHY = ("settle-deadline", "unfilled-template", "loading-placeholder")  # judge.supports 1.7.0
 BATCH_KEYS = ("witness", "batch_id", "root", "size", "opened_at", "closed_at", "interval_s", "key_id")
 ANCHORING = ("public", "own")
@@ -222,7 +224,14 @@ def check_observation(stmt, witness=None):
         _int(p["render"]["settle_ms"], "render.settle_ms")
     if "video" in p:
         v = p["video"]
-        _keys(v, OBS_VIDEO_KEYS, "video")
+        # via (D125): {service "apify", actor, run_id} when the witness had a YouTube video downloaded through Apify
+        _keys(v, OBS_VIDEO_KEYS + (("via",) if isinstance(v, dict) and "via" in v else ()), "video")
+        if "via" in v:
+            _keys(v["via"], ("service", "actor", "run_id"), "video.via")
+            _need(v["via"]["service"] in OBS_VIA_SERVICES, f"video.via.service: one of {list(OBS_VIA_SERVICES)}")
+            for k in ("actor", "run_id"):
+                _need(isinstance(v["via"][k], str) and OBS_VIA_TEXT.fullmatch(v["via"][k]) is not None,
+                      f"video.via.{k}: letters, digits, _ . ~ / -, at most 100")
         _hex(v["media_sha256"], "video.media_sha256")
         for k in ("media_bytes", "duration_s", "frames"):
             _int(v[k], f"video.{k}")
