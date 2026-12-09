@@ -231,8 +231,10 @@ def mcp(ns, image, public_url):
     return [_deployment("claims-mcp", ns, pod), _service("claims-mcp", ns, 80, 8080)]
 
 
-def default_check_model(manifest=DEV_MANIFEST):
-    """The check model the hosted witness uses, read from k8s/claim-dev.yaml (never typed here, so the two cannot drift)."""
+def default_check_model(manifest=None):
+    """The check model the hosted witness uses, read from k8s/claim-dev.yaml (never typed here, so the two cannot drift).
+    `manifest` None resolves DEV_MANIFEST when called (not when defined), so a test can point the render at another file."""
+    manifest = DEV_MANIFEST if manifest is None else manifest
     try:
         m = CHECK_MODEL_ENTRY.search(pathlib.Path(manifest).read_text(encoding="utf-8"))
     except OSError as e:

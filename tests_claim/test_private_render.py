@@ -7,6 +7,7 @@ import importlib.util
 import json
 import pathlib
 import unittest
+from unittest import mock
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 
@@ -354,6 +355,38 @@ class JudgeCheckModel(unittest.TestCase):
             with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
                 pr.main(base + ["--judge-check-model", "openrouter/auto"])
         self.assertNotEqual(cm.exception.code, 0)
+
+    def tmp_manifest(self, text):
+        import tempfile
+        d = tempfile.TemporaryDirectory()
+        self.addCleanup(d.cleanup)
+        p = pathlib.Path(d.name) / "claim-dev.yaml"
+        p.write_text(text, encoding="utf-8")
+        return p
+
+    def test_the_default_is_read_from_the_manifest_not_typed_in(self):
+        # trilix's mutant M3 (a typed-in constant) passed the comparison with today's manifest; another id must come back
+        p = self.tmp_manifest('env:\n  - {name: WITNESS_JUDGE_CHECK_MODEL, value: "acme/other-model"}\n')
+        self.assertEqual(pr.default_check_model(p), "acme/other-model")
+
+    def test_an_unreadable_manifest_stops_and_names_the_option(self):
+        # mutant M4: the unreadable branch fell back to a model instead of stopping
+        import tempfile
+        with tempfile.TemporaryDirectory() as d:
+            with self.assertRaises(SystemExit) as cm:
+                pr.default_check_model(pathlib.Path(d) / "no-such.yaml")
+        self.assertIn("--judge-check-model", str(cm.exception))
+
+    def test_a_manifest_without_the_entry_stops_and_names_the_option(self):
+        p = self.tmp_manifest('env:\n  - {name: WITNESS_JUDGE_MODELS_FILE, value: "/x"}\n')
+        with self.assertRaises(SystemExit) as cm:
+            pr.default_check_model(p)
+        self.assertIn("--judge-check-model", str(cm.exception))
+
+    def test_the_render_follows_the_manifest_it_reads(self):
+        p = self.tmp_manifest('  - {name: WITNESS_JUDGE_CHECK_MODEL, value: "acme/other-model"}\n')
+        with mock.patch.object(pr, "DEV_MANIFEST", p):
+            self.assertEqual(self.api_env().get("WITNESS_JUDGE_CHECK_MODEL"), "acme/other-model")
 
     def test_a_check_model_without_the_key_and_models_files_still_starts_judge_not_configured(self):
         # the Secret and ConfigMap are optional: with the model set but no files, from_env is None, which the service
