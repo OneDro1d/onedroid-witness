@@ -32,7 +32,9 @@ def iso(t):
 def page(html=b"<html><body><h1>Example</h1><p>This page is live.</p></body></html>", status=200, rendered=None, hidden=None,
          final_url=None, redirects=None, media_type="text/html", screenshot=None, robots="allowed", tamper=None, render=None):
     """A capture: response.body = html, rendered.html = rendered (default: html), hidden-nodes.json = hidden (default []).
-    render: the newer fetcher's manifest.render {settled_by, settle_ms} (None: an older fetcher, no render field)."""
+    render: the newer fetcher's manifest.render {settled_by, settle_ms} (None: an older fetcher, no render field).
+    screenshot False: the fetcher could take no screenshot (README_FETCHER, A screenshot that fails): no screenshot.png,
+    and manifest.screenshot {result "omitted", full_page_error, viewport_error}."""
     return {"kind": "page", "html": html if isinstance(html, bytes) else html.encode("utf-8"), "status": status,
             "rendered": rendered if rendered is None or isinstance(rendered, bytes) else rendered.encode("utf-8"),
             "hidden": hidden, "final_url": final_url, "redirects": redirects or [], "media_type": media_type,
@@ -118,6 +120,8 @@ def build_capture(url, spec, fetched_at):
              "hidden-nodes.json": json.dumps(spec["hidden"] or [], sort_keys=True).encode("utf-8")}
     if spec["media_type"] != "text/html" and spec["rendered"] is None:
         del files["rendered.html"]
+    if spec["screenshot"] is False:
+        del files["screenshot.png"]
     media = {"capture.wacz": "application/wacz", "response.body": spec["media_type"], "screenshot.png": "image/png",
              "rendered.html": "text/html", "hidden-nodes.json": "application/json", "platform.json": "application/json",
              "post.car": "application/vnd.ipld.car", "did-document.json": "application/did+json"}
@@ -134,6 +138,10 @@ def build_capture(url, spec, fetched_at):
         manifest["platform"] = {k: spec["platform"].get(k) for k in PLATFORM_FIELDS}
     if spec.get("render") is not None:
         manifest["render"] = dict(spec["render"]) if isinstance(spec["render"], dict) else spec["render"]
+    if spec["screenshot"] is False:
+        manifest["screenshot"] = {"result": "omitted",
+                                  "full_page_error": "TimeoutError: Page.screenshot: Timeout 5000ms exceeded.",
+                                  "viewport_error": "TimeoutError: Page.screenshot: Timeout 5000ms exceeded."}
     if spec["tamper"]:
         files[spec["tamper"]] = files[spec["tamper"]] + b"tampered"
     return manifest, files
