@@ -3130,3 +3130,26 @@ Secret) is loom-armarium's.
      or more. It is not proof ...", 80% being `DECISION_THRESHOLD` (0.8). No other pre-check changes; the prompts are
      1.13.0's byte for byte, renamed. Tests (RED first, ffb7058 and c3c2af6): `tests_claim/test_page_not_loaded_gha.py`,
      `tests_claim/test_page_not_loaded_media.py`.
+269. **A negative needs a verified contradicting passage (judge.supports 1.15.0, library 1.29.0; fix (a), trilix's option B,
+     msg b35e0194).** On a plain call (no `options.cascade`) a `judged-contradicted` could rest on decision-model votes
+     alone: a decision model writes no text, so nothing in the record showed the passage that carries the negative. Now,
+     when the agreed finding is `judged-contradicted` and no run that gave it carries a verified quote
+     (`js.contradicted_check_applies`), the witness makes ONE more chat call to the check model (`WITNESS_JUDGE_CHECK_MODEL`,
+     the exception check's) with the stage prompt (the cascade's Stage 2 reader, `STAGE_PROMPT_FILE`, max_tokens as Stage 2)
+     over the same masked input, read by `js.stage_judge`. The finding stands only when that reader says `contradicts` with
+     at least one verified quote and none rejected; any other verdict, no verdict, or `contradicts` without a verified quote
+     or with a rejected one is no finding, reason `judges-disagree`. A check that never answered is no finding with its own
+     reason: no answer, an empty one or no JSON object -> `contradicted-check-failed`; the check model's maker is the
+     writer's (the exception check's writer rule, no call) -> `contradicted-check-skipped`; it could not start before the
+     call's deadline -> `judge-deadline`; no check model -> `contradicted-check-not-configured` (three new reasons in
+     `schemas.NULL_REASONS`). Record: `judgment.contradicted_check` {model, version, state, verdict, verified
+     [{source, start, end}], rejected, prompt_sha256, raw_output_sha256} (offsets and hashes only; the reader's text is never
+     kept, not even in the 24 h judge-output store); a state that asked nothing is `{"state": "not-configured"}`,
+     `{"state": "skipped", "model"}` or `{"state": "not-run-deadline", "model"}`. Replay:
+     `js.decide(..., contra_output=<raw text | None | js.NO_CHECK | js.CHECK_SKIPPED | js.CHECK_DEADLINE>)` (default
+     NO_CHECK). Price: charged as the exception check is (its usage.cost joins the claim's judgment line; own key 0).
+     A contradicted backed by a chat run's verified quote asks no check; supports, silent and the cascade are unchanged.
+     The limits text now also says a decision model's contradiction stands only when a reader model quotes the passage.
+     The prompts are 1.14.0's byte for byte, renamed. Changed expectation: `test_witness_models.DecisionModels.
+     test_a_contradiction_at_high_confidence` (no check model configured: now no finding, `contradicted-check-not-
+     configured`). Tests (RED first): `tests_claim/test_contradicted_check.py`.

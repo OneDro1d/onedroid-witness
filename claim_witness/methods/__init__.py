@@ -40,7 +40,9 @@ from .result import Result
 # 1.27.0: judge.supports 1.13.0, a verified exception must narrow the claim (exception_narrows: menu, provenance, no mark)
 # 1.28.0: judge.supports 1.14.0, a GitHub Actions ${{ expression }} is not an unfilled template (page_not_loaded), only an
 # HTML response body can be one, and the limits text is true for decision models (no quotes, 80% confidence)
-LIBRARY_VERSION = "1.28.0"
+# 1.29.0: judge.supports 1.15.0, a plain call's judged-contradicted with no verified quote (decision votes only) stands only
+# when the check model, asked with the stage prompt, quotes the contradicting passage (contradicted_check, contra_output)
+LIBRARY_VERSION = "1.29.0"
 POSITIVE, NEGATIVE, NEUTRAL = "positive", "negative", "neutral"
 HEX_COMMIT = re.compile(r"^[0-9a-f]{7,40}$")
 MAX_QUOTE = 4000
@@ -235,9 +237,11 @@ METHODS = {
         {True: "{statement}", False: "Asserted false: {statement}"},
         {"judged-supports": POSITIVE, "judged-contradicted": NEGATIVE, "judged-silent": NEUTRAL,
          "judged-partly-supported": NEGATIVE},  # 1.2.0: the second question, assertion true only (so NOT_SUPPORTED)
+        # 1.15.0: the decision-model sentence now also says a contradiction needs a quoted passage (contradicted_check)
         "A language model's reading of the visible text of the evidence. A chat model's reading is kept only with exact "
-        "quotes the witness verified; a decision model gives no quotes, and its choice counts only at 80% confidence or "
-        "more. It is not proof that the statement is true, and another model may read the evidence differently.",
+        "quotes the witness verified; a decision model gives no quotes: its choice counts only at 80% confidence or more, "
+        "and a contradiction stands only when a reader model quotes the passage. It is not proof that the statement is "
+        "true, and another model may read the evidence differently.",
         judge_supports.run, _no_params, mechanical=False, determinism="model", slot_counts={"evidence": (1, 5)}),
     "page.live": Method(
         "page.live", 1, "1.0.0", URL_SCHEMA, {"page": ("url",)},

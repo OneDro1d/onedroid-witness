@@ -32,6 +32,8 @@ NULL_REASONS = ("unreachable", "blocked", "robots-disallowed", "unreadable", "to
                 "judges-disagree", "possible-injection", "method-not-applicable", "evidence-untrusted", "model-unavailable",
                 "self-reference", "exception-check-failed",  # these two: judge.supports 1.3.0 (D122)
                 "exception-check-skipped",  # judge.supports 1.5.0: the check model's maker is the writer's (D122 option 2)
+                # judge.supports 1.15.0 (fix (a)): a quote-less judged-contradicted whose reader check never answered
+                "contradicted-check-failed", "contradicted-check-skipped", "contradicted-check-not-configured",
                 "cascade-failed", "cascade-no-reader",  # judge.supports 1.4.0, the cascade (D122 PR 2)
                 "judge-deadline",  # judge.supports 1.6.0: a cascade stage could not start before the call's deadline
                 "page-not-loaded")  # judge.supports 1.7.0: an observation's page did not load (settle deadline, template)
