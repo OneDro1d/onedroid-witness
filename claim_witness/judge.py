@@ -1015,7 +1015,12 @@ class Judge:
         a decision model or a model not marked). Without images every request is 1.7.0's. 1.9.0: the images are screenshots
         (PNG) and video frames (JPEG), in the order given; an unlisted model's over-cap estimate counts
         IMAGE_TOKENS_ESTIMATE per image when that model is marked images (estimate). 1.10.0: the witness gives each image as
-        a (label, bytes) pair (js.image_label); chat_body sends the label as a text part right before its image."""
+        a (label, bytes) pair (js.image_label); chat_body sends the label as a text part right before its image.
+        1.15.0 (fix (a)): an agreed judged-contradicted that no run backs with a verified quote (decision votes only,
+        js.contradicted_check_applies) gets one stage-prompt call to the check model (_contradicted_check), recorded as
+        judgment.contradicted_check and priced like the exception check; without a check model it is {"state":
+        "not-configured"}, with `skip_check` {"state": "skipped", "model"} (no call), and when it cannot start before the
+        deadline {"state": "not-run-deadline", "model"} (no call); the finding is js.apply_contradicted_check's."""
         vars_ = {"statement": statement}
         saw_image = []
         dl = Deadline(self.deadline_s)
@@ -1156,6 +1161,18 @@ class Judge:
                                                                   timeout=dl.cap(self.check_model.timeout))
                 judgment["exception_check"] = ec
                 model_runs.append(spec)
+        elif js.contradicted_check_applies(finding, runs):  # 1.15.0 (fix (a)): a negative needs a verified passage
+            if self.check_model is None:
+                judgment["contradicted_check"] = {"state": "not-configured"}
+            elif skip_check:  # the exception check's writer rule: no call, nothing charged
+                judgment["contradicted_check"] = {"state": "skipped", "model": self.check_model.id}
+            elif not dl.can_start():  # too little time left: no call, nothing charged
+                judgment["contradicted_check"] = {"state": js.NOT_RUN_DEADLINE, "model": self.check_model.id}
+            else:
+                cc, spec = self._contradicted_check(prep, api_key, timeout=dl.cap(self.check_model.timeout))
+                judgment["contradicted_check"] = cc
+                model_runs.append(spec)  # priced as the exception check: its usage.cost joins the judgment line
+            finding, reason = js.apply_contradicted_check(finding, reason, judgment["contradicted_check"])
         return {"finding": finding, "reason": reason, "detail": c["detail"], "vars": vars_, "model_runs": model_runs,
                 "raw": raw, "judgment": judgment, "key_rejected": None, "over_cap": None,
                 "saw_image": list(dict.fromkeys(saw_image))}
@@ -1178,6 +1195,21 @@ class Judge:
               "raw_output_sha256": hashlib.sha256(text.encode("utf-8")).hexdigest() if text else None,
               "verified": chk["verified"], "rejected": chk["rejected"], "dropped": chk["dropped"]}
         return finding, reason, ec, spec
+
+    def _contradicted_check(self, prep, api_key=None, timeout=None):
+        """judge.supports 1.15.0 (fix (a)): ONE chat call to the check model, system = the stage prompt (the cascade's Stage 2
+        reader), user = the same masked, datamarked input, max_tokens as Stage 2's; the answer is read by js.stage_judge
+        (js.contradicted_check). (judgment.contradicted_check, the run's spec with its usage.cost). The raw text is hashed and
+        never kept (not in `raw`); only offsets are recorded, never the model's prose."""
+        spec = self.check_model.for_run()
+        kw = {"api_key": api_key} if api_key is not None else {}
+        res = self.backend.chat(spec, js.stage_prompt_text(), prep["input"], timeout=timeout,
+                                max_tokens=max(self.backend.max_tokens, js.CASCADE_MAX_TOKENS), **kw)
+        text = res.get("text") if res.get("note") is None else None
+        chk = js.contradicted_check(text, prep["items"])
+        spec.cost_usd = res.get("cost") if api_key is None else None
+        cc = dict({"model": spec.id, "version": res.get("served_model")}, **js.contradicted_record(chk, text))
+        return cc, spec
 
     def _judgment(self, models_rec, runs, agreement, flags, input_sha256, second_question=False, uncovered=None):
         """The record's `judgment`. With the second question (1.2.0): the prompt hash is of the prompt sent (the fixed prompt

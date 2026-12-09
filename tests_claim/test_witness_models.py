@@ -383,9 +383,14 @@ class DecisionModels(Base):
         self.assertEqual(p["judgment"]["runs"][0]["note"], "below-confidence")
 
     def test_a_contradiction_at_high_confidence(self):
+        # judge.supports 1.15.0 (fix (a), test_contradicted_check): a decision model's contradicts gives no quote, so it is
+        # checked by the check model; this stack configures none -> no finding, contradicted-check-not-configured
+        # (until 1.14.0 it was NOT_SUPPORTED judged-contradicted on the vote alone)
         self.fake.script("typesafe/jev-1.14", high("contradicts", p=0.95, confidence=0.9))
         p, _ = self.pred(judge_request(models={"ids": ["typesafe/jev-1.14"]}))
-        self.assertEqual((p["outcome"], p["finding"]), ("NOT_SUPPORTED", "judged-contradicted"))
+        self.assertEqual((p["outcome"], p["finding"], p["reason"]),
+                         ("CANNOT_WITNESS", None, "contradicted-check-not-configured"))
+        self.assertEqual(p["judgment"]["runs"][0]["finding"], "judged-contradicted")  # the vote itself is still recorded
 
     def test_chat_and_decision_models_agree_in_one_panel(self):
         p, out = self.pred(judge_request(models={"count": 2}))

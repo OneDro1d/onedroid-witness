@@ -397,6 +397,32 @@ JUDGE_CASCADE_DEADLINE_CASES = [
 ]
 
 
+# judge.supports 1.15.0 (library 1.29.0, fix (a)): a judged-contradicted that rests only on decision votes is checked by one
+# stage-prompt reader. (statement, assertion, items, outputs, require, contra_output): a raw text or None is the reader's
+# answer (case key contra_output); _SKIP: the check model's maker is the writer's (contra_skipped: true, js.CHECK_SKIPPED);
+# _DEADLINE: it could not start (contra_deadline: true, js.CHECK_DEADLINE); _NO: no check model (no key, js.NO_CHECK)
+_CONTRA_ST, _CONTRA_PASSAGE = "Prices start at 10 EUR.", "Prices start at 40 EUR."
+_CONTRA_ITEMS = [{"visible": JUDGE_PAGE, "hidden": []}]
+JUDGE_CONTRA_CASES = [
+    # a: the reader contradicts with a verified quote -> judged-contradicted stands
+    (_CONTRA_ST, True, _CONTRA_ITEMS, [_dec("contradicts")], 1, _stage_ans("contradicts", [_CONTRA_PASSAGE])),
+    # b: the reader contradicts with no quote -> no finding, judges-disagree
+    (_CONTRA_ST, True, _CONTRA_ITEMS, [_dec("contradicts")], 1, _stage_ans("contradicts")),
+    # c: contradicts with a verified and a rejected quote -> judges-disagree
+    (_CONTRA_ST, True, _CONTRA_ITEMS, [_dec("contradicts")], 1,
+     _stage_ans("contradicts", [_CONTRA_PASSAGE, "Prices start at 15 EUR."])),
+    # d: the reader says supports -> judges-disagree
+    (_CONTRA_ST, True, _CONTRA_ITEMS, [_dec("contradicts")], 1, _stage_ans("supports", [_CONTRA_PASSAGE])),
+    # f: the reader gave no answer, or no JSON object -> contradicted-check-failed
+    (_CONTRA_ST, True, _CONTRA_ITEMS, [_dec("contradicts")], 1, None),
+    (_CONTRA_ST, True, _CONTRA_ITEMS, [_dec("contradicts")], 1, "no json here"),
+    # f: skipped (the writer's maker), not run before the deadline, no check model
+    (_CONTRA_ST, True, _CONTRA_ITEMS, [_dec("contradicts")], 1, _SKIP),
+    (_CONTRA_ST, True, _CONTRA_ITEMS, [_dec("contradicts")], 1, _DEADLINE),
+    (_CONTRA_ST, True, _CONTRA_ITEMS, [_dec("contradicts")], 1, _NO),
+]
+
+
 def _judge_vectors():
     from .. import methods, record
     from ..methods import judge_supports as js
@@ -444,6 +470,27 @@ def _judge_vectors():
                       "finding": d["finding"], "reason": d["reason"], "detail": d["detail"], "runs": d["runs"],
                       "injection_flags": d["injection_flags"], "input_sha256": d["input_sha256"], "cascade": d["cascade"],
                       "outcome": record.outcome_for(methods.finding_class("judge.supports", d["finding"]), True)})
+    for st, a, items, outputs, require, contra in JUDGE_CONTRA_CASES:  # 1.15.0: the contradicted check, replayed
+        kw = {}
+        if contra is _SKIP:
+            kw["contra_output"] = js.CHECK_SKIPPED
+        elif contra is _DEADLINE:
+            kw["contra_output"] = js.CHECK_DEADLINE
+        elif contra is not _NO:
+            kw["contra_output"] = contra
+        d = js.decide(st, a, items, outputs, require, **kw)
+        c = {"statement": st, "assertion": a, "items": items, "outputs": outputs, "require": require,
+             "finding": d["finding"], "reason": d["reason"], "detail": d["detail"], "runs": d["runs"],
+             "injection_flags": d["injection_flags"], "input_sha256": d["input_sha256"],
+             "contradicted_check": d["contradicted_check"],
+             "outcome": record.outcome_for(methods.finding_class("judge.supports", d["finding"]), a)}
+        if contra is _SKIP:
+            c["contra_skipped"] = True
+        elif contra is _DEADLINE:
+            c["contra_deadline"] = True
+        elif contra is not _NO:
+            c["contra_output"] = contra
+        cases.append(c)
     return {"prompt_sha256": js.prompt_sha256(), "second_question_prompt_sha256": js.prompt_sha256(second_question=True),
             "exception_prompt_sha256": js.exception_prompt_sha256(), "stage_prompt_sha256": js.stage_prompt_sha256(),
             "others_prompt_sha256": js.others_prompt_sha256(), "shows_prompt_sha256": js.shows_prompt_sha256(),
@@ -487,6 +534,12 @@ def _check_judge(doc, lib, expect, outcome_for_verify):
                 sq["cascade_outputs"] = c["cascade_outputs"]
             if "deadline_cascade_outputs" in c:  # 1.6.0: the stages that ran, plus those that could not start (js.DEADLINE)
                 sq["cascade_outputs"] = dict(c["deadline_cascade_outputs"], **{s: mod.DEADLINE for s in c["deadline_stages"]})
+            if "contra_output" in c:  # 1.15.0: the contradicted check's raw answer
+                sq["contra_output"] = c["contra_output"]
+            if c.get("contra_skipped"):  # 1.15.0: not asked (the writer's maker)
+                sq["contra_output"] = mod.CHECK_SKIPPED
+            if c.get("contra_deadline"):  # 1.15.0: could not start before the deadline
+                sq["contra_output"] = mod.CHECK_DEADLINE
             d = mod.decide(c["statement"], c["assertion"], c["items"], c["outputs"], c["require"], **sq)
             fclass = (methods if side == "witness" else lib).finding_class("judge.supports", d["finding"])
             got = {"finding": d["finding"], "reason": d["reason"], "detail": d["detail"], "runs": d["runs"],
@@ -498,6 +551,8 @@ def _check_judge(doc, lib, expect, outcome_for_verify):
                 got["exception_check"] = d.get("exception_check")
             if "cascade" in c or "cascade" in d:  # 1.4.0
                 got["cascade"] = d.get("cascade")
+            if "contradicted_check" in c or "contradicted_check" in d:  # 1.15.0
+                got["contradicted_check"] = d.get("contradicted_check")
             for k in got:
                 expect(f"judge decide[{i}] {side} {k}", got[k], c.get(k))
             # 1.3.0: the input is built from the masked items (self-reference), as every model sees it

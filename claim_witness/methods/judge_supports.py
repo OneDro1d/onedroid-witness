@@ -143,6 +143,22 @@ The witness's model backend (claim_witness/judge.py) calls the models; everythin
      still be held back. settle-deadline and loading-placeholder are unchanged. The published limits now say what holds for
      both kinds: a chat model's reading is kept only with verified exact quotes; a decision model gives no quotes and its
      choice counts at DECISION_THRESHOLD (80%) or more. The prompts are 1.13.0's byte for byte, renamed.
+ 24. a negative needs a verified contradicting passage (method 1.15.0, library 1.29.0, fix (a), trilix's option B, msg
+     b35e0194): on a plain call (no cascade), when the agreed finding is judged-contradicted and no run that gave it carries
+     a verified quote (contradicted_check_applies: only decision-model votes, which write no text), one more chat call to the
+     check model (the exception check's) with the stage prompt (STAGE_PROMPT_FILE, the cascade's Stage 2 reader) over the
+     same masked input, parsed by stage_judge as Stage 2 is (contradicted_check). contradicted_check {state, verdict,
+     verified [{source, start, end}], rejected, prompt_sha256, raw_output_sha256} (the witness adds the check model's id
+     and version); the model's prose is never kept. apply_contradicted_check: the finding stands only when the verdict is
+     "contradicts" with at least one verified quote and none rejected; any other verdict (supports, partly, silent), no
+     verdict, or contradicts without a verified quote or with a rejected one -> no finding, reason judges-disagree (the
+     cascade's own reason, never judged-silent). A check that never answered: state "failed" (no answer, an empty one, or
+     no JSON object in it) -> contradicted-check-failed; state "skipped" (the check model's maker is the writer's, the
+     exception check's rule, no call) -> contradicted-check-skipped; state "not-run-deadline" (it could not start before the
+     call's deadline) -> judge-deadline; state "not-configured" (no check model) -> contradicted-check-not-configured.
+     decide(..., contra_output=<raw text or None>) replays it; contra_output CHECK_SKIPPED, CHECK_DEADLINE and NO_CHECK (the
+     default, as check_output) replay the three states that asked nothing. A contradicted backed by a chat run's verified
+     quote asks no check; supports, silent and the cascade are unchanged. The prompts are 1.14.0's byte for byte, renamed.
 """
 import hashlib
 import html.parser
@@ -155,7 +171,7 @@ import zlib
 
 from . import canon
 
-VERSION = "1.14.0"
+VERSION = "1.15.0"
 PROMPT_FILE = pathlib.Path(__file__).resolve().parent / "prompts" / f"judge.supports-{VERSION}.txt"
 SECOND_QUESTION_FILE = pathlib.Path(__file__).resolve().parent / "prompts" / f"judge.supports-{VERSION}-second-question.txt"
 EXCEPTION_PROMPT_FILE = pathlib.Path(__file__).resolve().parent / "prompts" / f"judge.supports-{VERSION}-exceptions.txt"
@@ -1436,6 +1452,57 @@ def apply_exception_check(finding, reason, check):
     return finding, reason
 
 
+# ------------------------------------------------------------------------------------------------------------- contradicted check
+
+CONTRADICTED_FAILED = "contradicted-check-failed"  # 1.15.0: the check gave no answer, an empty one or no JSON object
+CONTRADICTED_SKIPPED = "contradicted-check-skipped"  # 1.15.0: the check model's maker is the writer's, the check is not asked
+CONTRADICTED_NOT_CONFIGURED = "contradicted-check-not-configured"  # 1.15.0: no check model is configured
+JUDGES_DISAGREE = "judges-disagree"
+
+
+def contradicted_check_applies(finding, runs):
+    """1.15.0 (fix (a)): a plain call's agreed judged-contradicted is checked when no run that gave it carries a verified quote
+    (a decision model's run never does; a chat run's judged-contradicted always does, judge_run)."""
+    return finding == "judged-contradicted" and not any(
+        r.get("finding") == "judged-contradicted" and r.get("quotes") for r in runs)
+
+
+def contradicted_check(text, items):
+    """The contradicted check's answer (1.15.0): {state: "ok" | "failed", verdict, verified [{source, start, end}], rejected}.
+    No answer, an empty one or no JSON object in it is failed; otherwise stage_judge reads it exactly as the cascade's Stage 2
+    (a verdict outside VERDICTS is no verdict, None). Only offsets are kept, never the model's prose."""
+    obj = first_object(text) if isinstance(text, str) and text.strip() else None
+    if not isinstance(obj, dict):
+        return {"state": "failed", "verdict": None, "verified": [], "rejected": 0}
+    v, ok, rejected = stage_judge(text, items)
+    return {"state": "ok", "verdict": v, "verified": ok, "rejected": rejected}
+
+
+def apply_contradicted_check(finding, reason, check):
+    """(finding, reason) after the contradicted check (1.15.0): not-configured, skipped, not-run-deadline and failed are no
+    finding with their own reason; an answer keeps the finding only when its verdict is "contradicts" with >= 1 verified
+    quote and 0 rejected (the cascade's Stage 3 test with the verdict required), else (None, judges-disagree)."""
+    state = check["state"]
+    if state == "not-configured":
+        return None, CONTRADICTED_NOT_CONFIGURED
+    if state == "skipped":
+        return None, CONTRADICTED_SKIPPED
+    if state == NOT_RUN_DEADLINE:
+        return None, JUDGE_DEADLINE
+    if state != "ok":
+        return None, CONTRADICTED_FAILED
+    if check["verdict"] == "contradicts" and check["verified"] and not check["rejected"]:
+        return finding, reason
+    return None, JUDGES_DISAGREE
+
+
+def contradicted_record(check, text):
+    """judgment.contradicted_check of a check that was asked (1.15.0): offsets and hashes only (the witness adds model and
+    version)."""
+    return {"state": check["state"], "verdict": check["verdict"], "verified": check["verified"], "rejected": check["rejected"],
+            "prompt_sha256": stage_prompt_sha256(), "raw_output_sha256": _sha(text)}
+
+
 def conclude(prep, runs, count, require, second_question=False, statement=None):
     """{finding, reason, detail, agreement, uncovered} from the prepared input and the runs. `agreement.finding` is what the
     runs agreed on; with the second question (1.2.0) the finding is then second_question_finding's, and `uncovered` its list
@@ -1675,7 +1742,8 @@ def _decide_cascade(statement, assertion, items, cascade_outputs):
             "injection_flags": prep["flags"], "input_sha256": prep["input_sha256"], "cascade": cascade}
 
 
-def decide(statement, assertion, items, outputs, require, second_question=False, check_output=NO_CHECK, cascade_outputs=None):
+def decide(statement, assertion, items, outputs, require, second_question=False, check_output=NO_CHECK, cascade_outputs=None,
+           contra_output=NO_CHECK):
     """The whole decision over fixed model outputs (raw texts of chat models, a decision model's `answers` object, or None for
     a run that gave none), as the vectors replay it. With the second question (1.2.0) the answer also has `uncovered`.
     1.3.0: the items are masked (prepare) and the runs are judged against the masked items. `check_output` is the exception
@@ -1688,7 +1756,12 @@ def decide(statement, assertion, items, outputs, require, second_question=False,
     exception_check is {"state": "skipped"} and the finding is apply_exception_check's (None, exception-check-skipped).
     1.6.0: `check_output` CHECK_DEADLINE replays a check that could not start before the call's deadline: where the check
     applies, exception_check is {"state": "not-run-deadline"} and the finding is apply_exception_check's (None,
-    exception-check-failed)."""
+    exception-check-failed).
+    1.15.0: `contra_output` is the contradicted check's raw answer (a str, or None for a check that gave none); NO_CHECK (the
+    default: no check model configured), CHECK_SKIPPED and CHECK_DEADLINE replay the states that asked nothing. Where the
+    check applies (contradicted_check_applies) the answer carries `contradicted_check`: {"state": "not-configured" |
+    "skipped" | "not-run-deadline"}, else contradicted_record's, and the finding is apply_contradicted_check's. Not read with
+    cascade_outputs."""
     if cascade_outputs is not None:
         return _decide_cascade(statement, assertion, items, cascade_outputs)
     prep = prepare(statement, assertion, items)
@@ -1723,10 +1796,24 @@ def decide(statement, assertion, items, outputs, require, second_question=False,
                   "raw_output_sha256": hashlib.sha256(check_output.encode("utf-8")).hexdigest()
                   if isinstance(check_output, str) and check_output else None,
                   "verified": chk["verified"], "rejected": chk["rejected"], "dropped": chk["dropped"]}
+    cc = None
+    if contradicted_check_applies(finding, runs):  # 1.15.0
+        if contra_output is NO_CHECK:
+            cc = {"state": "not-configured"}
+        elif contra_output is CHECK_SKIPPED:
+            cc = {"state": "skipped"}
+        elif contra_output is CHECK_DEADLINE:
+            cc = {"state": NOT_RUN_DEADLINE}
+        else:
+            chk = contradicted_check(contra_output, items)
+            cc = contradicted_record(chk, contra_output)
+        finding, reason = apply_contradicted_check(finding, reason, cc)
     out = {"finding": finding, "reason": reason, "detail": c["detail"], "vars": {"statement": statement},
            "runs": runs, "agreement": c["agreement"], "injection_flags": prep["flags"], "input_sha256": prep["input_sha256"]}
     if second_question:
         out["uncovered"] = c["uncovered"]
     if ec is not None:
         out["exception_check"] = ec
+    if cc is not None:
+        out["contradicted_check"] = cc
     return out
