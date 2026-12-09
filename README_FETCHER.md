@@ -13,7 +13,7 @@ POST /v1/capture    {"url": "https://…", "capture": "page", "viewport": [1280,
                     header X-Fetcher-Secret: <the shared secret>
                     (capture "post": a Bluesky post, below; capture "video": one public video, below)
   200 application/x-tar   manifest.json first, then capture.wacz, response.body, screenshot.png, rendered.html,
-                          hidden-nodes.json
+                          hidden-nodes.json (screenshot.png absent when none could be taken: A screenshot that fails)
   4xx application/json    {"error": <code>, "detail": "…"}                      refused before any request
                           {"error": <code>, "detail": "…", "manifest": {…}}     after at least one request
 GET  /healthz       {"ok": true, "selftest": {…}}
@@ -57,7 +57,8 @@ or its host before anything was fetched has none):
 The manifest: `requested_url, final_url, redirects [{url, status, location}], fetched_at, fetch_ms, status,
 resolved_ips` (the vetted addresses of the final host), `tls {version, leaf_sha256}` (null over http), `robots`
 (`allowed` | `disallowed` | `unavailable`), `fetcher {id, version, browser, viewport, user_agent, isolation, image?}`,
-`files [{name, sha256, size, media_type}]`, and `render {settled_by, settle_ms}` (below).
+`files [{name, sha256, size, media_type}]`, and `render {settled_by, settle_ms}` (below), plus `screenshot` only when the
+full-page screenshot failed (A screenshot that fails, below).
 
 `fetcher.image` (brief FBID) is the fetcher image digest the deployment was CONFIGURED with, `sha256:<64 lowercase hex>`,
 copied from `FETCHER_IMAGE_DIGEST` into every manifest that has a `fetcher` block (page, `capture: post`, `capture: video`;
@@ -109,11 +110,33 @@ Files:
   the same exchanges give the same bytes.
 - `response.body`: the main document's bytes exactly as received (content-decoded, never charset-decoded), read through
   the DevTools Fetch domain at the Response stage.
-- `screenshot.png`: full page at the viewport width (1280), capped at 16384 px high.
+- `screenshot.png`: full page at the viewport width (1280), capped at 16384 px high. Absent when no screenshot could be
+  taken (A screenshot that fails, below).
 - `rendered.html`: the DOM once the page has settled (see Render until loaded), every element that is not visible carrying
   `data-witness-hidden="1"`.
 - `hidden-nodes.json`: `[{xpath, excerpt, sha256, reason}]` for the marked elements; `sha256` is over the element's
   whole whitespace-normalised text, `excerpt` its first 200 characters.
+
+**A screenshot that fails** (`claim_fetcher/sandbox.py` `take_screenshot`) does not fail the capture. Prod, 2026-12-09
+15:24Z: an 83 KB text/plain page (raw.githubusercontent.com, `claim_witness/verify.py`) loaded, then the full-page
+screenshot raised `TimeoutError: Page.screenshot: Timeout 5000ms exceeded.`; nothing caught it, so the answer was 500
+`internal` and the witness got `fetcher-unavailable` for a page whose text was there. Now:
+- the full-page screenshot is taken exactly as before; when it works the capture, the manifest and the files are unchanged
+  (no `screenshot` key);
+- on a Playwright error (`TimeoutError` or any other), one viewport-only retry: `full_page` false, the same type and 5 s
+  timeout, no clip, ended 1 s before the capture's deadline (no retry with under 500 ms left). If it works,
+  `screenshot.png` is the viewport image (1280 x the viewport height) and the manifest has
+  `"screenshot": {"result": "viewport", "full_page_error": "TimeoutError: Page.screenshot: Timeout 5000ms exceeded."}`;
+- if it fails too, the capture has no `screenshot.png` (not in the tar, not in `files`) and the manifest has
+  `"screenshot": {"result": "omitted", "full_page_error": "…", "viewport_error": "…"}` (`viewport_error` is
+  `no time left for a viewport retry` when there was none). Each reason is the error's type and first line, at most 200
+  characters (Playwright's call log is dropped).
+
+Any other exception still fails the capture. The witness accepts a capture without `screenshot.png`: it checks the tar
+against the manifest's own file list, signs the observation with the files there are, and judge.supports'
+`options.screenshot` sends no image for it (`tests_claim/test_capture_without_screenshot.py`). The `screenshot` note is
+not signed into the observation (like `fetcher.user_agent`); a signed observation shows a missing screenshot by the
+absence of `screenshot.png` from its `files`.
 
 "Not visible" (`claim_fetcher/hidden.js`): `display:none`, the `hidden` attribute, `visibility:hidden|collapse`,
 `opacity:0` (on it or an ancestor, through `checkVisibility()`), `font-size:0`, a transparent text colour, a text colour
