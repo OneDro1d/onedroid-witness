@@ -14,16 +14,24 @@ ingress):
                  signer alone). Records are signed, not anchored on a chain (WITNESS_SEALER=0: no notary). Callers authenticate
                  with the keys in the Secret claim-witness-dev-keys and nothing else. judge.supports needs the optional Secret
                  claim-witness-openrouter (key `key`) and ConfigMap claim-witness-judge-models (key `models.json`); without
-                 them it answers 503 judge-not-configured and every other method works.
+                 them it answers 503 judge-not-configured and every other method works. The API container also gets
+                 WITNESS_JUDGE_CHECK_MODEL (--judge-check-model ID, a plain OpenRouter id checked by judge.py's own rule;
+                 default: the model k8s/claim-dev.yaml names): from judge.supports 1.15.0 a contradiction no model quoted
+                 stands only when that model quotes the passage, else CANNOT_WITNESS (contradicted-check-not-configured).
   claim-fetcher  Deployment + Service: the page fetcher; FETCHER_BLOCKED_CIDRS keeps captures off the cluster's own addresses
   claims-mcp     Deployment + Service (port 80): the claims MCP server in direct mode against this witness
 Every image must be pinned by digest. The Secrets are made by tools/private_keys.py."""
 import argparse
 import ipaddress
 import json
+import pathlib
 import re
 import sys
 
+ROOT = pathlib.Path(__file__).resolve().parent.parent
+# the hosted witness's manifest: the one place the check model's id is written down
+DEV_MANIFEST = ROOT / "k8s" / "claim-dev.yaml"
+CHECK_MODEL_ENTRY = re.compile(r'^\s*-\s*\{name:\s*WITNESS_JUDGE_CHECK_MODEL,\s*value:\s*"([^"]+)"\}\s*$', re.M)
 DNS_LABEL = re.compile(r"^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$")
 PINNED = re.compile(r"^[^@\s]+@(sha256:[0-9a-f]{64})$")
 WITNESS_ID = re.compile(r"^witness:[A-Za-z0-9._-]{1,100}$")
@@ -129,7 +137,7 @@ def backup(ns, image=PG_IMAGE):
     return [pvc, cj]
 
 
-def witness(ns, image, digest, witness_id, link_base):
+def witness(ns, image, digest, witness_id, link_base, check_model):
     api_env = [
         _e("WITNESS_ID", witness_id),
         _e("WITNESS_SIGNER_SOCKET", "/run/claim-witness/signer.sock"),
@@ -141,6 +149,7 @@ def witness(ns, image, digest, witness_id, link_base):
         _e("WITNESS_JUDGE_BASE_URL", "https://openrouter.ai/api/v1"),
         _e("WITNESS_JUDGE_API_KEY_FILE", "/etc/claim-witness/judge-key/key"),
         _e("WITNESS_JUDGE_MODELS_FILE", "/etc/claim-witness/judge-models/models.json"),
+        _e("WITNESS_JUDGE_CHECK_MODEL", check_model),
         _e("WITNESS_JUDGE_DEADLINE_S", "120"),
         _e("FETCHER_URL", f"http://claim-fetcher.{ns}.svc.cluster.local"),
         _e("FETCHER_SECRET_FILE", "/etc/claim-witness/fetcher/secret"),
@@ -222,6 +231,33 @@ def mcp(ns, image, public_url):
     return [_deployment("claims-mcp", ns, pod), _service("claims-mcp", ns, 80, 8080)]
 
 
+def default_check_model(manifest=DEV_MANIFEST):
+    """The check model the hosted witness uses, read from k8s/claim-dev.yaml (never typed here, so the two cannot drift)."""
+    try:
+        m = CHECK_MODEL_ENTRY.search(pathlib.Path(manifest).read_text(encoding="utf-8"))
+    except OSError as e:
+        raise SystemExit(f"--judge-check-model: cannot read the default from {manifest}: {e}; pass --judge-check-model") from None
+    if not m:
+        raise SystemExit(f"--judge-check-model: no WITNESS_JUDGE_CHECK_MODEL in {manifest}; pass --judge-check-model")
+    return m.group(1)
+
+
+def _check_model(model_id):
+    """judge.py's own rule (check_model_from_env: a plain OpenRouter id; routers, aliases, variants and free tiers refused),
+    not a second copy of it. A value judge.py would not start with is refused here, before it reaches a pod."""
+    if not isinstance(model_id, str) or not model_id.strip():
+        raise SystemExit("--judge-check-model: give a plain OpenRouter model id (for example vendor/model)")
+    sys.path.insert(0, str(ROOT))
+    try:
+        from claim_witness import judge
+        judge.check_model_from_env({"WITNESS_JUDGE_CHECK_MODEL": model_id})
+    except SystemExit as e:
+        raise SystemExit(str(e).replace("WITNESS_JUDGE_CHECK_MODEL", "--judge-check-model", 1)) from None
+    finally:
+        sys.path.remove(str(ROOT))
+    return model_id.strip()
+
+
 def _pinned(flag, ref):
     m = PINNED.match(ref or "")
     if not m:
@@ -230,7 +266,7 @@ def _pinned(flag, ref):
 
 
 def render(namespace, witness_image, fetcher_image, mcp_image, cluster_cidrs, witness_id=None,
-           public_url="http://localhost:8081", pg_image=PG_IMAGE):
+           public_url="http://localhost:8081", pg_image=PG_IMAGE, judge_check_model=None):
     if not isinstance(namespace, str) or not DNS_LABEL.match(namespace):
         raise SystemExit(f"--namespace: {namespace!r} is not a DNS label (a-z, 0-9 and -, at most 63)")
     digest = _pinned("--witness-image", witness_image)
@@ -250,8 +286,9 @@ def render(namespace, witness_image, fetcher_image, mcp_image, cluster_cidrs, wi
         raise SystemExit(f"--witness-id: {witness_id!r} is not witness:<name>")
     if not re.match(r"^https?://[^\s/]+$", public_url or ""):
         raise SystemExit(f"--public-url: {public_url!r} is not a path-less http(s) URL")
+    check_model = _check_model(default_check_model() if judge_check_model is None else judge_check_model)
     items = (postgres(namespace, pg_image) + backup(namespace, pg_image)
-             + witness(namespace, witness_image, digest, witness_id, public_url)
+             + witness(namespace, witness_image, digest, witness_id, public_url, check_model)
              + fetcher(namespace, fetcher_image, ",".join(parts)) + mcp(namespace, mcp_image, public_url))
     return {"apiVersion": "v1", "kind": "List", "items": items}
 
@@ -267,10 +304,13 @@ def main(argv=None):
     ap.add_argument("--public-url", default="http://localhost:8081",
                     help="the URL callers reach the claims MCP at; records link here (default: a port-forward)")
     ap.add_argument("--pg-image", default=PG_IMAGE, help=f"Postgres with pgvector, pinned by digest (default {PG_IMAGE})")
+    ap.add_argument("--judge-check-model", metavar="ID",
+                    help="WITNESS_JUDGE_CHECK_MODEL: a plain OpenRouter model id, validated as judge.py validates it "
+                         "(default: the model the hosted witness uses, read from k8s/claim-dev.yaml)")
     ap.add_argument("--only", metavar="KIND", help="print only the objects of this kind, e.g. StatefulSet for a restore")
     a = ap.parse_args(argv)
     out = render(a.namespace, a.witness_image, a.fetcher_image, a.mcp_image, a.cluster_cidrs, a.witness_id, a.public_url,
-                 a.pg_image)
+                 a.pg_image, a.judge_check_model)
     if a.only:
         items = [o for o in out["items"] if o["kind"] == a.only]
         if not items:
