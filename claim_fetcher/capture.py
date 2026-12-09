@@ -39,6 +39,7 @@ SERVICE_ACCOUNT_DIR = "/var/run/secrets/kubernetes.io"
 # container's image), copied into every manifest's fetcher block as `image`
 IMAGE_DIGEST = re.compile(r"sha256:[0-9a-f]{64}")
 user_agent_for = robots.user_agent_for
+SCREENSHOT_NOTE_KEYS = ("result", "full_page_error", "viewport_error")  # the manifest's `screenshot`, when there is one
 
 
 class CaptureError(Exception):
@@ -172,9 +173,12 @@ def proxy_summary(entries, page_host):
 
 
 def build_manifest(requested_url, final_url, redirects, fetched_at, fetch_ms, status, resolved_ips, tls, robots,
-                   browser, viewport, files, body_media_type=None, user_agent=None, render=None, image=None):
+                   browser, viewport, files, body_media_type=None, user_agent=None, render=None, image=None,
+                   screenshot=None):
     """`render` {settled_by, settle_ms}: what ended the page's settle wait and how long it took (sandbox.settle).
-    `image`: the running image's digest (Settings.image_digest), fetcher.image; None leaves the key out."""
+    `image`: the running image's digest (Settings.image_digest), fetcher.image; None leaves the key out.
+    `screenshot`: only when the full-page screenshot failed (sandbox.take_screenshot), {result "viewport" | "omitted",
+    full_page_error, viewport_error?}; None leaves the key out."""
     entries = file_entries(files, body_media_type)
     out = {"requested_url": requested_url, "final_url": final_url, "redirects": list(redirects),
             "fetched_at": fetched_at, "fetch_ms": int(fetch_ms), "status": status, "resolved_ips": list(resolved_ips),
@@ -187,6 +191,8 @@ def build_manifest(requested_url, final_url, redirects, fetched_at, fetch_ms, st
         out["fetcher"]["image"] = image
     if render is not None:
         out["render"] = {"settled_by": render.get("settled_by"), "settle_ms": int(render.get("settle_ms") or 0)}
+    if screenshot is not None:
+        out["screenshot"] = {k: str(screenshot[k]) for k in SCREENSHOT_NOTE_KEYS if k in screenshot}
     return out
 
 
@@ -332,8 +338,11 @@ async def capture(url, viewport=(1280, 900), settings=None, resolver=None, conne
             raise CaptureError("unreachable", detail, proxy.log)
         if len(res.get("redirects") or []) > settings.max_redirects:
             raise CaptureError("blocked", "too-many-redirects", proxy.log)
+        shot_note = res.get("screenshot")  # set only when the full-page screenshot failed (sandbox.take_screenshot)
         files = {}
         for name in FILE_ORDER:
+            if name == "screenshot.png" and isinstance(shot_note, dict) and shot_note.get("result") == "omitted":
+                continue  # neither screenshot could be taken: the capture has none, and its manifest says why
             with open(os.path.join(out_dir, name), "rb") as f:
                 files[name] = f.read()
         final_host = _host_of(res["final_url"])
@@ -349,7 +358,7 @@ async def capture(url, viewport=(1280, 900), settings=None, resolver=None, conne
             resolved_ips=proxy.resolved.get(final_host) or (ips if final_host == host else []), tls=res.get("tls"),
             robots=decision, browser=res.get("browser"), viewport=viewport, files=files,
             body_media_type=res.get("mime") or None, user_agent=res.get("user_agent"), render=res.get("render"),
-            image=settings.image_digest)
+            image=settings.image_digest, screenshot=shot_note)
         return Result(manifest, files, list(proxy.log))
     except CaptureError as e:
         if e.manifest is None:  # every error after the first request (robots.txt) carries what was seen

@@ -52,6 +52,9 @@ BROWSER_ARGS = [
 DEFAULT_PROBES = [("10.0.0.1", 80), ("169.254.169.254", 80), ("172.16.0.1", 443), ("192.168.0.1", 80),
                   ("100.64.0.1", 80), ("1.1.1.1", 443), ("8.8.8.8", 53), ("2606:4700:4700::1111", 443)]
 MAX_SHOT_HEIGHT = 16384
+SHOT_RETRY_RESERVE_S = 1.0  # a viewport retry ends this long before the capture's deadline (the DOM, the bodies)
+SHOT_RETRY_MIN_MS = 500  # less time than this left: no retry
+SHOT_REASON_CHARS = 200  # a screenshot error in the manifest: its type and first line, at most this long
 MAX_RESOURCES = 400
 HIDDEN_JS = "\n".join(line for line in (pathlib.Path(__file__).with_name("hidden.js")).read_text().splitlines()
                       if not line.lstrip().startswith("//"))
@@ -439,6 +442,34 @@ async def _body(cdp, rec, e, deadline):
     return got["body"].encode("utf-8")
 
 
+def _shot_error(e):
+    """A screenshot error for the manifest: its type and its first line (Playwright's call log dropped), short."""
+    first = (str(e).splitlines() or [""])[0]
+    return f"{type(e).__name__}: {first}"[:SHOT_REASON_CHARS]
+
+
+async def take_screenshot(page, shot_args, deadline, now=time.monotonic):
+    """(PNG bytes or None, note or None). The full-page screenshot exactly as before; note None when it works (the
+    manifest keeps its old shape). On a Playwright error (TimeoutError or any other), one viewport-only retry: full_page
+    False, the same type and timeout, no clip, ending SHOT_RETRY_RESERVE_S before the capture's deadline. Note
+    {result "viewport", full_page_error} when the retry works; {result "omitted", full_page_error, viewport_error} and no
+    image when it fails too (or no time is left for it). Any other exception is not caught: it fails the capture."""
+    from playwright.async_api import Error as PlaywrightError
+    try:
+        return await page.screenshot(**shot_args), None
+    except PlaywrightError as e:
+        full_page_error = _shot_error(e)
+    timeout = min(shot_args["timeout"], int((deadline - now() - SHOT_RETRY_RESERVE_S) * 1000))
+    if timeout < SHOT_RETRY_MIN_MS:
+        return None, {"result": "omitted", "full_page_error": full_page_error,
+                      "viewport_error": "no time left for a viewport retry"}
+    try:
+        shot = await page.screenshot(full_page=False, type=shot_args["type"], timeout=timeout)
+    except PlaywrightError as e:
+        return None, {"result": "omitted", "full_page_error": full_page_error, "viewport_error": _shot_error(e)}
+    return shot, {"result": "viewport", "full_page_error": full_page_error}
+
+
 async def capture(req):
     from playwright.async_api import async_playwright
     t0 = time.monotonic()
@@ -527,13 +558,13 @@ async def capture(req):
                 if rec.too_large:
                     return {"ok": False, "code": "too-large", "detail": rec.too_large, "chain": rec.chain,
                             "redirects": rec.redirects}
-                # screenshot, full page at the viewport width
+                # screenshot, full page at the viewport width; if that fails, the viewport; if that fails, none
                 height = await page.evaluate("() => Math.max(document.documentElement.scrollHeight,"
                                              " document.body ? document.body.scrollHeight : 0)")
                 shot_args = {"full_page": True, "type": "png", "timeout": 5000}
                 if height > MAX_SHOT_HEIGHT:
                     shot_args["clip"] = {"x": 0, "y": 0, "width": vw, "height": MAX_SHOT_HEIGHT}
-                shot = await page.screenshot(**shot_args)
+                shot, shot_note = await take_screenshot(page, shot_args, deadline)
                 # hidden elements, then the DOM
                 hidden = await page.evaluate(HIDDEN_JS)
                 rendered = await page.evaluate("""() => {
@@ -593,13 +624,18 @@ async def capture(req):
         "rendered.html": rendered.encode("utf-8"),
         "hidden-nodes.json": json.dumps(nodes, ensure_ascii=False, sort_keys=True, indent=1).encode("utf-8"),
     }
+    if shot is None:  # neither screenshot could be taken: the capture goes on without one (shot_note says why)
+        del files["screenshot.png"]
     for name, blob in files.items():
         (out_dir / name).write_bytes(blob)
-    return {"ok": True, "final_url": main["url"], "status": main["response"].get("status"), "redirects": rec.redirects,
-            "chain": rec.chain, "browser": browser_version, "tls": tls,
-            "main_body_source": body_source, "user_agent": user_agent, "render": render,
-            "mime": main["response"].get("mimeType") or None,
-            "requests": len(rec.order)}
+    out = {"ok": True, "final_url": main["url"], "status": main["response"].get("status"), "redirects": rec.redirects,
+           "chain": rec.chain, "browser": browser_version, "tls": tls,
+           "main_body_source": body_source, "user_agent": user_agent, "render": render,
+           "mime": main["response"].get("mimeType") or None,
+           "requests": len(rec.order)}
+    if shot_note is not None:  # only when the full-page screenshot failed: otherwise the result is exactly as before
+        out["screenshot"] = shot_note
+    return out
 
 
 def main(argv=None):
