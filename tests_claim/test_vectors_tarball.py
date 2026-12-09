@@ -76,7 +76,9 @@ class Vectors(unittest.TestCase):
         cases = json.loads(VECTORS.read_text())["judge"]["decide"]
 
         def quotes_of(c):
-            objs = [judge_supports.first_object(o) for o in c["outputs"] if o]
+            # a chat answer is text; a decision model's answer (an `answers` object, 1.15.0's contradicted-check vectors) has
+            # no quotes
+            objs = [judge_supports.first_object(o) for o in c["outputs"] if isinstance(o, str) and o]
             return [q for o in objs if o for q in (o.get("quotes") or []) if isinstance(q, dict)]
 
         off = [c for c in cases if any(q.get("text") == "city library is closed on Sundays" and q.get("end") == 38
