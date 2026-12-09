@@ -3117,5 +3117,16 @@ Secret) is loom-armarium's.
      `unfilled-template` counts `{{ expression }}`; a GitHub Actions workflow file is full of `${{ github.token }}` and
      `${{ steps.v.outputs.version }}`, its real content, so on 9 Dec 2026 every judge call citing an observation of a raw
      workflow file (6 of 6) stopped CANNOT_WITNESS `page-not-loaded` with no model asked. A `{{ ... }}` right after a `$` no
-     longer counts; two or more bare `{{ ... }}` still hold the page back, as before. No other pre-check changes; the
-     prompts are 1.13.0's byte for byte, renamed. Tests (RED first, ffb7058): `tests_claim/test_page_not_loaded_gha.py`.
+     longer counts; two or more bare `{{ ... }}` still hold the page back, as before. And only an HTML page can be an
+     unfilled template: the check exists for a rendered page whose script never filled its `{{ x }}`, while in a raw text
+     file a template expression is content. The expressions count only when the observation's response body is HTML (the
+     manifest's `files` entry `response.body`, `canon.is_html`, as `match.text` tests it); a `text/plain` or
+     `application/json` body is never `unfilled-template`; a manifest with no media type (an older fetcher) counts as
+     before, so nothing held back before silently stops being held back. Remaining limit: an HTML docs page that shows
+     template code in a code block can still be held back. `settle-deadline` and `loading-placeholder` are unchanged. The
+     published limits were false for a decision model ("kept only with exact quotes": a decision model writes no text);
+     they now read "A language model's reading of the visible text of the evidence. A chat model's reading is kept only
+     with exact quotes the witness verified; a decision model gives no quotes, and its choice counts only at 80% confidence
+     or more. It is not proof ...", 80% being `DECISION_THRESHOLD` (0.8). No other pre-check changes; the prompts are
+     1.13.0's byte for byte, renamed. Tests (RED first, ffb7058 and c3c2af6): `tests_claim/test_page_not_loaded_gha.py`,
+     `tests_claim/test_page_not_loaded_media.py`.

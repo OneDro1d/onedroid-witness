@@ -38,7 +38,8 @@ from .result import Result
 # image sent is preceded by a text label, "evidence N, video frame at M:SS" or "evidence N, screenshot" (image_label)
 # 1.25.0: record.valid and record.disclose 1.4.0, Base mainnet ("base", 8453) is a public chain beside base-sepolia (D6)
 # 1.27.0: judge.supports 1.13.0, a verified exception must narrow the claim (exception_narrows: menu, provenance, no mark)
-# 1.28.0: judge.supports 1.14.0, a GitHub Actions ${{ expression }} is not an unfilled template (page_not_loaded)
+# 1.28.0: judge.supports 1.14.0, a GitHub Actions ${{ expression }} is not an unfilled template (page_not_loaded), only an
+# HTML response body can be one, and the limits text is true for decision models (no quotes, 80% confidence)
 LIBRARY_VERSION = "1.28.0"
 POSITIVE, NEGATIVE, NEUTRAL = "positive", "negative", "neutral"
 HEX_COMMIT = re.compile(r"^[0-9a-f]{7,40}$")
@@ -234,8 +235,9 @@ METHODS = {
         {True: "{statement}", False: "Asserted false: {statement}"},
         {"judged-supports": POSITIVE, "judged-contradicted": NEGATIVE, "judged-silent": NEUTRAL,
          "judged-partly-supported": NEGATIVE},  # 1.2.0: the second question, assertion true only (so NOT_SUPPORTED)
-        "A language model's reading of the visible text of the evidence, kept only with exact quotes the witness verified. "
-        "It is not proof that the statement is true, and another model may read the evidence differently.",
+        "A language model's reading of the visible text of the evidence. A chat model's reading is kept only with exact "
+        "quotes the witness verified; a decision model gives no quotes, and its choice counts only at 80% confidence or "
+        "more. It is not proof that the statement is true, and another model may read the evidence differently.",
         judge_supports.run, _no_params, mechanical=False, determinism="model", slot_counts={"evidence": (1, 5)}),
     "page.live": Method(
         "page.live", 1, "1.0.0", URL_SCHEMA, {"page": ("url",)},
