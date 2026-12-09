@@ -39,11 +39,13 @@ the 10Gi database volume plus the backup volume.
 
 Required: the three images (pinned by digest), the Secrets from `tools/private_keys.py`, and your cluster's pod, service and
 node CIDRs. Optional: a judge (Secret `claim-witness-openrouter` key `key`, ConfigMap `claim-witness-judge-models` key
-`models.json`); without one, checks that need a model answer say so and mechanical checks still run. With a judge, also set
-`WITNESS_JUDGE_CHECK_MODEL` (a plain OpenRouter model id) in the claim-witness container's env of the List
-`tools/private_render.py` prints (it does not set it for you), or every decision-model
-contradiction is withheld: from judge.supports 1.15.0 a contradiction no model quoted stands only when this check model
-quotes the passage, and without it the answer is CANNOT_WITNESS (`contradicted-check-not-configured`). No embedder by default,
+`models.json`); without one, checks that need a model answer say so and mechanical checks still run. The render sets
+`WITNESS_JUDGE_CHECK_MODEL` in the claim-witness container's env for you: `--judge-check-model ID` (a plain OpenRouter
+model id, checked by the same rule the witness starts with; default: the model the hosted witness uses, read from
+`k8s/claim-dev.yaml`). Without a check model every decision-model
+contradiction would be withheld: from judge.supports 1.15.0 a contradiction no model quoted stands only when this check model
+quotes the passage, and without it the answer is CANNOT_WITNESS (`contradicted-check-not-configured`). Set with no judge
+mounted, it changes nothing: judge.supports still answers 503 judge-not-configured. No embedder by default,
 so catalogue search is keyword only.
 
 ## Before you start
