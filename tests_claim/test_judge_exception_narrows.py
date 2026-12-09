@@ -322,15 +322,15 @@ PROMPTS_1_12_0 = {  # suffix -> sha256 of the 1.12.0 file; 1.13.0 changes code o
 
 class Versions(unittest.TestCase):
     def test_method_and_library(self):
-        self.assertEqual(js.VERSION, "1.13.0")
-        self.assertEqual(methods.LIBRARY_VERSION, "1.27.0")
+        self.assertEqual(js.VERSION, "1.14.0")
+        self.assertEqual(methods.LIBRARY_VERSION, "1.28.0")
 
     def test_the_prompts_are_1_12_0_byte_for_byte(self):
         import hashlib
         d = js.EXCEPTION_PROMPT_FILE.parent
-        self.assertEqual(sorted(p.name for p in d.iterdir()), sorted(f"judge.supports-1.13.0{s}.txt" for s in PROMPTS_1_12_0))
+        self.assertEqual(sorted(p.name for p in d.iterdir()), sorted(f"judge.supports-1.14.0{s}.txt" for s in PROMPTS_1_12_0))
         for suffix, sha in PROMPTS_1_12_0.items():
-            p = d / f"judge.supports-1.13.0{suffix}.txt"
+            p = d / f"judge.supports-1.14.0{suffix}.txt"
             self.assertEqual(hashlib.sha256(p.read_bytes()).hexdigest(), sha, p.name)
 
 

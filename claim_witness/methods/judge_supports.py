@@ -134,6 +134,15 @@ The witness's model backend (claim_witness/judge.py) calls the models; everythin
      gains `dropped` [{source, start, end, why}] (why: menu, provenance, no-narrowing-mark), recorded beside `verified`. On
      an item that is not English only rules 1 and 2 apply. The cascade's Stage 1 check is unchanged. The prompts are
      1.12.0's byte for byte, renamed.
+ 23. GitHub Actions expressions are not an unfilled template (method 1.14.0, library 1.28.0): a {{ expression }} right after
+     a "$" (${{ github.token }}, GitHub Actions syntax) does not count toward item 16's unfilled-template, so an observation of
+     a workflow file is judged; two or more bare {{ expression }} still hold the page back. And only an HTML page can be an
+     unfilled template: the item counts only when the response body's media type (the manifest's files entry "response.body")
+     is HTML (canon.is_html); a text/plain or JSON file's expressions are its content and are judged; a manifest with no media
+     type (an older fetcher) counts as before. Remaining limit: an HTML docs page that shows template code in a code block can
+     still be held back. settle-deadline and loading-placeholder are unchanged. The published limits now say what holds for
+     both kinds: a chat model's reading is kept only with verified exact quotes; a decision model gives no quotes and its
+     choice counts at DECISION_THRESHOLD (80%) or more. The prompts are 1.13.0's byte for byte, renamed.
 """
 import hashlib
 import html.parser
@@ -146,7 +155,7 @@ import zlib
 
 from . import canon
 
-VERSION = "1.13.0"
+VERSION = "1.14.0"
 PROMPT_FILE = pathlib.Path(__file__).resolve().parent / "prompts" / f"judge.supports-{VERSION}.txt"
 SECOND_QUESTION_FILE = pathlib.Path(__file__).resolve().parent / "prompts" / f"judge.supports-{VERSION}-second-question.txt"
 EXCEPTION_PROMPT_FILE = pathlib.Path(__file__).resolve().parent / "prompts" / f"judge.supports-{VERSION}-exceptions.txt"
@@ -406,7 +415,8 @@ def frames_for_model(files):
 
 
 PAGE_NOT_LOADED = "page-not-loaded"  # 1.7.0: the pre-check stop for an observation of a page that did not load
-_TEMPLATE_EXPR = re.compile(r"\{\{\s*[A-Za-z_$][\w$.\[\]'\"]*\s*(?:\|[^{}\n]{0,60})?\}\}")
+# 1.14.0: not right after "$": ${{ github.token }} is a GitHub Actions expression, a workflow file's real content
+_TEMPLATE_EXPR = re.compile(r"(?<!\$)\{\{\s*[A-Za-z_$][\w$.\[\]'\"]*\s*(?:\|[^{}\n]{0,60})?\}\}")
 _LOADING_LINE = re.compile(r"^\s*(?:loading(?:\s+[\w-]+){0,3}|please\s+wait|one\s+moment(?:\s+please)?|"
                            r"(?:you\s+need\s+to\s+)?enable\s+javascript(?:\s+to\s+run\s+this\s+app)?|"
                            r"(?:this\s+(?:page|site|app)\s+)?requires\s+javascript|javascript\s+is\s+required)"
@@ -414,17 +424,31 @@ _LOADING_LINE = re.compile(r"^\s*(?:loading(?:\s+[\w-]+){0,3}|please\s+wait|one\
 PLACEHOLDER_MAX_CHARS = 200  # a page whose whole visible text is at most this long can be only a loading placeholder
 
 
+def _body_media_type(manifest):
+    """The media type of the observation's response body (the manifest's files entry "response.body"), or None when the
+    manifest names none (no manifest, no such entry, or an older fetcher's entry without one)."""
+    files = manifest.get("files") if isinstance(manifest, dict) else None
+    for e in files if isinstance(files, list) else []:
+        if isinstance(e, dict) and e.get("name") == "response.body":
+            mt = e.get("media_type")
+            return mt if isinstance(mt, str) and mt.strip() else None
+    return None
+
+
 def page_not_loaded(manifest, visible):
     """Why an observation's page did not load, or None (1.7.0, pure): "settle-deadline" when its capture ended on the settle
     deadline (manifest.render.settled_by, part 1; an older fetcher's manifest has no render and is not held back for it);
-    "unfilled-template" when the visible text still holds at least two template expressions ({{ stats.downloads }});
+    "unfilled-template" when the visible text still holds at least two template expressions ({{ stats.downloads }}; 1.14.0:
+    one right after "$", a GitHub Actions ${{ expression }}, does not count, and only an HTML response body can be an
+    unfilled template: a text/plain or JSON file's expressions are its content; no media type in the manifest counts as before);
     "loading-placeholder" when the whole visible text is short (PLACEHOLDER_MAX_CHARS) and a line of it is only a loading
     or enable-JavaScript notice."""
     render = manifest.get("render") if isinstance(manifest, dict) else None
     if isinstance(render, dict) and render.get("settled_by") == "deadline":
         return "settle-deadline"
     text = visible or ""
-    if len(_TEMPLATE_EXPR.findall(text)) >= 2:
+    media_type = _body_media_type(manifest)
+    if (media_type is None or canon.is_html(media_type)) and len(_TEMPLATE_EXPR.findall(text)) >= 2:
         return "unfilled-template"
     if text.strip() and len(text) <= PLACEHOLDER_MAX_CHARS and any(_LOADING_LINE.match(l) for l in text.splitlines()):
         return "loading-placeholder"

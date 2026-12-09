@@ -65,8 +65,8 @@ def env_for(fake, d, deadline=None, cascade=None, check=CHECK):
 
 class Versions(unittest.TestCase):
     def test_versions(self):
-        self.assertEqual(js.VERSION, "1.13.0")
-        self.assertEqual(methods.LIBRARY_VERSION, "1.27.0")
+        self.assertEqual(js.VERSION, "1.14.0")
+        self.assertEqual(methods.LIBRARY_VERSION, "1.28.0")
 
     def test_the_new_null_reason_is_known(self):
         self.assertIn("judge-deadline", schemas.NULL_REASONS)
@@ -244,7 +244,7 @@ class MethodsShowsIt(_Stack, unittest.TestCase):
         self.assertEqual(code, 200, m)
         entry = next(x for x in m["methods"] if x["id"] == "judge.supports")
         self.assertEqual(entry["deadline_s"], 45)
-        self.assertEqual(entry["version"], "1.13.0")
+        self.assertEqual(entry["version"], "1.14.0")
 
 
 if __name__ == "__main__":
