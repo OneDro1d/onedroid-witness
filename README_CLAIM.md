@@ -3113,3 +3113,9 @@ Secret) is loom-armarium's.
      nothing. `GET /v1/price` states it under `kept_evidence`. The BFF holds and settles the keep price (onedroid-bus, same
      change); until it does, the line is reported and not charged. Tests (RED first, 297c120):
      `tests_claim/test_no_free_followups.py`; `test_own_key` and `test_match_image_text` now expect the paid check line.
+268. **GitHub Actions expressions are not an unfilled template (judge.supports 1.14.0, library 1.28.0).** Decision 250's
+     `unfilled-template` counts `{{ expression }}`; a GitHub Actions workflow file is full of `${{ github.token }}` and
+     `${{ steps.v.outputs.version }}`, its real content, so on 9 Dec 2026 every judge call citing an observation of a raw
+     workflow file (6 of 6) stopped CANNOT_WITNESS `page-not-loaded` with no model asked. A `{{ ... }}` right after a `$` no
+     longer counts; two or more bare `{{ ... }}` still hold the page back, as before. No other pre-check changes; the
+     prompts are 1.13.0's byte for byte, renamed. Tests (RED first, ffb7058): `tests_claim/test_page_not_loaded_gha.py`.

@@ -38,7 +38,8 @@ from .result import Result
 # image sent is preceded by a text label, "evidence N, video frame at M:SS" or "evidence N, screenshot" (image_label)
 # 1.25.0: record.valid and record.disclose 1.4.0, Base mainnet ("base", 8453) is a public chain beside base-sepolia (D6)
 # 1.27.0: judge.supports 1.13.0, a verified exception must narrow the claim (exception_narrows: menu, provenance, no mark)
-LIBRARY_VERSION = "1.27.0"
+# 1.28.0: judge.supports 1.14.0, a GitHub Actions ${{ expression }} is not an unfilled template (page_not_loaded)
+LIBRARY_VERSION = "1.28.0"
 POSITIVE, NEGATIVE, NEUTRAL = "positive", "negative", "neutral"
 HEX_COMMIT = re.compile(r"^[0-9a-f]{7,40}$")
 MAX_QUOTE = 4000
