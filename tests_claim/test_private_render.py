@@ -292,5 +292,80 @@ class Refusals(unittest.TestCase):
                 pr.main(base + ["--only", "Ingress"])  # a kind the list does not hold is an error, never an empty list
 
 
+class JudgeCheckModel(unittest.TestCase):
+    """Since judge.supports 1.15.0 a quote-less judged-contradicted needs the check model's reader: without
+    WITNESS_JUDGE_CHECK_MODEL the witness answers CANNOT_WITNESS (contradicted-check-not-configured) for every
+    decision-model contradiction. The render sets it in the claim-witness API container, next to the other WITNESS_JUDGE_*."""
+
+    def dev_manifest_model(self):
+        import re
+        text = (ROOT / "k8s" / "claim-dev.yaml").read_text()
+        m = re.search(r'\{name: WITNESS_JUDGE_CHECK_MODEL, value: "([^"]+)"\}', text)
+        self.assertTrue(m)
+        return m.group(1)
+
+    def api_env(self, **kw):
+        o = objs(render(**kw))
+        return env({c["name"]: c for c in containers(o[("Deployment", "claim-witness")])}["api"])
+
+    def test_the_default_is_the_model_the_hosted_witness_uses(self):
+        self.assertEqual(self.api_env().get("WITNESS_JUDGE_CHECK_MODEL"), self.dev_manifest_model())
+
+    def test_an_explicit_model_is_set_next_to_the_other_judge_settings(self):
+        e = self.api_env(judge_check_model="acme/some-model")
+        self.assertEqual(e.get("WITNESS_JUDGE_CHECK_MODEL"), "acme/some-model")
+        names = list(e)
+        self.assertEqual(names.index("WITNESS_JUDGE_CHECK_MODEL"), names.index("WITNESS_JUDGE_MODELS_FILE") + 1)
+
+    def test_the_signer_does_not_get_it(self):
+        o = objs(render())
+        signer = env({c["name"]: c for c in containers(o[("Deployment", "claim-witness")])}["signer"])
+        self.assertNotIn("WITNESS_JUDGE_CHECK_MODEL", signer)
+
+    def test_a_value_judge_py_refuses_is_refused_by_the_render(self):
+        for bad in ("", "   ", "openrouter/auto", "acme/model:free", "acme/model:nitro", "no-slash", "a b/c"):
+            with self.assertRaises(SystemExit, msg=bad):
+                render(judge_check_model=bad)
+
+    def test_the_render_uses_judge_pys_own_rule(self):
+        from claim_witness import judge
+        for mid in ("google/gemma-4-31b-it", "openrouter/auto", "acme/model:free", "acme/x:nitro"):
+            try:
+                judge.check_model_from_env({"WITNESS_JUDGE_CHECK_MODEL": mid})
+                ok = True
+            except SystemExit:
+                ok = False
+            if ok:
+                self.assertEqual(self.api_env(judge_check_model=mid)["WITNESS_JUDGE_CHECK_MODEL"], mid)
+            else:
+                with self.assertRaises(SystemExit, msg=mid):
+                    render(judge_check_model=mid)
+
+    def test_main_takes_the_option_and_refuses_a_bad_one(self):
+        import contextlib
+        import io
+        base = ["--namespace", NS, "--witness-image", W, "--fetcher-image", F, "--mcp-image", M, "--cluster-cidrs", CIDRS]
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            rc = pr.main(base + ["--judge-check-model", "acme/some-model"])
+        self.assertEqual(rc, 0)
+        self.assertIn("acme/some-model", buf.getvalue())
+        with self.assertRaises(SystemExit) as cm:
+            with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+                pr.main(base + ["--judge-check-model", "openrouter/auto"])
+        self.assertNotEqual(cm.exception.code, 0)
+
+    def test_a_check_model_without_the_key_and_models_files_still_starts_judge_not_configured(self):
+        # the Secret and ConfigMap are optional: with the model set but no files, from_env is None, which the service
+        # answers as 503 judge-not-configured for judge.supports; every other method works
+        from claim_witness import judge
+        e = self.api_env()
+        self.assertIn("WITNESS_JUDGE_CHECK_MODEL", e)
+        lines = []
+        self.assertIsNone(judge.from_env(e, log=lines.append))
+        self.assertEqual(len(lines), 1)
+        self.assertIn("not configured", lines[0])
+
+
 if __name__ == "__main__":
     unittest.main()
