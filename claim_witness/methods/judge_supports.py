@@ -172,9 +172,9 @@ The witness's model backend (claim_witness/judge.py) calls the models; everythin
      (WITNESS_JUDGE_AGREE_MODEL, another model than the check model) the same prompt over the same input, read by the same
      exception_check; exception_agreement confirms a kept passage when the agree model kept one of the same source whose
      span overlaps it AND whose claim words overlap its claim words. apply_exception_check: agree -> judged-partly-supported;
-     disagree (the agree model answered and confirmed none) or not-configured (no agree model) -> the judge's finding
-     stands (fail open); skipped (the agree model's maker is the writer's) -> exception-check-skipped; failed or
-     not-run-deadline -> exception-check-failed. exception_check.agreement records the state, the agree model's kept
+     disagree (the agree model answered and confirmed none) or agree-not-configured (no agree model; its own state, never
+     disagree's and never exception_check's not-configured) -> the judge's finding stands (fail open); skipped (the agree
+     model's maker is the writer's) -> exception-check-skipped; failed or not-run-deadline -> exception-check-failed. exception_check.agreement records the state, the agree model's kept
      passages with their claim words and the confirmed ones (agreement_record; not-asked when the check kept nothing, and
      then no second call is made). decide(..., agree_output=...) replays it (NO_CHECK, CHECK_SKIPPED, CHECK_DEADLINE as
      check_output). The six earlier prompts are 1.15.0's byte for byte, renamed.
@@ -1507,10 +1507,13 @@ def exception_check(text, items, statement):
 
 # 1.16.0 (D135): the second check. agreement.state: "agree" (a kept passage of the check model and one of the agree model
 # overlap AND their claim words overlap) -> PARTLY; "disagree" (the agree model answered and confirmed none) and
-# "not-configured" (no agree model) -> the judge's finding stands (fail open); "skipped" (the agree model's maker is the
-# writer's) -> no finding, exception-check-skipped; "failed" (no answer, or not of the shape) and "not-run-deadline" -> no
-# finding, exception-check-failed; "not-asked" (the check model kept no passage: no second call) -> the finding stands.
-AGREE_STATES = ("agree", "disagree", "not-configured", "skipped", "failed", NOT_RUN_DEADLINE, "not-asked")
+# "agree-not-configured" (no agree model) -> the judge's finding stands (fail open); "skipped" (the agree model's maker is
+# the writer's) -> no finding, exception-check-skipped; "failed" (no answer, or not of the shape) and "not-run-deadline" ->
+# no finding, exception-check-failed; "not-asked" (the check model kept no passage: no second call) -> the finding stands.
+# "agree-not-configured" is its own word (trilix 857a5281): never "disagree" (a real second reading that confirmed none) and
+# never "not-configured" (exception_check's own state when there is no CHECK model).
+AGREE_NOT_CONFIGURED = "agree-not-configured"
+AGREE_STATES = ("agree", "disagree", AGREE_NOT_CONFIGURED, "skipped", "failed", NOT_RUN_DEADLINE, "not-asked")
 
 
 def _overlap(a, b):
@@ -1535,8 +1538,9 @@ def apply_exception_check(finding, reason, check, agreement=None):
     """(finding, reason) after the check: skipped (1.5.0) -> (None, exception-check-skipped); failed, or not run before the
     deadline (1.6.0, not-run-deadline) -> (None, exception-check-failed); no verified passage -> unchanged. 1.16.0 (D135): a
     verified passage narrows only when the agree model agreed on it (`agreement` state "agree" -> PARTLY); "disagree" and
-    "not-configured" leave the finding (fail open); "skipped" -> (None, exception-check-skipped); "failed" and
-    "not-run-deadline" -> (None, exception-check-failed). A verified passage with no agreement given is "not-configured"."""
+    "agree-not-configured" leave the finding (fail open); "skipped" -> (None, exception-check-skipped); "failed" and
+    "not-run-deadline" -> (None, exception-check-failed). A verified passage with no agreement given is
+    "agree-not-configured"."""
     if check["state"] == "skipped":
         return None, EXCEPTION_SKIPPED
     if check["state"] == NOT_RUN_DEADLINE:
@@ -1545,7 +1549,7 @@ def apply_exception_check(finding, reason, check, agreement=None):
         return None, EXCEPTION_FAILED
     if not check["verified"]:
         return finding, reason
-    state = (agreement or {}).get("state", "not-configured")
+    state = (agreement or {}).get("state", AGREE_NOT_CONFIGURED)
     if state == "agree":
         return PARTLY, PARTLY
     if state == "skipped":
@@ -1915,7 +1919,7 @@ def decide(statement, assertion, items, outputs, require, second_question=False,
             agreement = None
             if chk["state"] == "ok" and chk["verified"]:  # 1.16.0: the second check
                 if agree_output is NO_CHECK:
-                    agreement = agreement_record("not-configured")
+                    agreement = agreement_record(AGREE_NOT_CONFIGURED)
                 elif agree_output is CHECK_SKIPPED:
                     agreement = agreement_record("skipped")
                 elif agree_output is CHECK_DEADLINE:

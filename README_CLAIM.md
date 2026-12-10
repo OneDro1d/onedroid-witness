@@ -3168,7 +3168,8 @@ Secret) is loom-armarium's.
      input. The passage narrows the claim (`judged-partly-supported`) only when the agree model kept a passage of the same
      source whose span overlaps it AND whose claim words overlap its claim words (`js.exception_agreement`). Otherwise the
      judge's finding stands (fail open): the agree model answered and confirmed none (`disagree`), or no agree model is
-     configured (`not-configured`). An agree model of the writer's maker is not asked (`skipped`: no finding,
+     configured (`agree-not-configured`, `js.AGREE_NOT_CONFIGURED`: its own state, never `disagree`'s and never the
+     `not-configured` that `exception_check` itself says when there is no check model; trilix 857a5281). An agree model of the writer's maker is not asked (`skipped`: no finding,
      `exception-check-skipped`, as the check model's writer rule); one that gave no answer or no answer of the shape
      (`failed`) or could not start before the call's deadline (`not-run-deadline`): no finding, `exception-check-failed`.
      The check that kept nothing asks no second call (`not-asked`). (3) Decision 264's menu, provenance and no-narrowing-mark
@@ -3182,6 +3183,9 @@ Secret) is loom-armarium's.
      `exception_words_prompt_sha256`. Replay: `js.decide(..., agree_output=<raw text | None | js.NO_CHECK |
      js.CHECK_SKIPPED | js.CHECK_DEADLINE>)` (default NO_CHECK = not configured). Price: at most one added model call per
      claim, only when the check kept a passage; its usage.cost joins the claim's judgment line as the check's does (own key
-     0). Deploy: without `WITNESS_JUDGE_AGREE_MODEL` no exception ever narrows a claim (the start-up line says so). The six
+     0). Deploy: **without an agree model, exceptions never narrow** (`WITNESS_JUDGE_AGREE_MODEL` unset: every kept passage
+     fails open, `agreement` `agree-not-configured`); a check model set without one logs a start-up WARNING
+     (`judge.agree_warning_line`, logged by `judge.from_env`). The hosted dev witness sets `openai/gpt-5.6-terra`
+     (`k8s/claim-dev.yaml`), and `tools/private_render.py` sets the same by default (`--judge-agree-model`). The six
      earlier prompts are 1.15.0's byte for byte, renamed. Tests (RED first): `tests_claim/test_judge_exception_agree.py`
      (the nine 9 Dec records: four public ones verbatim, five private ones synthesised).

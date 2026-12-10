@@ -45,8 +45,14 @@ model id, checked by the same rule the witness starts with; default: the model t
 `k8s/claim-dev.yaml`). Without a check model every decision-model
 contradiction would be withheld: from judge.supports 1.15.0 a contradiction no model quoted stands only when this check model
 quotes the passage, and without it the answer is CANNOT_WITNESS (`contradicted-check-not-configured`). Set with no judge
-mounted, it changes nothing: judge.supports still answers 503 judge-not-configured. No embedder by default,
-so catalogue search is keyword only.
+mounted, it changes nothing: judge.supports still answers 503 judge-not-configured. The render also sets
+`WITNESS_JUDGE_AGREE_MODEL`: `--judge-agree-model ID` (a plain OpenRouter model id other than the check model's, checked by
+the same rule; default: the model the hosted witness uses, read from `k8s/claim-dev.yaml`, `openai/gpt-5.6-terra`). From
+judge.supports 1.16.0 an exception passage the check model keeps narrows a claim (`judged-partly-supported`) only when this
+agree model keeps it too. **Without an agree model, exceptions never narrow**: the judge's finding stands (fail open), the
+record's `judgment.exception_check.agreement` says `{"state": "agree-not-configured"}`, and the witness logs at start-up
+`claim-witness: judge.supports: WARNING: WITNESS_JUDGE_CHECK_MODEL is set (...) but WITNESS_JUDGE_AGREE_MODEL is not: ...`.
+No embedder by default, so catalogue search is keyword only.
 
 ## Before you start
 

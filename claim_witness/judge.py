@@ -11,6 +11,10 @@
     WITNESS_PRICE_LIST_FILE     optional JSON overriding the BD3 price list (integers)
     WITNESS_JUDGE_CHECK_MODEL   optional (judge.supports 1.3.0, D122): the exception check's model, a plain OpenRouter id
                                 (no default; unset = no check, every supports record says exception_check not-configured)
+    WITNESS_JUDGE_AGREE_MODEL   optional (judge.supports 1.16.0, D135): the model that must agree before an exception
+                                narrows, a plain OpenRouter id other than the check model's. Without an agree model,
+                                exceptions never narrow: a kept passage fails open (exception_check.agreement
+                                agree-not-configured) and a check model set without it logs a start-up WARNING
     WITNESS_JUDGE_CASCADE_FILE  optional (judge.supports 1.4.0, D122 PR 2): the cascade's models, JSON {"stage1": [3 decision
                                 ids], "stage2": chat id, "stage3": chat id}, plain OpenRouter ids. Unset or absent (an
                                 optional mount) = options.cascade answers 503 cascade-not-configured (also without
@@ -771,7 +775,8 @@ class Judge:
     def __init__(self, backend, models, check_model=None, cascade=None, deadline_s=DEADLINE_DEFAULT_S, agree_model=None):
         self.backend, self.models = backend, list(models)
         # judge.supports 1.16.0 (D135): the agree model, an unlisted chat ModelSpec (another model than the check model), or
-        # None: a passage the check model keeps then never narrows (exception_check.agreement {"state": "not-configured"})
+        # None: a passage the check model keeps then never narrows (exception_check.agreement
+        # {"state": "agree-not-configured"}, and from_env logs a start-up WARNING: agree_warning_line)
         self.agree_model = agree_model
         # judge.supports 1.6.0: the seconds one judge.supports call may take from its first model call (Deadline)
         self.deadline_s = deadline_s
@@ -1206,7 +1211,7 @@ class Judge:
         if chk["state"] == "ok" and chk["verified"]:
             am = self.agree_model
             if am is None:
-                agreement = js.agreement_record("not-configured")
+                agreement = js.agreement_record(js.AGREE_NOT_CONFIGURED)  # fail open, in a state of its own
             elif skip_agree:  # the exception check's writer rule: no call, nothing charged
                 agreement = dict(js.agreement_record("skipped"), model=am.id)
             elif dl is not None and not dl.can_start():  # too little time left: no call, nothing charged
@@ -1291,8 +1296,12 @@ def from_env(env, log=None):
     except ValueError as e:
         raise SystemExit(str(e)) from None
     check_model = check_model_from_env(env)
+    agree_model = agree_model_from_env(env, check_model)
+    warning = agree_warning_line(check_model, agree_model)  # D135 follow-up (trilix 857a5281): never silent
+    if warning and log is not None:
+        log(warning)
     return Judge(backend, models, check_model=check_model, cascade=cascade_from_env(env),
-                 deadline_s=deadline_from_env(env), agree_model=agree_model_from_env(env, check_model))
+                 deadline_s=deadline_from_env(env), agree_model=agree_model)
 
 
 CASCADE_KEYS = {"stage1", "stage2", "stage3"}
@@ -1367,6 +1376,17 @@ def agree_model_line(spec):
     if spec is None:
         return "claim-witness: judge.supports: no agree model configured (an exception never narrows a claim)"
     return "claim-witness: judge.supports: exception agree model " + spec.id
+
+
+def agree_warning_line(check_model, agree_model):
+    """The start-up WARNING (D135 follow-up, trilix 857a5281) when a check model is set and no agree model is: every passage
+    the check model keeps then fails open (exception_check.agreement agree-not-configured), so no exception ever narrows a
+    claim. None when there is nothing to warn about (an agree model is set, or no check model)."""
+    if check_model is None or agree_model is not None:
+        return None
+    return (f"claim-witness: judge.supports: WARNING: WITNESS_JUDGE_CHECK_MODEL is set ({check_model.id}) but "
+            "WITNESS_JUDGE_AGREE_MODEL is not: without an agree model, exceptions never narrow (a passage the check model "
+            "keeps leaves the judge's finding; exception_check.agreement says agree-not-configured)")
 
 
 def deadline_line(deadline_s):
