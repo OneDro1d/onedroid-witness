@@ -18,6 +18,10 @@ ingress):
                  WITNESS_JUDGE_CHECK_MODEL (--judge-check-model ID, a plain OpenRouter id checked by judge.py's own rule;
                  default: the model k8s/claim-dev.yaml names): from judge.supports 1.15.0 a contradiction no model quoted
                  stands only when that model quotes the passage, else CANNOT_WITNESS (contradicted-check-not-configured).
+                 And WITNESS_JUDGE_AGREE_MODEL (--judge-agree-model ID, checked by the same rule, another id than the
+                 check model's; default: the model k8s/claim-dev.yaml names): from judge.supports 1.16.0 an exception the
+                 check model keeps narrows a claim only when this model keeps it too. Without an agree model, exceptions
+                 never narrow.
   claim-fetcher  Deployment + Service: the page fetcher; FETCHER_BLOCKED_CIDRS keeps captures off the cluster's own addresses
   claims-mcp     Deployment + Service (port 80): the claims MCP server in direct mode against this witness
 Every image must be pinned by digest. The Secrets are made by tools/private_keys.py."""
@@ -29,9 +33,10 @@ import re
 import sys
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
-# the hosted witness's manifest: the one place the check model's id is written down
+# the hosted witness's manifest: the one place the check and agree models' ids are written down
 DEV_MANIFEST = ROOT / "k8s" / "claim-dev.yaml"
 CHECK_MODEL_ENTRY = re.compile(r'^\s*-\s*\{name:\s*WITNESS_JUDGE_CHECK_MODEL,\s*value:\s*"([^"]+)"\}\s*$', re.M)
+AGREE_MODEL_ENTRY = re.compile(r'^\s*-\s*\{name:\s*WITNESS_JUDGE_AGREE_MODEL,\s*value:\s*"([^"]+)"\}\s*$', re.M)
 DNS_LABEL = re.compile(r"^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$")
 PINNED = re.compile(r"^[^@\s]+@(sha256:[0-9a-f]{64})$")
 WITNESS_ID = re.compile(r"^witness:[A-Za-z0-9._-]{1,100}$")
@@ -137,7 +142,7 @@ def backup(ns, image=PG_IMAGE):
     return [pvc, cj]
 
 
-def witness(ns, image, digest, witness_id, link_base, check_model):
+def witness(ns, image, digest, witness_id, link_base, check_model, agree_model):
     api_env = [
         _e("WITNESS_ID", witness_id),
         _e("WITNESS_SIGNER_SOCKET", "/run/claim-witness/signer.sock"),
@@ -150,6 +155,7 @@ def witness(ns, image, digest, witness_id, link_base, check_model):
         _e("WITNESS_JUDGE_API_KEY_FILE", "/etc/claim-witness/judge-key/key"),
         _e("WITNESS_JUDGE_MODELS_FILE", "/etc/claim-witness/judge-models/models.json"),
         _e("WITNESS_JUDGE_CHECK_MODEL", check_model),
+        _e("WITNESS_JUDGE_AGREE_MODEL", agree_model),
         _e("WITNESS_JUDGE_DEADLINE_S", "120"),
         _e("FETCHER_URL", f"http://claim-fetcher.{ns}.svc.cluster.local"),
         _e("FETCHER_SECRET_FILE", "/etc/claim-witness/fetcher/secret"),
@@ -260,6 +266,38 @@ def _check_model(model_id):
     return model_id.strip()
 
 
+def default_agree_model(manifest=None):
+    """The agree model the hosted witness uses (judge.supports 1.16.0, D135), read from k8s/claim-dev.yaml as
+    default_check_model reads the check model's."""
+    manifest = DEV_MANIFEST if manifest is None else manifest
+    try:
+        m = AGREE_MODEL_ENTRY.search(pathlib.Path(manifest).read_text(encoding="utf-8"))
+    except OSError as e:
+        raise SystemExit(f"--judge-agree-model: cannot read the default from {manifest}: {e}; "
+                         "pass --judge-agree-model") from None
+    if not m:
+        raise SystemExit(f"--judge-agree-model: no WITNESS_JUDGE_AGREE_MODEL in {manifest}; pass --judge-agree-model")
+    return m.group(1)
+
+
+def _agree_model(model_id, check_model):
+    """judge.py's own rule (agree_model_from_env: a plain OpenRouter id, another id than the check model's), so a value the
+    witness would not start with is refused here, before it reaches a pod."""
+    if not isinstance(model_id, str) or not model_id.strip():
+        raise SystemExit("--judge-agree-model: give a plain OpenRouter model id (for example vendor/model)")
+    sys.path.insert(0, str(ROOT))
+    try:
+        from claim_witness import judge
+        judge.agree_model_from_env({"WITNESS_JUDGE_AGREE_MODEL": model_id},
+                                   judge.check_model_from_env({"WITNESS_JUDGE_CHECK_MODEL": check_model}))
+    except SystemExit as e:
+        raise SystemExit(str(e).replace("WITNESS_JUDGE_AGREE_MODEL", "--judge-agree-model", 1)
+                         .replace("WITNESS_JUDGE_CHECK_MODEL", "--judge-check-model", 1)) from None
+    finally:
+        sys.path.remove(str(ROOT))
+    return model_id.strip()
+
+
 def _pinned(flag, ref):
     m = PINNED.match(ref or "")
     if not m:
@@ -268,7 +306,7 @@ def _pinned(flag, ref):
 
 
 def render(namespace, witness_image, fetcher_image, mcp_image, cluster_cidrs, witness_id=None,
-           public_url="http://localhost:8081", pg_image=PG_IMAGE, judge_check_model=None):
+           public_url="http://localhost:8081", pg_image=PG_IMAGE, judge_check_model=None, judge_agree_model=None):
     if not isinstance(namespace, str) or not DNS_LABEL.match(namespace):
         raise SystemExit(f"--namespace: {namespace!r} is not a DNS label (a-z, 0-9 and -, at most 63)")
     digest = _pinned("--witness-image", witness_image)
@@ -289,8 +327,9 @@ def render(namespace, witness_image, fetcher_image, mcp_image, cluster_cidrs, wi
     if not re.match(r"^https?://[^\s/]+$", public_url or ""):
         raise SystemExit(f"--public-url: {public_url!r} is not a path-less http(s) URL")
     check_model = _check_model(default_check_model() if judge_check_model is None else judge_check_model)
+    agree_model = _agree_model(default_agree_model() if judge_agree_model is None else judge_agree_model, check_model)
     items = (postgres(namespace, pg_image) + backup(namespace, pg_image)
-             + witness(namespace, witness_image, digest, witness_id, public_url, check_model)
+             + witness(namespace, witness_image, digest, witness_id, public_url, check_model, agree_model)
              + fetcher(namespace, fetcher_image, ",".join(parts)) + mcp(namespace, mcp_image, public_url))
     return {"apiVersion": "v1", "kind": "List", "items": items}
 
@@ -309,10 +348,14 @@ def main(argv=None):
     ap.add_argument("--judge-check-model", metavar="ID",
                     help="WITNESS_JUDGE_CHECK_MODEL: a plain OpenRouter model id, validated as judge.py validates it "
                          "(default: the model the hosted witness uses, read from k8s/claim-dev.yaml)")
+    ap.add_argument("--judge-agree-model", metavar="ID",
+                    help="WITNESS_JUDGE_AGREE_MODEL: a plain OpenRouter model id other than the check model's, validated as "
+                         "judge.py validates it (default: the model the hosted witness uses, read from k8s/claim-dev.yaml); "
+                         "without an agree model, exceptions never narrow")
     ap.add_argument("--only", metavar="KIND", help="print only the objects of this kind, e.g. StatefulSet for a restore")
     a = ap.parse_args(argv)
     out = render(a.namespace, a.witness_image, a.fetcher_image, a.mcp_image, a.cluster_cidrs, a.witness_id, a.public_url,
-                 a.pg_image, a.judge_check_model)
+                 a.pg_image, a.judge_check_model, a.judge_agree_model)
     if a.only:
         items = [o for o in out["items"] if o["kind"] == a.only]
         if not items:

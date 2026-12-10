@@ -14,7 +14,7 @@ import pathlib
 import unittest
 
 from tests_claim import fake_models as fm
-from tests_claim.test_d122_judge_a import CHECK, JUDGE, ThroughTheApi, chat, claim, exceptions, obj_item, q, request
+from tests_claim.test_d122_judge_a import AGREE, CHECK, JUDGE, ThroughTheApi, chat, claim, obj_item, q, request
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 spec = importlib.util.spec_from_file_location("judge_regression", ROOT / "tools" / "judge_regression.py")
@@ -28,12 +28,20 @@ def span_text(row, key):
     return row["evidence"]["text"][s:e]
 
 
+def exceptions(row, passage):
+    """judge.supports 1.16.0 (D135): the passage with claim words, here the row's whole statement."""
+    return json.dumps({"exceptions": [{"source": 0, "text": passage, "claim_words": row["statement"]}]})
+
+
 class SetWiring(ThroughTheApi):
+    agree_model = AGREE  # 1.16.0: the agree model gives the check's answer, so the check's passage narrows
+
     def run_row(self, row, supporting, check_answer):
         text, media_type = row["evidence"]["text"], row["evidence"]["media_type"]  # sent as the live run sends it
         items = [{"visible": fm.visible_of(text.encode(), media_type)}]
         self.fake.script(JUDGE, fm.content(chat("judged-supports", [q(items, supporting)])))
         self.fake.script(CHECK, fm.content(check_answer))
+        self.fake.script(AGREE, fm.content(check_answer))
         body = request(claim("judge.supports", {}, True, row["statement"]),
                        [obj_item("evidence", text.encode(), media_type, row["evidence"]["name"])], "public",
                        models={"ids": [JUDGE]})
@@ -46,7 +54,7 @@ class SetWiring(ThroughTheApi):
         self.assertTrue(rows)
         for row in rows:
             with self.subTest(row=row["id"]):
-                p = self.run_row(row, span_text(row, "rule"), exceptions((0, span_text(row, "must_exception"))))
+                p = self.run_row(row, span_text(row, "rule"), exceptions(row, span_text(row, "must_exception")))
                 self.assertEqual((p["finding"], p["outcome"]), ("judged-partly-supported", "NOT_SUPPORTED"))
                 verified = [[v["start"], v["end"]] for v in p["judgment"]["exception_check"]["verified"]]
                 self.assertEqual(verified, [row["must_exception"]])

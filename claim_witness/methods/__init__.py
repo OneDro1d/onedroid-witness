@@ -42,7 +42,9 @@ from .result import Result
 # HTML response body can be one, and the limits text is true for decision models (no quotes, 80% confidence)
 # 1.29.0: judge.supports 1.15.0, a plain call's judged-contradicted with no verified quote (decision votes only) stands only
 # when the check model, asked with the stage prompt, quotes the contradicting passage (contradicted_check, contra_output)
-LIBRARY_VERSION = "1.29.0"
+# 1.30.0: judge.supports 1.16.0 (D135), an exception narrows a claim only with the claim words it limits (verbatim in the
+# statement) and only when the agree model keeps the same passage for the same words (exception_agreement, agree_output)
+LIBRARY_VERSION = "1.30.0"
 POSITIVE, NEGATIVE, NEUTRAL = "positive", "negative", "neutral"
 HEX_COMMIT = re.compile(r"^[0-9a-f]{7,40}$")
 MAX_QUOTE = 4000

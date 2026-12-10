@@ -315,7 +315,8 @@ JUDGE_A_CASES = [
     # the claim inside a page with other text: masked, judged on the rest, same_document + note
     (JUDGE_STATEMENT, True, [{"visible": "Acme Widgets\n" + JUDGE_STATEMENT + "\nPrices start at 40 EUR.", "hidden": []}],
      [_ans("judged-silent")], 1, _NO),
-    # a supports with a verified exception passage -> judged-partly-supported
+    # a supports with a verified exception passage -> judged-partly-supported (until 1.15.0; from 1.16.0 the passage names no
+    # claim words, so it is dropped no-claim-words and the support stands: JUDGE_AGREE_CASES narrow with claim words)
     (JUDGE_STATEMENT, True, [{"visible": JUDGE_EXC_PAGE, "hidden": []}],
      [_ans("judged-supports", [_q(JUDGE_EXC_PAGE, "two-year warranty")])], 1,
      _exc_ans((0, "The warranty covers parts only, not labour."))),
@@ -423,6 +424,39 @@ JUDGE_CONTRA_CASES = [
 ]
 
 
+# judge.supports 1.16.0 (library 1.30.0, D135): an exception names the claim words it limits and the agree model must keep the
+# same passage for overlapping claim words. (statement, items, outputs, check_output, agree_output): a raw text or None is the
+# agree model's answer (case key agree_output); _SKIP: its maker is the writer's (agree_skipped: true, js.CHECK_SKIPPED);
+# _DEADLINE: it could not start (agree_deadline: true, js.CHECK_DEADLINE); _NO: no agree model (no key, js.NO_CHECK)
+def _words_ans(*entries):
+    return json.dumps({"exceptions": [{"source": 0, "text": t, "claim_words": w} for t, w in entries]}, sort_keys=True)
+
+
+_AGREE_ITEMS = [{"visible": JUDGE_EXC_PAGE, "hidden": []}]
+_AGREE_RUN = [_ans("judged-supports", [_q(JUDGE_EXC_PAGE, "two-year warranty")])]
+_AGREE_FIRST = _words_ans((_EXC_PASSAGE, "two-year warranty"))
+JUDGE_AGREE_CASES = [
+    # both keep the passage for overlapping claim words -> judged-partly-supported
+    (JUDGE_STATEMENT, _AGREE_ITEMS, _AGREE_RUN, _AGREE_FIRST, _words_ans(("parts only, not labour", "warranty"))),
+    # the agree model keeps nothing -> disagree, the support stands
+    (JUDGE_STATEMENT, _AGREE_ITEMS, _AGREE_RUN, _AGREE_FIRST, json.dumps({"exceptions": []})),
+    # same passage, claim words that do not overlap -> disagree
+    (JUDGE_STATEMENT, _AGREE_ITEMS, _AGREE_RUN, _AGREE_FIRST, _words_ans((_EXC_PASSAGE, "The Model X widget"))),
+    # claim words that are not in the statement: dropped, no second call (not-asked)
+    (JUDGE_STATEMENT, _AGREE_ITEMS, _AGREE_RUN, _words_ans((_EXC_PASSAGE, "labour")), _AGREE_FIRST),
+    # the agree model gave no answer, or no JSON -> no finding, exception-check-failed
+    (JUDGE_STATEMENT, _AGREE_ITEMS, _AGREE_RUN, _AGREE_FIRST, None),
+    (JUDGE_STATEMENT, _AGREE_ITEMS, _AGREE_RUN, _AGREE_FIRST, "no json here"),
+    # skipped (the writer's maker), not run before the deadline, no agree model (agree-not-configured: the support stands)
+    (JUDGE_STATEMENT, _AGREE_ITEMS, _AGREE_RUN, _AGREE_FIRST, _SKIP),
+    (JUDGE_STATEMENT, _AGREE_ITEMS, _AGREE_RUN, _AGREE_FIRST, _DEADLINE),
+    (JUDGE_STATEMENT, _AGREE_ITEMS, _AGREE_RUN, _AGREE_FIRST, _NO),
+    # claim words that are a verbatim span with no content word ("has a": no word of 4+ letters that is not a stopword),
+    # named by both models: dropped claim-words-too-short, no second call (not-asked), the support stands (trilix M8)
+    (JUDGE_STATEMENT, _AGREE_ITEMS, _AGREE_RUN, _words_ans((_EXC_PASSAGE, "has a")), _words_ans((_EXC_PASSAGE, "has a"))),
+]
+
+
 def _judge_vectors():
     from .. import methods, record
     from ..methods import judge_supports as js
@@ -491,7 +525,29 @@ def _judge_vectors():
         elif contra is not _NO:
             c["contra_output"] = contra
         cases.append(c)
+    for st, items, outputs, chk, agree in JUDGE_AGREE_CASES:  # 1.16.0: claim words and the agree model, replayed
+        kw = {"check_output": chk}
+        if agree is _SKIP:
+            kw["agree_output"] = js.CHECK_SKIPPED
+        elif agree is _DEADLINE:
+            kw["agree_output"] = js.CHECK_DEADLINE
+        elif agree is not _NO:
+            kw["agree_output"] = agree
+        d = js.decide(st, True, items, outputs, 1, **kw)
+        c = {"statement": st, "assertion": True, "items": items, "outputs": outputs, "require": 1, "check_output": chk,
+             "finding": d["finding"], "reason": d["reason"], "detail": d["detail"], "runs": d["runs"],
+             "injection_flags": d["injection_flags"], "input_sha256": d["input_sha256"],
+             "exception_check": d["exception_check"],
+             "outcome": record.outcome_for(methods.finding_class("judge.supports", d["finding"]), True)}
+        if agree is _SKIP:
+            c["agree_skipped"] = True
+        elif agree is _DEADLINE:
+            c["agree_deadline"] = True
+        elif agree is not _NO:
+            c["agree_output"] = agree
+        cases.append(c)
     return {"prompt_sha256": js.prompt_sha256(), "second_question_prompt_sha256": js.prompt_sha256(second_question=True),
+            "exception_words_prompt_sha256": js.exception_words_prompt_sha256(),
             "exception_prompt_sha256": js.exception_prompt_sha256(), "stage_prompt_sha256": js.stage_prompt_sha256(),
             "others_prompt_sha256": js.others_prompt_sha256(), "shows_prompt_sha256": js.shows_prompt_sha256(),
             "templates": temps, "decide": cases}
@@ -513,6 +569,10 @@ def _check_judge(doc, lib, expect, outcome_for_verify):
     if "exception_prompt_sha256" in j:  # library 1.16.0
         for side, mod in (("witness", js), ("tarball", lib.judge_supports)):
             expect(f"judge exception_prompt_sha256 {side}", mod.exception_prompt_sha256(), j["exception_prompt_sha256"])
+    if "exception_words_prompt_sha256" in j:  # library 1.30.0: the plain check's prompt (claim words)
+        for side, mod in (("witness", js), ("tarball", lib.judge_supports)):
+            expect(f"judge exception_words_prompt_sha256 {side}", mod.exception_words_prompt_sha256(),
+                   j["exception_words_prompt_sha256"])
     if "stage_prompt_sha256" in j:  # library 1.17.0: the cascade's prompts
         for side, mod in (("witness", js), ("tarball", lib.judge_supports)):
             for name in ("stage", "others", "shows"):
@@ -540,6 +600,12 @@ def _check_judge(doc, lib, expect, outcome_for_verify):
                 sq["contra_output"] = mod.CHECK_SKIPPED
             if c.get("contra_deadline"):  # 1.15.0: could not start before the deadline
                 sq["contra_output"] = mod.CHECK_DEADLINE
+            if "agree_output" in c:  # 1.16.0: the agree model's raw answer
+                sq["agree_output"] = c["agree_output"]
+            if c.get("agree_skipped"):  # 1.16.0: not asked (the writer's maker)
+                sq["agree_output"] = mod.CHECK_SKIPPED
+            if c.get("agree_deadline"):  # 1.16.0: could not start before the deadline
+                sq["agree_output"] = mod.CHECK_DEADLINE
             d = mod.decide(c["statement"], c["assertion"], c["items"], c["outputs"], c["require"], **sq)
             fclass = (methods if side == "witness" else lib).finding_class("judge.supports", d["finding"])
             got = {"finding": d["finding"], "reason": d["reason"], "detail": d["detail"], "runs": d["runs"],

@@ -384,7 +384,8 @@ class JudgeCheckModel(unittest.TestCase):
         self.assertIn("--judge-check-model", str(cm.exception))
 
     def test_the_render_follows_the_manifest_it_reads(self):
-        p = self.tmp_manifest('  - {name: WITNESS_JUDGE_CHECK_MODEL, value: "acme/other-model"}\n')
+        p = self.tmp_manifest('  - {name: WITNESS_JUDGE_CHECK_MODEL, value: "acme/other-model"}\n'
+                              '  - {name: WITNESS_JUDGE_AGREE_MODEL, value: "acme/agree-model"}\n')  # D135: both read
         with mock.patch.object(pr, "DEV_MANIFEST", p):
             self.assertEqual(self.api_env().get("WITNESS_JUDGE_CHECK_MODEL"), "acme/other-model")
 
@@ -398,6 +399,90 @@ class JudgeCheckModel(unittest.TestCase):
         self.assertIsNone(judge.from_env(e, log=lines.append))
         self.assertEqual(len(lines), 1)
         self.assertIn("not configured", lines[0])
+
+
+class JudgeAgreeModel(unittest.TestCase):
+    """judge.supports 1.16.0 (D135): a passage the check model keeps narrows a claim only when the agree model
+    (WITNESS_JUDGE_AGREE_MODEL) keeps it too; without one, exceptions never narrow. The render sets it in the claim-witness
+    API container next to WITNESS_JUDGE_CHECK_MODEL, as #67 set the check model (default read from k8s/claim-dev.yaml)."""
+
+    def dev_manifest_model(self):
+        import re
+        text = (ROOT / "k8s" / "claim-dev.yaml").read_text()
+        m = re.search(r'\{name: WITNESS_JUDGE_AGREE_MODEL, value: "([^"]+)"\}', text)
+        self.assertTrue(m)
+        return m.group(1)
+
+    def api_env(self, **kw):
+        o = objs(render(**kw))
+        return env({c["name"]: c for c in containers(o[("Deployment", "claim-witness")])}["api"])
+
+    def test_the_dev_manifest_names_gpt_5_6_terra(self):
+        self.assertEqual(self.dev_manifest_model(), "openai/gpt-5.6-terra")
+
+    def test_the_default_is_the_model_the_hosted_witness_uses(self):
+        self.assertEqual(self.api_env().get("WITNESS_JUDGE_AGREE_MODEL"), self.dev_manifest_model())
+
+    def test_an_explicit_model_is_set_right_after_the_check_model(self):
+        e = self.api_env(judge_agree_model="acme/other-model")
+        self.assertEqual(e.get("WITNESS_JUDGE_AGREE_MODEL"), "acme/other-model")
+        names = list(e)
+        self.assertEqual(names.index("WITNESS_JUDGE_AGREE_MODEL"), names.index("WITNESS_JUDGE_CHECK_MODEL") + 1)
+
+    def test_the_signer_does_not_get_it(self):
+        o = objs(render())
+        signer = env({c["name"]: c for c in containers(o[("Deployment", "claim-witness")])}["signer"])
+        self.assertNotIn("WITNESS_JUDGE_AGREE_MODEL", signer)
+
+    def test_a_value_judge_py_refuses_is_refused_by_the_render(self):
+        for bad in ("", "   ", "openrouter/auto", "acme/model:free", "no-slash", "a b/c"):
+            with self.assertRaises(SystemExit, msg=bad):
+                render(judge_agree_model=bad)
+
+    def test_the_same_model_as_the_check_model_is_refused(self):
+        with self.assertRaises(SystemExit) as cm:
+            render(judge_check_model="acme/one-model", judge_agree_model="acme/one-model")
+        self.assertIn("--judge-agree-model", str(cm.exception))
+
+    def test_main_takes_the_option_and_refuses_a_bad_one(self):
+        import contextlib
+        import io
+        base = ["--namespace", NS, "--witness-image", W, "--fetcher-image", F, "--mcp-image", M, "--cluster-cidrs", CIDRS]
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            rc = pr.main(base + ["--judge-agree-model", "acme/other-model"])
+        self.assertEqual(rc, 0)
+        self.assertIn("acme/other-model", buf.getvalue())
+        with self.assertRaises(SystemExit) as cm:
+            with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+                pr.main(base + ["--judge-agree-model", "openrouter/auto"])
+        self.assertNotEqual(cm.exception.code, 0)
+
+    def tmp_manifest(self, text):
+        import tempfile
+        d = tempfile.TemporaryDirectory()
+        self.addCleanup(d.cleanup)
+        p = pathlib.Path(d.name) / "claim-dev.yaml"
+        p.write_text(text, encoding="utf-8")
+        return p
+
+    def test_the_default_is_read_from_the_manifest_not_typed_in(self):
+        p = self.tmp_manifest('env:\n  - {name: WITNESS_JUDGE_AGREE_MODEL, value: "acme/another-model"}\n')
+        self.assertEqual(pr.default_agree_model(p), "acme/another-model")
+
+    def test_a_manifest_without_the_entry_stops_and_names_the_option(self):
+        p = self.tmp_manifest('env:\n  - {name: WITNESS_JUDGE_CHECK_MODEL, value: "acme/x"}\n')
+        with self.assertRaises(SystemExit) as cm:
+            pr.default_agree_model(p)
+        self.assertIn("--judge-agree-model", str(cm.exception))
+
+    def test_the_render_follows_the_manifest_it_reads(self):
+        p = self.tmp_manifest('  - {name: WITNESS_JUDGE_CHECK_MODEL, value: "acme/check-model"}\n'
+                              '  - {name: WITNESS_JUDGE_AGREE_MODEL, value: "acme/agree-model"}\n')
+        with mock.patch.object(pr, "DEV_MANIFEST", p):
+            e = self.api_env()
+        self.assertEqual((e["WITNESS_JUDGE_CHECK_MODEL"], e["WITNESS_JUDGE_AGREE_MODEL"]),
+                         ("acme/check-model", "acme/agree-model"))
 
 
 if __name__ == "__main__":
