@@ -447,7 +447,7 @@ JUDGE_AGREE_CASES = [
     # the agree model gave no answer, or no JSON -> no finding, exception-check-failed
     (JUDGE_STATEMENT, _AGREE_ITEMS, _AGREE_RUN, _AGREE_FIRST, None),
     (JUDGE_STATEMENT, _AGREE_ITEMS, _AGREE_RUN, _AGREE_FIRST, "no json here"),
-    # skipped (the writer's maker), not run before the deadline, no agree model
+    # skipped (the writer's maker), not run before the deadline, no agree model (agree-not-configured: the support stands)
     (JUDGE_STATEMENT, _AGREE_ITEMS, _AGREE_RUN, _AGREE_FIRST, _SKIP),
     (JUDGE_STATEMENT, _AGREE_ITEMS, _AGREE_RUN, _AGREE_FIRST, _DEADLINE),
     (JUDGE_STATEMENT, _AGREE_ITEMS, _AGREE_RUN, _AGREE_FIRST, _NO),
