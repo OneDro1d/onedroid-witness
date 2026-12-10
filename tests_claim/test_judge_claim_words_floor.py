@@ -186,6 +186,39 @@ class YouCanOnlyBuy(unittest.TestCase):
         self.assertEqual(ec["agreement"]["state"], "agree")
 
 
+class DatamarkedClaimWords(unittest.TestCase):
+    """trilix (M12): the model returns claim words DATAMARKED ("canˆbuy", U+02C6 between words, as in the C-007 raw
+    output). ˆ counts as a letter, so the raw "canˆbuy" reads as one 7-letter word and would pass a floor run on the
+    model's text. The floor reads the statement span the words map to ("can buy": no word of 4+ letters that is not a
+    stopword), so the passage is dropped claim-words-too-short in both readings and the support stands."""
+
+    DM_STATEMENT = "You can buy with any token on Arbitrum."
+    DM_WORDS = "canˆbuy"
+
+    def dm_decide(self, first, second):
+        return js.decide(self.DM_STATEMENT, True, [base.item(PAGE)], [JUDGE_RUN], 1, check_output=first, agree_output=second)
+
+    def test_the_datamarked_words_map_to_a_short_span(self):
+        span = js.claim_words_span(self.DM_WORDS, self.DM_STATEMENT)
+        self.assertIsNotNone(span)
+        self.assertEqual(self.DM_STATEMENT[span[0]:span[1]], "can buy")
+        self.assertFalse(js.claim_words_enough("can buy"))
+
+    def test_datamarked_short_words_are_dropped_in_the_check_reading(self):
+        ans = base.exc((PASSAGE, self.DM_WORDS))
+        d = self.dm_decide(ans, ans)
+        self.assertEqual((d["finding"], base.outcome(d)), ("judged-supports", "SUPPORTED"))
+        self.assertEqual(whys(d["exception_check"]), [TOO_SHORT])
+        self.assertEqual(d["exception_check"]["agreement"], {"state": "not-asked"})
+
+    def test_datamarked_short_words_are_dropped_in_the_agree_reading(self):
+        d = self.dm_decide(base.exc((PASSAGE, "token on Arbitrum")), base.exc((PASSAGE, self.DM_WORDS)))
+        self.assertEqual((d["finding"], base.outcome(d)), ("judged-supports", "SUPPORTED"))
+        a = d["exception_check"]["agreement"]
+        self.assertEqual(a["state"], "disagree")
+        self.assertEqual(whys(a), [TOO_SHORT])
+
+
 class ThroughTheApi(base.ThroughTheApi):
     """The witness end to end: both fake models answer claim words "be" (a verbatim span of C_3CEF0751's statement "A OneDroid
     Evidence record can be checked offline"): dropped, the agree model is not asked, SUPPORTED."""
