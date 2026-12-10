@@ -161,6 +161,31 @@ class AContentWordStillNarrows(unittest.TestCase):
                     self.assertNotIn(TOO_SHORT, whys(reading))
 
 
+class YouCanOnlyBuy(unittest.TestCase):
+    """trilix 9af1b69a: the real C-015 claim words "you can only buy" hold one 4+ letter word, "only", a limiting word.
+    They pass the floor, and when both models name them the passage still narrows the claim. A floor that put "only"
+    among the stopwords (mutant M9) would drop this passage and let a real limit through."""
+
+    ONLY_BUY_STATEMENT = "On this site you can only buy the token"
+
+    def only_buy_decide(self, first, second):
+        return js.decide(self.ONLY_BUY_STATEMENT, True, [base.item(PAGE)], [JUDGE_RUN], 1,
+                         check_output=first, agree_output=second)
+
+    def test_you_can_only_buy_passes_the_floor(self):
+        self.assertTrue(js.claim_words_enough("you can only buy"))
+        self.assertIsNotNone(js.claim_words_span("you can only buy", self.ONLY_BUY_STATEMENT))
+
+    def test_you_can_only_buy_narrows_when_both_models_agree(self):
+        ans = base.exc((PASSAGE, "you can only buy"))
+        d = self.only_buy_decide(ans, ans)
+        self.assertEqual((d["finding"], base.outcome(d)), ("judged-partly-supported", "NOT_SUPPORTED"))
+        ec = d["exception_check"]
+        self.assertEqual(ec["verified"][0]["claim"]["words"], "you can only buy")
+        self.assertNotIn(TOO_SHORT, whys(ec))
+        self.assertEqual(ec["agreement"]["state"], "agree")
+
+
 class ThroughTheApi(base.ThroughTheApi):
     """The witness end to end: both fake models answer claim words "be" (a verbatim span of C_3CEF0751's statement "A OneDroid
     Evidence record can be checked offline"): dropped, the agree model is not asked, SUPPORTED."""
