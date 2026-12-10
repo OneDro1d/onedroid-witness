@@ -138,16 +138,16 @@ def outcome(d, assertion=True):
 
 class Versions(unittest.TestCase):
     def test_versions(self):
-        self.assertEqual(js.VERSION, "1.17.0")
-        self.assertEqual(methods.LIBRARY_VERSION, "1.31.0")
-        self.assertEqual(methods.get("judge.supports").version, "1.17.0")
+        self.assertEqual(js.VERSION, "1.18.0")
+        self.assertEqual(methods.LIBRARY_VERSION, "1.32.0")
+        self.assertEqual(methods.get("judge.supports").version, "1.18.0")
 
     def test_the_prompts_are_1_14_0_byte_for_byte_renamed(self):
-        self.assertEqual(sorted(p.name for p in PROMPTS.iterdir()), sorted([f"judge.supports-1.17.0{s}.txt" for s in SHA_1_14_0] + ["judge.supports-1.17.0-exception-words.txt"]))  # 1.16.0 adds one (D135)
+        self.assertEqual(sorted(p.name for p in PROMPTS.iterdir()), sorted([f"judge.supports-1.18.0{s}.txt" for s in SHA_1_14_0] + ["judge.supports-1.18.0-exception-words.txt"] + ["judge.supports-1.18.0-contradicted-retry.txt"]))  # 1.16.0 adds one (D135), 1.18.0 one
         for suffix, want in SHA_1_14_0.items():
-            p = PROMPTS / f"judge.supports-1.17.0{suffix}.txt"
+            p = PROMPTS / f"judge.supports-1.18.0{suffix}.txt"
             self.assertEqual(hashlib.sha256(p.read_bytes()).hexdigest(), want, p.name)
-        self.assertEqual(js.STAGE_PROMPT_FILE.name, "judge.supports-1.17.0-stage.txt")
+        self.assertEqual(js.STAGE_PROMPT_FILE.name, "judge.supports-1.18.0-stage.txt")
 
     def test_the_new_null_reasons_are_known(self):
         for r in NEW_REASONS + ("judge-deadline", "judges-disagree"):
@@ -198,7 +198,8 @@ class Replay(unittest.TestCase):
         self.assertEqual(d["contradicted_check"]["verdict"], "supports")
 
     def test_e_the_reader_says_silent_partly_or_gives_no_verdict(self):
-        for text in (reader("silent"), reader("partly", [NEG]), json.dumps({"quotes": [{"source": 0, "text": NEG}]}),
+        for text in (reader("silent", [OTHER]), reader("partly", [NEG]),  # 1.18.0: a disagreement withholds only with a verified, unflagged quote
+                     json.dumps({"quotes": [{"source": 0, "text": NEG}]}),
                      reader("contradicted", [NEG])):  # a word outside the vocabulary is no verdict
             with self.subTest(text=text):
                 d = replay(self, [dec("contradicts")], text)
@@ -230,13 +231,13 @@ class Replay(unittest.TestCase):
             self.assertEqual(d["contradicted_check"], {"state": "not-configured"})
 
     def test_two_decision_votes_still_need_the_passage(self):
-        d = replay(self, [dec("contradicts"), dec("contradicts")], reader("silent"), require=2)
+        d = replay(self, [dec("contradicts"), dec("contradicts")], reader("silent", [OTHER]), require=2)  # 1.18.0: a disagreement withholds only with a verified, unflagged quote
         self.assertEqual((d["finding"], d["reason"]), (None, "judges-disagree"))
 
     def test_an_assertion_false_claim_is_checked_the_same_way(self):
         d = replay(self, [dec("contradicts")], reader("contradicts", [NEG]), assertion=False)
         self.assertEqual((d["finding"], outcome(d, False)), ("judged-contradicted", "SUPPORTED"))
-        d = replay(self, [dec("contradicts")], reader("silent"), assertion=False)
+        d = replay(self, [dec("contradicts")], reader("silent", [OTHER]), assertion=False)  # 1.18.0: a disagreement withholds only with a verified, unflagged quote
         self.assertEqual((d["finding"], d["reason"]), (None, "judges-disagree"))
 
     def test_h_a_chat_run_with_a_verified_quote_needs_no_check(self):
@@ -393,7 +394,7 @@ class Live(_Live, unittest.TestCase):
         self.assertEqual(r["finding"], "judged-contradicted")
         self.assertEqual([x["body"]["model"] for x in self.fake.model_requests()], [JUDGE])  # pinned: the panel only
         self.assertNotIn("contradicted_check", r["judgment"])
-        self.assertEqual(r["judgment"]["rubric_version"], "1.17.0")
+        self.assertEqual(r["judgment"]["rubric_version"], "1.18.0")
         r = self.jrun(selection=[self.chat_spec, self.dec_spec])  # both vote contradicted, the chat run quotes
         self.assertEqual(r["finding"], "judged-contradicted")
         self.assertEqual(len(self.fake.model_requests()), 1 + 2)
@@ -411,7 +412,7 @@ class Live(_Live, unittest.TestCase):
         self.assertEqual(reqs[0]["body"]["messages"][0]["content"], js.exception_words_prompt_text())
         self.assertEqual(r["judgment"]["exception_check"]["state"], "ok")
         self.assertNotIn("contradicted_check", r["judgment"])
-        self.assertEqual(r["judgment"]["rubric_version"], "1.17.0")
+        self.assertEqual(r["judgment"]["rubric_version"], "1.18.0")
 
 
 class LiveEqualsReplay(_Live, unittest.TestCase):
@@ -481,7 +482,7 @@ class Api(pr1.ThroughTheApi):
         self.assertIn("contradicted_check", p["judgment"])
         cc = p["judgment"]["contradicted_check"]
         self.assertEqual((cc["model"], cc["verified"]), (CHECK, [off(NEG)]))
-        self.assertEqual(p["method"]["version"], "1.17.0")
+        self.assertEqual(p["method"]["version"], "1.18.0")
         self.assertEqual(out["price"]["credits"], 13 + 2)
         self.assertEqual([(x["item"], x["credits"]) for x in out["price"]["lines"]], [("judgment", 13), ("run-fee", 2)])
         for prose in PROSE:

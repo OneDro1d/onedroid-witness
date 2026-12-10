@@ -3214,3 +3214,30 @@ Secret) is loom-armarium's.
      byte, renamed. Existing tests of the check (`test_contradicted_check`) run with it on; changed expectation:
      `test_witness_models.DecisionModels.test_a_contradiction_at_high_confidence` (NOT_SUPPORTED on the vote again).
      Tests (RED first): `tests_claim/test_contradicted_check_off.py`.
+272. **The contradicted check, revised (judge.supports 1.18.0, library 1.32.0; only when `WITNESS_JUDGE_CONTRADICTED_CHECK`
+     is on, off by default as in decision 271).** A measurement on 46 sealed cases showed decision 269's check losing right
+     NOT_SUPPORTED answers (a) when the check model's quote was rejected by the verifier and (b) when text in the evidence
+     addressed to the checker talked the check model out of the finding. (a) One retry: when the check's answer has
+     quotes of which none verifies (`js.contradicted_retry_due`: verified empty, rejected >= 1, any verdict), the check
+     model is asked once more with the same input and max_tokens and the system prompt `js.contradicted_retry_prompt_text()`
+     (the stage prompt followed by the new note `judge.supports-1.18.0-contradicted-retry.txt`); its answer decides; never a
+     third call. `judgment.contradicted_check` keeps the first answer's fields and gains `retry` {state, verdict, verified,
+     rejected, prompt_sha256 (of the prompt sent), raw_output_sha256, model, version}; both calls are priced as the check
+     call. A retry that cannot start before the deadline is not asked (`retry` {"state": "not-run-deadline", "model"}), and
+     the first answer decides. A "contradicts" whose retry again verifies nothing is no finding, `judges-disagree`; a retry
+     that gave no answer is `contradicted-check-failed`. (b) Grounding: a disagreeing deciding answer (supports, partly,
+     silent) withholds the finding (`judges-disagree`) only with a verified quote that overlaps no line flagged by the
+     injection rules (`js.flagged_lines`: the hard and soft rules counted as `injection_hard` / `injection_soft`) while the
+     evidence carries no hard flag; otherwise the first model's finding and reason stand and
+     `judgment.contradicted_check.grounding` says why ({"state": "not-grounded", "why": "no-verified-quote" |
+     "quotes-flagged" | "evidence-hard-flag", "grounded": [], "flagged"}; a grounded one {"state": "grounded", "why":
+     null, ...}). "contradicts" and no verdict are decided as in decision 269. Limit: only lines the existing rules flag
+     are excluded; a checker-addressed line no rule matches still grounds. Replay: `js.decide(...,
+     contra_retry_output=...)` (`js.CHECK_DEADLINE`: not run; left out: no retry, the 1.17.0 record). Off, nothing changes;
+     the exception check (decision 270), the cascade and the limits text are unchanged; the seven prompts are 1.17.0's byte
+     for byte, renamed. Changed expectations (a disagreement with no verified quote no longer withholds): in
+     `test_contradicted_check` test_e (the silent subcase), test_two_decision_votes_still_need_the_passage and
+     test_an_assertion_false_claim_is_checked_the_same_way; in `test_contradicted_check_off` ReplayOff.test_on_reproduces_the_check,
+     LiveOff.test_on_a_disagreeing_reader_still_withholds and ApiOn.test_the_check_runs (each now gives the reader a
+     verified, unflagged quote); and the prompt-directory listings. Tests (RED first):
+     `tests_claim/test_contradicted_check_revised.py`.

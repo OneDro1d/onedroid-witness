@@ -156,7 +156,7 @@ class Record(unittest.TestCase):
         self.assertEqual(len(self.fake.chat_requests()), 1, "the model is asked")
         self.assertNotEqual(p["reason"], "page-not-loaded")
         self.assertNotIn("page_not_loaded", p["detail"])
-        self.assertEqual(p["method"]["version"], "1.17.0")
+        self.assertEqual(p["method"]["version"], "1.18.0")
         self.assertEqual(p["limits"], LIMITS)
 
     def test_the_same_text_served_as_html_is_still_page_not_loaded(self):

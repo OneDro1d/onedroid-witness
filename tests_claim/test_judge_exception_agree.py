@@ -482,7 +482,7 @@ class AgreeThroughTheApi(ThroughTheApi):
         self.assertEqual(len(a["raw_output_sha256"]), 64)
         self.assertEqual(out["price"]["lines"][0], {"item": "judgment", "credits": 15, "cost_usd": 0.007})
         self.assertEqual(out["price"]["credits"], 17)
-        self.assertEqual(p["method"]["version"], "1.17.0")
+        self.assertEqual(p["method"]["version"], "1.18.0")
 
     def test_disagree_keeps_supported_and_says_why(self):
         self.fake.script(CHECK, fm.content(C_3CEF0751.first))
@@ -557,9 +557,9 @@ class AgreeModelConfig(unittest.TestCase):
 
 class Versions(unittest.TestCase):
     def test_versions_and_prompts(self):
-        self.assertEqual(js.VERSION, "1.17.0")
-        self.assertEqual(methods.LIBRARY_VERSION, "1.31.0")
-        self.assertEqual(js.EXCEPTION_WORDS_PROMPT_FILE.name, "judge.supports-1.17.0-exception-words.txt")
+        self.assertEqual(js.VERSION, "1.18.0")
+        self.assertEqual(methods.LIBRARY_VERSION, "1.32.0")
+        self.assertEqual(js.EXCEPTION_WORDS_PROMPT_FILE.name, "judge.supports-1.18.0-exception-words.txt")
         p = js.exception_words_prompt_text()
         self.assertIn('"claim_words": "<the exact words of the STATEMENT it limits>"', p)
         self.assertNotIn("what_it_limits", p)

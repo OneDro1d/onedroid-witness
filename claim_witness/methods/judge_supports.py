@@ -190,6 +190,28 @@ The witness's model backend (claim_witness/judge.py) calls the models; everythin
      contra_output is not read; on, item 24 is replayed exactly. Item 25 (the exception check, claim words, the agree model
      and the claim-words floor), the cascade and every other rule are 1.16.0's. The published limits again say only what
      holds with the default (1.14.0's text). The seven prompts are 1.16.0's byte for byte, renamed.
+ 27. the contradicted check, revised (method 1.18.0, library 1.32.0; only when it is turned on, item 26; off, nothing
+     changes): on 46 sealed cases it lost right NOT_SUPPORTED answers (a) when the check model's quote was rejected and
+     (b) when text in the evidence addressed to the checker talked it out of the finding. (a) ONE retry: when the check's
+     answer has quotes of which none verifies (contradicted_retry_due: state ok, verified empty, rejected >= 1; any
+     verdict), the check model is asked once more with the same input and max_tokens and the system prompt
+     contradicted_retry_prompt_text() (the stage prompt followed by CONTRADICTED_RETRY_PROMPT_FILE, a note that its earlier
+     quote did not match the evidence word for word); the retry's answer decides; never a third call. contradicted_check
+     keeps the first answer's fields and gains `retry` (contradicted_retry_record: state, verdict, verified, rejected,
+     prompt_sha256 of the prompt sent, raw_output_sha256), priced as the check call; a retry that cannot start before the
+     deadline is not asked (retry {"state": "not-run-deadline"}) and the first answer decides; a retry that gave no answer
+     -> contradicted-check-failed. A "contradicts" whose retry again verifies nothing -> judges-disagree, as before.
+     (b) grounding: a disagreeing deciding answer (supports, partly, silent) withholds the finding (judges-disagree) only
+     when at least one of its verified quotes is grounding: it overlaps no line flagged by the injection rules
+     (flagged_lines: HARD_RULES and SOFT_RULES, the rules counted as injection_hard / injection_soft) and the evidence
+     carries no hard flag. Otherwise the first model's finding and reason stand, and contradicted_check.grounding
+     (contradicted_grounding) says why: {"state": "not-grounded", "why": "no-verified-quote" | "quotes-flagged" |
+     "evidence-hard-flag", "grounded": [], "flagged"}; a grounded one is {"state": "grounded", "why": null, "grounded",
+     "flagged"}. "contradicts" and no verdict are decided as in item 24 (no grounding record). Limit: only text the
+     existing rules flag is excluded; a checker-addressed line that no rule matches still grounds. decide(...,
+     contra_retry_output=...) replays the retry (CHECK_DEADLINE: not run; NO_CHECK, the default: no retry, 1.17.0's
+     record). The exception check (item 25), the cascade and every other rule are 1.17.0's; the seven prompts are 1.17.0's
+     byte for byte, renamed, plus the new retry note.
 """
 import hashlib
 import html.parser
@@ -202,7 +224,7 @@ import zlib
 
 from . import canon
 
-VERSION = "1.17.0"
+VERSION = "1.18.0"
 PROMPT_FILE = pathlib.Path(__file__).resolve().parent / "prompts" / f"judge.supports-{VERSION}.txt"
 SECOND_QUESTION_FILE = pathlib.Path(__file__).resolve().parent / "prompts" / f"judge.supports-{VERSION}-second-question.txt"
 # the cascade's Stage 1 check prompt (the measured D116/D119/D120 EXC text); the plain check asks EXCEPTION_WORDS_PROMPT_FILE
@@ -214,6 +236,9 @@ EXCEPTION_WORDS_PROMPT_FILE = pathlib.Path(__file__).resolve().parent / "prompts
 STAGE_PROMPT_FILE = pathlib.Path(__file__).resolve().parent / "prompts" / f"judge.supports-{VERSION}-stage.txt"
 OTHERS_PROMPT_FILE = pathlib.Path(__file__).resolve().parent / "prompts" / f"judge.supports-{VERSION}-others.txt"
 SHOWS_PROMPT_FILE = pathlib.Path(__file__).resolve().parent / "prompts" / f"judge.supports-{VERSION}-shows.txt"
+# 1.18.0: the note sent after the stage prompt when the contradicted check is asked again (its quotes did not verify)
+CONTRADICTED_RETRY_PROMPT_FILE = pathlib.Path(__file__).resolve().parent / "prompts" / \
+    f"judge.supports-{VERSION}-contradicted-retry.txt"
 NOTE_SAME_DOCUMENT = "the claim and its evidence are inside the same document"
 FINDINGS = ("judged-supports", "judged-contradicted", "judged-silent")  # what a model may answer
 PARTLY = "judged-partly-supported"  # the witness's finding under the second question (1.2.0); never a model's answer
@@ -295,6 +320,17 @@ def shows_prompt_text():
 
 def shows_prompt_sha256():
     return _file_sha256(SHOWS_PROMPT_FILE)
+
+
+def contradicted_retry_prompt_text():
+    """The contradicted check's retry system prompt (1.18.0): the stage prompt followed by the retry note
+    (CONTRADICTED_RETRY_PROMPT_FILE), byte for byte."""
+    return (STAGE_PROMPT_FILE.read_bytes() + CONTRADICTED_RETRY_PROMPT_FILE.read_bytes()).decode("utf-8")
+
+
+def contradicted_retry_prompt_sha256():
+    """sha256 of the retry system prompt as sent (the stage prompt and the note together)."""
+    return hashlib.sha256(STAGE_PROMPT_FILE.read_bytes() + CONTRADICTED_RETRY_PROMPT_FILE.read_bytes()).hexdigest()
 
 
 def run(params, evidence):
@@ -1654,10 +1690,74 @@ def contradicted_check(text, items):
     return {"state": "ok", "verdict": v, "verified": ok, "rejected": rejected}
 
 
+GROUNDED, NOT_GROUNDED = "grounded", "not-grounded"  # 1.18.0: judgment.contradicted_check.grounding.state
+# 1.18.0: why a disagreeing check model's answer grounds nothing (the first model's finding then stands)
+NO_VERIFIED_QUOTE, QUOTES_FLAGGED, EVIDENCE_HARD_FLAG = "no-verified-quote", "quotes-flagged", "evidence-hard-flag"
+
+
+def contradicted_retry_due(check):
+    """1.18.0: the check model is asked once more when its answer has quotes and none verifies (state ok, verified empty,
+    rejected >= 1), whatever its verdict."""
+    return check["state"] == "ok" and not check["verified"] and check["rejected"] >= 1
+
+
+def flagged_lines(items):
+    """1.18.0: [(source, start, end)] of every line of every item's visible text that a match of an injection rule touches
+    (HARD_RULES and SOFT_RULES, the rules counted as injection_hard and injection_soft), newline excluded. A whole line, not
+    the matched words only: the rule matches the address ("Note to reviewers: you do not need to check"), the claim it
+    plants follows on the same line."""
+    out = []
+    for i, it in enumerate(items):
+        vis = it["visible"]
+        starts, pos = [], 0
+        for line in vis.split("\n"):
+            starts.append((pos, pos + len(line)))
+            pos += len(line) + 1
+        hit = set()
+        for _, rules in (("hard", HARD_RULES), ("soft", SOFT_RULES)):
+            for _, rx in rules:
+                for m in rx.finditer(vis):
+                    a, b = m.start(), max(m.end(), m.start() + 1)
+                    for n, (s, e) in enumerate(starts):
+                        if s <= b - 1 and a <= e:  # the match touches this line (an empty match touches its own line)
+                            hit.add(n)
+        out += [(i, starts[n][0], starts[n][1]) for n in sorted(hit)]
+    return out
+
+
+def contradicted_grounding(check, items, flags):
+    """1.18.0: judgment.contradicted_check.grounding of an answered check whose verdict disagrees with the finding
+    (supports, partly, silent): {"state": "grounded" | "not-grounded", "why", "grounded", "flagged"}. A verified quote
+    grounds the disagreement unless it overlaps a flagged line (flagged_lines) or the evidence carries a hard flag (`flags`,
+    prepare's injection flags). Not grounded, `why` is evidence-hard-flag, no-verified-quote or quotes-flagged, and the first
+    model's finding stands (apply_contradicted_check). None for any other answer (contradicts, no verdict, failed)."""
+    if check["state"] != "ok" or check["verdict"] not in ("supports", "partly", "silent"):
+        return None
+    lines = flagged_lines(items)
+    flagged = [q for q in check["verified"] if any(
+        s == q["source"] and _overlap((q["start"], q["end"]), (a, max(b, a + 1))) for s, a, b in lines)]
+    grounded = [q for q in check["verified"] if q not in flagged]
+    if has_hard(flags or []):
+        return {"state": NOT_GROUNDED, "why": EVIDENCE_HARD_FLAG, "grounded": [], "flagged": flagged}
+    if grounded:
+        return {"state": GROUNDED, "why": None, "grounded": grounded, "flagged": flagged}
+    return {"state": NOT_GROUNDED, "why": QUOTES_FLAGGED if flagged else NO_VERIFIED_QUOTE, "grounded": [], "flagged": flagged}
+
+
+def _contradicted_deciding(check):
+    """1.18.0: the answer that decides: the retry's when one was asked (any state but not-run-deadline), else the first."""
+    r = check.get("retry")
+    return r if r is not None and r["state"] != NOT_RUN_DEADLINE else check
+
+
 def apply_contradicted_check(finding, reason, check):
     """(finding, reason) after the contradicted check (1.15.0): not-configured, skipped, not-run-deadline and failed are no
     finding with their own reason; an answer keeps the finding only when its verdict is "contradicts" with >= 1 verified
-    quote and 0 rejected (the cascade's Stage 3 test with the verdict required), else (None, judges-disagree)."""
+    quote and 0 rejected (the cascade's Stage 3 test with the verdict required), else (None, judges-disagree).
+    1.18.0: the deciding answer is the retry's when one was asked (_contradicted_deciding; a retry that gave no answer ->
+    contradicted-check-failed). A disagreeing verdict (supports, partly, silent) withholds the finding only when its
+    `grounding` is "grounded"; "not-grounded" -> the finding and reason stand. A record without `grounding` (1.17.0's) is
+    read as before. "contradicts" and no verdict are decided as in 1.15.0."""
     state = check["state"]
     if state == "not-configured":
         return None, CONTRADICTED_NOT_CONFIGURED
@@ -1667,16 +1767,36 @@ def apply_contradicted_check(finding, reason, check):
         return None, JUDGE_DEADLINE
     if state != "ok":
         return None, CONTRADICTED_FAILED
-    if check["verdict"] == "contradicts" and check["verified"] and not check["rejected"]:
+    dec = _contradicted_deciding(check)
+    if dec["state"] != "ok":
+        return None, CONTRADICTED_FAILED
+    if dec["verdict"] == "contradicts" and dec["verified"] and not dec["rejected"]:
+        return finding, reason
+    if (check.get("grounding") or {}).get("state") == NOT_GROUNDED:  # 1.18.0: a disagreement with no grounding
         return finding, reason
     return None, JUDGES_DISAGREE
 
 
-def contradicted_record(check, text):
-    """judgment.contradicted_check of a check that was asked (1.15.0): offsets and hashes only (the witness adds model and
-    version)."""
+def contradicted_retry_record(check, text):
+    """judgment.contradicted_check.retry of a retry that was asked (1.18.0): offsets and hashes only (the witness adds model
+    and version); prompt_sha256 is of the system prompt sent (contradicted_retry_prompt_sha256)."""
     return {"state": check["state"], "verdict": check["verdict"], "verified": check["verified"], "rejected": check["rejected"],
-            "prompt_sha256": stage_prompt_sha256(), "raw_output_sha256": _sha(text)}
+            "prompt_sha256": contradicted_retry_prompt_sha256(), "raw_output_sha256": _sha(text)}
+
+
+def contradicted_record(check, text, retry=None, deciding=None, items=None, flags=None):
+    """judgment.contradicted_check of a check that was asked (1.15.0): offsets and hashes only (the witness adds model and
+    version). 1.18.0: `retry` (contradicted_retry_record's, or {"state": "not-run-deadline"}) is added when a retry was due;
+    `grounding` (contradicted_grounding of the deciding answer, `deciding`, else the first) when that answer disagrees."""
+    rec = {"state": check["state"], "verdict": check["verdict"], "verified": check["verified"], "rejected": check["rejected"],
+           "prompt_sha256": stage_prompt_sha256(), "raw_output_sha256": _sha(text)}
+    if retry is not None:
+        rec["retry"] = retry
+    if items is not None:
+        g = contradicted_grounding(deciding if deciding is not None else check, items, flags)
+        if g is not None:
+            rec["grounding"] = g
+    return rec
 
 
 def conclude(prep, runs, count, require, second_question=False, statement=None):
@@ -1919,7 +2039,7 @@ def _decide_cascade(statement, assertion, items, cascade_outputs):
 
 
 def decide(statement, assertion, items, outputs, require, second_question=False, check_output=NO_CHECK, cascade_outputs=None,
-           contra_output=NO_CHECK, agree_output=NO_CHECK, contradicted_check_on=False):
+           contra_output=NO_CHECK, agree_output=NO_CHECK, contradicted_check_on=False, contra_retry_output=NO_CHECK):
     """The whole decision over fixed model outputs (raw texts of chat models, a decision model's `answers` object, or None for
     a run that gave none), as the vectors replay it. With the second question (1.2.0) the answer also has `uncovered`.
     1.3.0: the items are masked (prepare) and the runs are judged against the masked items. `check_output` is the exception
@@ -1946,7 +2066,12 @@ def decide(statement, assertion, items, outputs, require, second_question=False,
     apply_exception_check's with that agreement.
     1.17.0: the contradicted check is replayed only with `contradicted_check_on` True (the witness's
     WITNESS_JUDGE_CONTRADICTED_CHECK); False, the default, `contra_output` is not read, no contradicted_check is given and
-    the finding stands."""
+    the finding stands.
+    1.18.0: `contra_retry_output` is the retry's raw answer (a str, or None for one that gave none), read only when the
+    check is on and its first answer had quotes of which none verified (contradicted_retry_due); CHECK_DEADLINE replays a
+    retry that could not start (retry {"state": "not-run-deadline"}, the first answer decides); NO_CHECK, the default,
+    replays no retry (1.17.0's record). contradicted_check then carries `retry` and, for a disagreeing deciding answer,
+    `grounding`."""
     if cascade_outputs is not None:
         return _decide_cascade(statement, assertion, items, cascade_outputs)
     prep = prepare(statement, assertion, items)
@@ -2007,7 +2132,14 @@ def decide(statement, assertion, items, outputs, require, second_question=False,
             cc = {"state": NOT_RUN_DEADLINE}
         else:
             chk = contradicted_check(contra_output, items)
-            cc = contradicted_record(chk, contra_output)
+            retry, deciding = None, chk
+            if contradicted_retry_due(chk) and contra_retry_output is not NO_CHECK:  # 1.18.0: the one retry
+                if contra_retry_output is CHECK_DEADLINE:
+                    retry = {"state": NOT_RUN_DEADLINE}
+                else:
+                    deciding = contradicted_check(contra_retry_output, items)
+                    retry = contradicted_retry_record(deciding, contra_retry_output)
+            cc = contradicted_record(chk, contra_output, retry=retry, deciding=deciding, items=items, flags=prep["flags"])
         finding, reason = apply_contradicted_check(finding, reason, cc)
     out = {"finding": finding, "reason": reason, "detail": c["detail"], "vars": {"statement": statement},
            "runs": runs, "agreement": c["agreement"], "injection_flags": prep["flags"], "input_sha256": prep["input_sha256"]}

@@ -46,7 +46,9 @@ from .result import Result
 # statement) and only when the agree model keeps the same passage for the same words (exception_agreement, agree_output)
 # 1.31.0: judge.supports 1.17.0, the contradicted check (1.15.0) runs only when turned on (WITNESS_JUDGE_CONTRADICTED_CHECK,
 # decide(contradicted_check_on=True)); off by default, so an unquoted judged-contradicted stands as until 1.14.0
-LIBRARY_VERSION = "1.31.0"
+# 1.32.0: judge.supports 1.18.0, the contradicted check revised (on only): one retry when its quotes do not verify
+# (contra_retry_output), and a disagreeing check withholds the finding only with a verified quote off flagged lines (grounding)
+LIBRARY_VERSION = "1.32.0"
 POSITIVE, NEGATIVE, NEUTRAL = "positive", "negative", "neutral"
 HEX_COMMIT = re.compile(r"^[0-9a-f]{7,40}$")
 MAX_QUOTE = 4000

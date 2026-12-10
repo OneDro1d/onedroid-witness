@@ -17,7 +17,9 @@
                                 agree-not-configured) and a check model set without it logs a start-up WARNING
     WITNESS_JUDGE_CONTRADICTED_CHECK  optional (judge.supports 1.17.0): on (1, true, yes) turns on 1.15.0's contradicted
                                 check (an unquoted judged-contradicted read again by the check model); unset, empty, off
-                                (0, false, no) = off, the default: the panel's finding stands. Anything else stops the process
+                                (0, false, no) = off, the default: the panel's finding stands. Anything else stops the process.
+                                1.18.0 (on only): one retry when the check's quotes do not verify; a disagreeing check
+                                withholds the finding only with a verified quote off the lines the injection rules flag
     WITNESS_JUDGE_CASCADE_FILE  optional (judge.supports 1.4.0, D122 PR 2): the cascade's models, JSON {"stage1": [3 decision
                                 ids], "stage2": chat id, "stage3": chat id}, plain OpenRouter ids. Unset or absent (an
                                 optional mount) = options.cascade answers 503 cascade-not-configured (also without
@@ -1038,6 +1040,9 @@ class Judge:
         deadline {"state": "not-run-deadline", "model"} (no call); the finding is js.apply_contradicted_check's.
         1.17.0: all of that only when self.contradicted_check_on (WITNESS_JUDGE_CONTRADICTED_CHECK); off, the default, no
         check is asked, no contradicted_check is recorded and the panel's finding and reason stand.
+        1.18.0 (on only): one retry when the check's quotes all fail to verify (_contradicted_check, contradicted_check.retry,
+        priced as the check), and a disagreeing check withholds the finding only with a grounding quote
+        (contradicted_check.grounding, js.contradicted_grounding); without one the panel's finding and reason stand.
         1.16.0 (D135): the exception check asks js.exception_words_prompt_text(); when it keeps a passage (with its claim
         words), ONE more call asks the agree model the same prompt over the same input (_exception_check), priced like the
         check (its spec joins model_runs). judgment.exception_check.agreement records it: no agree model -> "not-configured"
@@ -1193,9 +1198,9 @@ class Judge:
             elif not dl.can_start():  # too little time left: no call, nothing charged
                 judgment["contradicted_check"] = {"state": js.NOT_RUN_DEADLINE, "model": self.check_model.id}
             else:
-                cc, spec = self._contradicted_check(prep, api_key, timeout=dl.cap(self.check_model.timeout))
+                cc, specs = self._contradicted_check(prep, api_key, timeout=dl.cap(self.check_model.timeout), dl=dl)
                 judgment["contradicted_check"] = cc
-                model_runs.append(spec)  # priced as the exception check: its usage.cost joins the judgment line
+                model_runs.extend(specs)  # priced as the exception check (1.18.0: the retry too): usage.cost joins the line
             finding, reason = js.apply_contradicted_check(finding, reason, judgment["contradicted_check"])
         return {"finding": finding, "reason": reason, "detail": c["detail"], "vars": vars_, "model_runs": model_runs,
                 "raw": raw, "judgment": judgment, "key_rejected": None, "over_cap": None,
@@ -1247,20 +1252,42 @@ class Judge:
             ec["agreement"] = agreement
         return finding, reason, ec, specs
 
-    def _contradicted_check(self, prep, api_key=None, timeout=None):
+    def _contradicted_check(self, prep, api_key=None, timeout=None, dl=None):
         """judge.supports 1.15.0 (fix (a)): ONE chat call to the check model, system = the stage prompt (the cascade's Stage 2
         reader), user = the same masked, datamarked input, max_tokens as Stage 2's; the answer is read by js.stage_judge
-        (js.contradicted_check). (judgment.contradicted_check, the run's spec with its usage.cost). The raw text is hashed and
-        never kept (not in `raw`); only offsets are recorded, never the model's prose."""
+        (js.contradicted_check). (judgment.contradicted_check, [the runs' specs with their usage.cost]). The raw text is
+        hashed and never kept (not in `raw`); only offsets are recorded, never the model's prose.
+        1.18.0: when the answer has quotes of which none verifies (js.contradicted_retry_due), ONE more call to the check
+        model with the same input and max_tokens and system = js.contradicted_retry_prompt_text(); its answer decides and is
+        recorded as contradicted_check.retry (+ model, version), priced as the first call. It is asked only with at least
+        DEADLINE_MIN_START_S left; else retry {"state": "not-run-deadline", "model"}, no call, and the first answer decides.
+        contradicted_check.grounding: js.contradicted_grounding of the deciding answer."""
         spec = self.check_model.for_run()
         kw = {"api_key": api_key} if api_key is not None else {}
-        res = self.backend.chat(spec, js.stage_prompt_text(), prep["input"], timeout=timeout,
-                                max_tokens=max(self.backend.max_tokens, js.CASCADE_MAX_TOKENS), **kw)
+        max_tokens = max(self.backend.max_tokens, js.CASCADE_MAX_TOKENS)
+        res = self.backend.chat(spec, js.stage_prompt_text(), prep["input"], timeout=timeout, max_tokens=max_tokens, **kw)
         text = res.get("text") if res.get("note") is None else None
         chk = js.contradicted_check(text, prep["items"])
         spec.cost_usd = res.get("cost") if api_key is None else None
-        cc = dict({"model": spec.id, "version": res.get("served_model")}, **js.contradicted_record(chk, text))
-        return cc, spec
+        specs, retry, deciding = [spec], None, chk
+        if js.contradicted_retry_due(chk):  # 1.18.0: one retry, never a third call
+            if dl is not None and not dl.can_start():  # too little time left: no call, nothing charged
+                retry = {"state": js.NOT_RUN_DEADLINE, "model": self.check_model.id}
+            else:
+                rspec = self.check_model.for_run()
+                rres = self.backend.chat(rspec, js.contradicted_retry_prompt_text(), prep["input"],
+                                         timeout=dl.cap(self.check_model.timeout) if dl is not None else timeout,
+                                         max_tokens=max_tokens, **kw)
+                rtext = rres.get("text") if rres.get("note") is None else None
+                deciding = js.contradicted_check(rtext, prep["items"])
+                rspec.cost_usd = rres.get("cost") if api_key is None else None
+                retry = dict({"model": rspec.id, "version": rres.get("served_model")},
+                             **js.contradicted_retry_record(deciding, rtext))
+                specs.append(rspec)
+        cc = dict({"model": spec.id, "version": res.get("served_model")},
+                  **js.contradicted_record(chk, text, retry=retry, deciding=deciding, items=prep["items"],
+                                           flags=prep["flags"]))
+        return cc, specs
 
     def _judgment(self, models_rec, runs, agreement, flags, input_sha256, second_question=False, uncovered=None):
         """The record's `judgment`. With the second question (1.2.0): the prompt hash is of the prompt sent (the fixed prompt

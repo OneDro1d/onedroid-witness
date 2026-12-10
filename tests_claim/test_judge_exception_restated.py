@@ -42,8 +42,8 @@ def text_1_11_0(text):
 
 class ExceptionPrompt(unittest.TestCase):
     def test_version(self):
-        self.assertEqual(js.VERSION, "1.17.0")
-        self.assertEqual(js.EXCEPTION_PROMPT_FILE.name, "judge.supports-1.17.0-exceptions.txt")
+        self.assertEqual(js.VERSION, "1.18.0")
+        self.assertEqual(js.EXCEPTION_PROMPT_FILE.name, "judge.supports-1.18.0-exceptions.txt")
 
     def test_the_prompt_is_1_11_0_with_two_changes(self):
         text = js.exception_prompt_text()
@@ -61,7 +61,7 @@ class ExceptionPrompt(unittest.TestCase):
     def test_the_other_prompts_are_1_11_0_byte_for_byte(self):
         d = js.EXCEPTION_PROMPT_FILE.parent
         for suffix, sha in OTHERS_1_11_0.items():
-            p = d / f"judge.supports-1.17.0{suffix}.txt"
+            p = d / f"judge.supports-1.18.0{suffix}.txt"
             self.assertEqual(hashlib.sha256(p.read_bytes()).hexdigest(), sha, p.name)
 
     def test_the_set_has_the_two_restated_rows(self):
