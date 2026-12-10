@@ -299,7 +299,8 @@ class Agreement(unittest.TestCase):
 
     def test_no_agree_model_fails_open(self):
         d = self.decide(js.NO_CHECK)
-        self.assertEqual((d["finding"], d["exception_check"]["agreement"]), ("judged-supports", {"state": "not-configured"}))
+        self.assertEqual((d["finding"], d["exception_check"]["agreement"]),
+                         ("judged-supports", {"state": "agree-not-configured"}))
 
     def test_an_empty_second_answer_fails_open(self):
         d = self.decide(NONE)
@@ -534,7 +535,7 @@ class AgreeNotConfigured(ThroughTheApi):
         self.fake.script(CHECK, fm.content(C_3CEF0751.first))
         out, p = self.call()
         self.assertEqual((p["finding"], p["outcome"]), ("judged-supports", "SUPPORTED"))
-        self.assertEqual(p["judgment"]["exception_check"]["agreement"], {"state": "not-configured"})
+        self.assertEqual(p["judgment"]["exception_check"]["agreement"], {"state": "agree-not-configured"})
         self.assertEqual(self.models_asked(), [JUDGE, CHECK])
 
 
