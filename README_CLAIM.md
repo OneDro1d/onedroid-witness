@@ -3198,3 +3198,19 @@ Secret) is loom-armarium's.
      earlier prompts are 1.15.0's byte for byte, renamed. Tests (RED first): `tests_claim/test_judge_exception_agree.py`
      (the nine 9 Dec records: four public ones verbatim, five private ones synthesised),
      `tests_claim/test_judge_claim_words_floor.py` (the claim-words floor).
+271. **The contradicted check is off by default (judge.supports 1.17.0, library 1.31.0; the owner took #66 out of service
+     until it is revised).** Decision 269's check now runs only when the witness turns it on: `WITNESS_JUDGE_CONTRADICTED_CHECK`
+     (`judge.contradicted_check_from_env`: `on`, `1`, `true`, `yes` -> on; unset, empty, `off`, `0`, `false`, `no` -> off;
+     anything else stops the process), read by `judge.from_env` into `Judge(contradicted_check_on=...)` (default False);
+     the start-up log says which (`judge.contradicted_check_line`). Off, the default everywhere (no manifest in this repo
+     sets it: `k8s/claim-dev.yaml` and `tools/private_render.py` leave it unset), a `judged-contradicted` that no run backs
+     with a verified quote is not sent to a second model: no check call, no `judgment.contradicted_check`, nothing added to
+     the price, and the panel's finding and reason stand, as until 1.14.0. On, decision 269 holds exactly (the code is
+     kept, to be revised and turned on again). Replay: `js.decide(..., contradicted_check_on=False)` by default, so
+     `contra_output` is read only with `contradicted_check_on=True` (the vectors' contradicted-check cases carry
+     `contra_on: true`). Decision 270 (the exception check, claim words, the agree model, the claim-words floor), the
+     cascade, deadlines and the pricing of every other run are unchanged. The limits text is 1.14.0's again (decision
+     269's sentence about a quoting reader does not hold while the check is off). The seven prompts are 1.16.0's byte for
+     byte, renamed. Existing tests of the check (`test_contradicted_check`) run with it on; changed expectation:
+     `test_witness_models.DecisionModels.test_a_contradiction_at_high_confidence` (NOT_SUPPORTED on the vote again).
+     Tests (RED first): `tests_claim/test_contradicted_check_off.py`.

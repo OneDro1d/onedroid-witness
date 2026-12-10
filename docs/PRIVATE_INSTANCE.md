@@ -42,9 +42,9 @@ node CIDRs. Optional: a judge (Secret `claim-witness-openrouter` key `key`, Conf
 `models.json`); without one, checks that need a model answer say so and mechanical checks still run. The render sets
 `WITNESS_JUDGE_CHECK_MODEL` in the claim-witness container's env for you: `--judge-check-model ID` (a plain OpenRouter
 model id, checked by the same rule the witness starts with; default: the model the hosted witness uses, read from
-`k8s/claim-dev.yaml`). Without a check model every decision-model
-contradiction would be withheld: from judge.supports 1.15.0 a contradiction no model quoted stands only when this check model
-quotes the passage, and without it the answer is CANNOT_WITNESS (`contradicted-check-not-configured`). Set with no judge
+`k8s/claim-dev.yaml`). The check model reads exceptions to a supported claim. (judge.supports 1.15.0 and 1.16.0 also sent
+every contradiction no model quoted to this model, and withheld it without one; from 1.17.0 that contradicted check is off
+unless `WITNESS_JUDGE_CONTRADICTED_CHECK=on` is set, which the render does not do.) Set with no judge
 mounted, it changes nothing: judge.supports still answers 503 judge-not-configured. The render also sets
 `WITNESS_JUDGE_AGREE_MODEL`: `--judge-agree-model ID` (a plain OpenRouter model id other than the check model's, checked by
 the same rule; default: the model the hosted witness uses, read from `k8s/claim-dev.yaml`, `openai/gpt-5.6-terra`). From

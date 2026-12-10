@@ -16,8 +16,9 @@ ingress):
                  claim-witness-openrouter (key `key`) and ConfigMap claim-witness-judge-models (key `models.json`); without
                  them it answers 503 judge-not-configured and every other method works. The API container also gets
                  WITNESS_JUDGE_CHECK_MODEL (--judge-check-model ID, a plain OpenRouter id checked by judge.py's own rule;
-                 default: the model k8s/claim-dev.yaml names): from judge.supports 1.15.0 a contradiction no model quoted
-                 stands only when that model quotes the passage, else CANNOT_WITNESS (contradicted-check-not-configured).
+                 default: the model k8s/claim-dev.yaml names), the exception check's model. (judge.supports 1.15.0/1.16.0
+                 also had it re-read every unquoted contradiction; from 1.17.0 that contradicted check is off unless
+                 WITNESS_JUDGE_CONTRADICTED_CHECK=on, which this render does not set.)
                  And WITNESS_JUDGE_AGREE_MODEL (--judge-agree-model ID, checked by the same rule, another id than the
                  check model's; default: the model k8s/claim-dev.yaml names): from judge.supports 1.16.0 an exception the
                  check model keeps narrows a claim only when this model keeps it too. Without an agree model, exceptions

@@ -1,5 +1,8 @@
 """fix (a): a public negative needs a verified contradicting passage (judge.supports 1.15.0, library 1.29.0). Design decided by
 trilix-onedroid-business (msg b35e0194, option B); brief BRIEF-builder.md of 9 Dec 2026.
+judge.supports 1.17.0: the check is off by default (WITNESS_JUDGE_CONTRADICTED_CHECK); every test here turns it on
+(Judge(contradicted_check_on=True), js.decide(..., contradicted_check_on=True), the setting "on") and pins 1.16.0's
+behaviour; the default is pinned in test_contradicted_check_off.
 
 Why: on a plain call (no options.cascade) a judged-contradicted could be concluded from decision-model votes alone. A decision
 model writes no text and gives no quotes, so nothing in the record showed the passage that carries the negative.
@@ -120,6 +123,7 @@ def replay(test, outputs, contra=_ABSENT, assertion=True, require=1, **kw):
     """js.decide over fixed outputs; at RED decide() has no contra_output, which fails the test for that reason."""
     if contra is not _ABSENT:
         kw["contra_output"] = contra
+    kw.setdefault("contradicted_check_on", True)  # 1.17.0: the check is off by default; these tests pin it turned on
     try:
         return js.decide(STATEMENT, assertion, ITEMS, outputs, require, **kw)
     except TypeError as e:
@@ -134,16 +138,16 @@ def outcome(d, assertion=True):
 
 class Versions(unittest.TestCase):
     def test_versions(self):
-        self.assertEqual(js.VERSION, "1.16.0")
-        self.assertEqual(methods.LIBRARY_VERSION, "1.30.0")
-        self.assertEqual(methods.get("judge.supports").version, "1.16.0")
+        self.assertEqual(js.VERSION, "1.17.0")
+        self.assertEqual(methods.LIBRARY_VERSION, "1.31.0")
+        self.assertEqual(methods.get("judge.supports").version, "1.17.0")
 
     def test_the_prompts_are_1_14_0_byte_for_byte_renamed(self):
-        self.assertEqual(sorted(p.name for p in PROMPTS.iterdir()), sorted([f"judge.supports-1.16.0{s}.txt" for s in SHA_1_14_0] + ["judge.supports-1.16.0-exception-words.txt"]))  # 1.16.0 adds one (D135)
+        self.assertEqual(sorted(p.name for p in PROMPTS.iterdir()), sorted([f"judge.supports-1.17.0{s}.txt" for s in SHA_1_14_0] + ["judge.supports-1.17.0-exception-words.txt"]))  # 1.16.0 adds one (D135)
         for suffix, want in SHA_1_14_0.items():
-            p = PROMPTS / f"judge.supports-1.16.0{suffix}.txt"
+            p = PROMPTS / f"judge.supports-1.17.0{suffix}.txt"
             self.assertEqual(hashlib.sha256(p.read_bytes()).hexdigest(), want, p.name)
-        self.assertEqual(js.STAGE_PROMPT_FILE.name, "judge.supports-1.16.0-stage.txt")
+        self.assertEqual(js.STAGE_PROMPT_FILE.name, "judge.supports-1.17.0-stage.txt")
 
     def test_the_new_null_reasons_are_known(self):
         for r in NEW_REASONS + ("judge-deadline", "judges-disagree"):
@@ -159,8 +163,8 @@ class Versions(unittest.TestCase):
     def test_the_limits_stay_true_for_both_kinds(self):
         lim = methods.get("judge.supports").limits
         self.assertIn(f"{round(js.DECISION_THRESHOLD * 100)}% confidence", lim)  # a supports still counts only at 80%
-        self.assertIn("contradict", lim)  # a contradicted is now also read by a model that must quote the passage
-        self.assertIn("quote", lim[lim.index("contradict"):])
+        # 1.17.0: the check is off by default, so the limits no longer say a contradiction needs a quoting reader
+        self.assertNotIn("contradict", lim)
         self.assertLessEqual(len(lim), 400)
 
 
@@ -219,7 +223,7 @@ class Replay(unittest.TestCase):
         self.assertEqual((d["finding"], d["reason"]), (None, "judge-deadline"))
         self.assertEqual(d["contradicted_check"], {"state": "not-run-deadline"})
 
-    def test_f_not_configured_is_the_default(self):
+    def test_f_not_configured_is_the_default(self):  # 1.17.0: with the check turned on (replay's default here)
         for contra in (_ABSENT, js.NO_CHECK):
             d = replay(self, [dec("contradicts")], contra)
             self.assertEqual((d["finding"], d["reason"]), (None, "contradicted-check-not-configured"))
@@ -261,7 +265,8 @@ class Replay(unittest.TestCase):
         c = cases[0]
         try:
             d = js.decide(c["statement"], c["assertion"], c["items"], c["outputs"], c["require"],
-                          check_output=c["check_output"], contra_output=reader("contradicts", [NEG]))
+                          check_output=c["check_output"], contra_output=reader("contradicts", [NEG]),
+                          contradicted_check_on=True)
         except TypeError as e:
             self.fail(f"judge_supports.decide does not take contra_output (judge.supports 1.15.0): {e}")
         for k in ("finding", "reason", "detail", "runs", "injection_flags", "input_sha256", "exception_check"):
@@ -271,7 +276,8 @@ class Replay(unittest.TestCase):
     def test_the_cascade_is_untouched(self):
         co = {"stage1": [dec("contradicts")] * 3, "check": json.dumps({"shows": []})}
         try:
-            d = js.decide(STATEMENT, True, ITEMS, [], 1, cascade_outputs=co, contra_output=js.CHECK_SKIPPED)
+            d = js.decide(STATEMENT, True, ITEMS, [], 1, cascade_outputs=co, contra_output=js.CHECK_SKIPPED,
+                          contradicted_check_on=True)
         except TypeError as e:
             self.fail(f"judge_supports.decide does not take contra_output (judge.supports 1.15.0): {e}")
         self.assertEqual((d["finding"], d["cascade"]["closed_at"]), ("judged-contradicted", "stage1"))
@@ -295,7 +301,7 @@ class _Live:
 
     def judge(self, check=True, deadline_s=judge.DEADLINE_DEFAULT_S):
         return judge.Judge(self.backend, [self.chat_spec, self.dec_spec], check_model=self.check_spec if check else None,
-                           deadline_s=deadline_s)
+                           deadline_s=deadline_s, contradicted_check_on=True)  # 1.17.0: off by default, pinned on here
 
     def jrun(self, j=None, selection=None, require=None, **kw):
         sel = selection or [self.dec_spec]
@@ -387,7 +393,7 @@ class Live(_Live, unittest.TestCase):
         self.assertEqual(r["finding"], "judged-contradicted")
         self.assertEqual([x["body"]["model"] for x in self.fake.model_requests()], [JUDGE])  # pinned: the panel only
         self.assertNotIn("contradicted_check", r["judgment"])
-        self.assertEqual(r["judgment"]["rubric_version"], "1.16.0")
+        self.assertEqual(r["judgment"]["rubric_version"], "1.17.0")
         r = self.jrun(selection=[self.chat_spec, self.dec_spec])  # both vote contradicted, the chat run quotes
         self.assertEqual(r["finding"], "judged-contradicted")
         self.assertEqual(len(self.fake.model_requests()), 1 + 2)
@@ -405,7 +411,7 @@ class Live(_Live, unittest.TestCase):
         self.assertEqual(reqs[0]["body"]["messages"][0]["content"], js.exception_words_prompt_text())
         self.assertEqual(r["judgment"]["exception_check"]["state"], "ok")
         self.assertNotIn("contradicted_check", r["judgment"])
-        self.assertEqual(r["judgment"]["rubric_version"], "1.16.0")
+        self.assertEqual(r["judgment"]["rubric_version"], "1.17.0")
 
 
 class LiveEqualsReplay(_Live, unittest.TestCase):
@@ -459,6 +465,8 @@ class Price(_Live, unittest.TestCase):
 # ================================================================================================== through the API
 
 class Api(pr1.ThroughTheApi):
+    contradicted_check = "on"  # 1.17.0: WITNESS_JUDGE_CONTRADICTED_CHECK, off by default
+
     def call_neg(self, **options):
         return self.call(page=PAGE, statement=STATEMENT, models={"ids": [DECIDER]}, **options)
 
@@ -473,7 +481,7 @@ class Api(pr1.ThroughTheApi):
         self.assertIn("contradicted_check", p["judgment"])
         cc = p["judgment"]["contradicted_check"]
         self.assertEqual((cc["model"], cc["verified"]), (CHECK, [off(NEG)]))
-        self.assertEqual(p["method"]["version"], "1.16.0")
+        self.assertEqual(p["method"]["version"], "1.17.0")
         self.assertEqual(out["price"]["credits"], 13 + 2)
         self.assertEqual([(x["item"], x["credits"]) for x in out["price"]["lines"]], [("judgment", 13), ("run-fee", 2)])
         for prose in PROSE:
@@ -497,6 +505,7 @@ class Api(pr1.ThroughTheApi):
 
 class ApiNotConfigured(pr1.ThroughTheApi):
     check_model = None
+    contradicted_check = "on"  # 1.17.0: WITNESS_JUDGE_CONTRADICTED_CHECK, off by default
 
     def test_f_api_not_configured(self):
         self.fake.script(DECIDER, fake_dec("contradicts"))

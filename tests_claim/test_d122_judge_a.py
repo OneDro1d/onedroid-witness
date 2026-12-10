@@ -235,6 +235,7 @@ MODELS = [{"id": JUDGE, "vendor": "acme", "kind": "chat", "price_factor": 1, "ti
 class ThroughTheApi(unittest.TestCase):
     check_model = CHECK
     agree_model = None  # 1.16.0 (D135): WITNESS_JUDGE_AGREE_MODEL; unset, a kept exception never narrows
+    contradicted_check = None  # 1.17.0: WITNESS_JUDGE_CONTRADICTED_CHECK ("on" / "off"); None = unset, the check is off
 
     def setUp(self):
         self.fake = fm.FakeModels()
@@ -247,6 +248,8 @@ class ThroughTheApi(unittest.TestCase):
             env["WITNESS_JUDGE_CHECK_MODEL"] = self.check_model
         if self.agree_model:
             env["WITNESS_JUDGE_AGREE_MODEL"] = self.agree_model
+        if self.contradicted_check is not None:  # 1.17.0: WITNESS_JUDGE_CONTRADICTED_CHECK; unset = off
+            env["WITNESS_JUDGE_CONTRADICTED_CHECK"] = self.contradicted_check
         self.s = h.Stack(config_overrides={"judge": judge.from_env(env)})
         self.text = fm.visible_of(GOOD_PAGE.encode(), "text/plain")
 
@@ -286,7 +289,7 @@ class AThroughTheApi(ThroughTheApi):
         self.assertEqual(len(ec["raw_output_sha256"]), 64)
         self.assertEqual(ec["prompt_sha256"], js.exception_words_prompt_sha256())  # 1.16.0: the claim-words prompt
         self.assertEqual(ec["agreement"]["state"], "agree")
-        self.assertEqual(p["method"]["version"], "1.16.0")
+        self.assertEqual(p["method"]["version"], "1.17.0")
         req = [r for r in self.fake.chat_requests() if r["body"]["model"] == CHECK]
         self.assertEqual(len(req), 1)
         self.assertEqual(req[0]["body"]["messages"][0]["content"], js.exception_words_prompt_text())
@@ -394,12 +397,12 @@ class CheckNotConfigured(ThroughTheApi):
 
 class Versions(ThroughTheApi):
     def test_versions_and_methods_list(self):
-        self.assertEqual(js.VERSION, "1.16.0")
-        self.assertEqual(methods.LIBRARY_VERSION, "1.30.0")
+        self.assertEqual(js.VERSION, "1.17.0")
+        self.assertEqual(methods.LIBRARY_VERSION, "1.31.0")
         code, m, _ = self.s.call("GET", "/v1/methods", key=None)
         self.assertEqual(code, 200, m)
         entry = [x for x in m["methods"] if x["id"] == "judge.supports"][0]
-        self.assertEqual(entry["version"], "1.16.0")
+        self.assertEqual(entry["version"], "1.17.0")
         self.assertEqual(entry["check_model"], CHECK)
         self.assertEqual(entry["exception_prompt_sha256"], js.exception_prompt_sha256())
 

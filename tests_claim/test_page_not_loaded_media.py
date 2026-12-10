@@ -26,11 +26,11 @@ from tests_claim.helpers import claim, payload_of, request
 LOADED = {"settled_by": "network-idle", "settle_ms": 900}
 DEADLINE = {"settled_by": "deadline", "settle_ms": 10000}
 
-# 1.15.0 (fix (a), test_contradicted_check): the decision-model sentence also says a contradiction needs a quoted passage
+# 1.17.0 (test_contradicted_check_off): 1.14.0's text again; 1.15.0's "a contradiction stands only when a reader model
+# quotes the passage" does not hold while the contradicted check is off (the default)
 LIMITS = ("A language model's reading of the visible text of the evidence. A chat model's reading is kept only with exact "
-          "quotes the witness verified; a decision model gives no quotes: its choice counts only at 80% confidence or more, "
-          "and a contradiction stands only when a reader model quotes the passage. It is not proof that the statement is "
-          "true, and another model may read the evidence differently.")
+          "quotes the witness verified; a decision model gives no quotes, and its choice counts only at 80% confidence or "
+          "more. It is not proof that the statement is true, and another model may read the evidence differently.")
 
 
 def manifest(media_type, render=LOADED):
@@ -156,7 +156,7 @@ class Record(unittest.TestCase):
         self.assertEqual(len(self.fake.chat_requests()), 1, "the model is asked")
         self.assertNotEqual(p["reason"], "page-not-loaded")
         self.assertNotIn("page_not_loaded", p["detail"])
-        self.assertEqual(p["method"]["version"], "1.16.0")
+        self.assertEqual(p["method"]["version"], "1.17.0")
         self.assertEqual(p["limits"], LIMITS)
 
     def test_the_same_text_served_as_html_is_still_page_not_loaded(self):
