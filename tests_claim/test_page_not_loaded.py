@@ -108,14 +108,14 @@ class Decision(unittest.TestCase):
                 schemas._detail({"page_not_loaded": bad})
 
     def test_versions_and_reason(self):
-        self.assertEqual(js.VERSION, "1.15.0")
-        self.assertEqual(methods.LIBRARY_VERSION, "1.29.0")
+        self.assertEqual(js.VERSION, "1.16.0")
+        self.assertEqual(methods.LIBRARY_VERSION, "1.30.0")
         self.assertIn("page-not-loaded", schemas.NULL_REASONS)
         self.assertEqual(js.PAGE_NOT_LOADED, "page-not-loaded")
         for f in (js.PROMPT_FILE, js.SECOND_QUESTION_FILE, js.EXCEPTION_PROMPT_FILE, js.STAGE_PROMPT_FILE,
                   js.OTHERS_PROMPT_FILE, js.SHOWS_PROMPT_FILE):
             self.assertTrue(f.is_file(), f)
-            self.assertIn("1.15.0", f.name)
+            self.assertIn("1.16.0", f.name)
 
     def test_prompts_are_1_6_0_byte_for_byte(self):
         # only the method's pre-check changes: what a model is asked does not (sha256 of the 1.6.0 files at main 2cc7807)
@@ -130,7 +130,7 @@ class Decision(unittest.TestCase):
         from tests_claim.test_judge_exception_context import SENTENCE
         from tests_claim.test_judge_exception_restated import text_1_11_0
         for suffix, sha in old.items():
-            f = js.PROMPT_FILE.parent / f"judge.supports-1.15.0{suffix}.txt"
+            f = js.PROMPT_FILE.parent / f"judge.supports-1.16.0{suffix}.txt"
             self.assertTrue(f.is_file(), f)
             data = f.read_bytes()
             if suffix == "-exceptions":
@@ -177,7 +177,7 @@ class Record(unittest.TestCase):
         self.assertEqual(p["detail"]["page_not_loaded"], [{"source": 0, "why": "settle-deadline"}])
         self.assertEqual(self.fake.chat_requests(), [], "no model is asked")
         self.assertEqual(out["price"]["lines"], [{"item": "run-fee", "credits": 2}])  # a stop before any model
-        self.assertEqual(p["method"]["version"], "1.15.0")
+        self.assertEqual(p["method"]["version"], "1.16.0")
 
     def test_unfilled_template_is_page_not_loaded(self):
         html = (b"<html><body><h1>Downloads</h1><p>Total downloads: {{ stats.downloads }}</p>"

@@ -159,6 +159,25 @@ The witness's model backend (claim_witness/judge.py) calls the models; everythin
      decide(..., contra_output=<raw text or None>) replays it; contra_output CHECK_SKIPPED, CHECK_DEADLINE and NO_CHECK (the
      default, as check_output) replay the three states that asked nothing. A contradicted backed by a chat run's verified
      quote asks no check; supports, silent and the cascade are unchanged. The prompts are 1.14.0's byte for byte, renamed.
+ 25. an exception names the claim words it limits, and two models must agree on it (method 1.16.0, library 1.30.0, D135,
+     Michal "135 A", trilix gates): 1.13.0's word lists let almost every passage "narrow" (a capitalised chain name in a
+     headline, "only" beside a restated claim), so true claims came out NOT_SUPPORTED (7 of 9 measured on 9 Dec). On a plain
+     call the check model is asked EXCEPTION_WORDS_PROMPT_FILE (the exception prompt with claim_words, the words of the
+     STATEMENT the passage limits, in place of what_it_limits); the cascade's Stage 1 check keeps EXCEPTION_PROMPT_FILE.
+     exception_check: a verified passage that exception_narrows drops is dropped as before (menu, provenance and
+     no-narrowing-mark are a pre-filter now: they can drop a passage, never make one narrow); one that passes is kept only
+     when its claim_words are a verbatim span of the statement (claim_words_span, statement_text and find_quote, as the
+     second question's facts are matched), else dropped with why no-claim-words or claim-words-not-in-statement; a kept
+     passage carries claim {start, end, words}. When the check keeps a passage, ONE more call asks the agree model
+     (WITNESS_JUDGE_AGREE_MODEL, another model than the check model) the same prompt over the same input, read by the same
+     exception_check; exception_agreement confirms a kept passage when the agree model kept one of the same source whose
+     span overlaps it AND whose claim words overlap its claim words. apply_exception_check: agree -> judged-partly-supported;
+     disagree (the agree model answered and confirmed none) or not-configured (no agree model) -> the judge's finding
+     stands (fail open); skipped (the agree model's maker is the writer's) -> exception-check-skipped; failed or
+     not-run-deadline -> exception-check-failed. exception_check.agreement records the state, the agree model's kept
+     passages with their claim words and the confirmed ones (agreement_record; not-asked when the check kept nothing, and
+     then no second call is made). decide(..., agree_output=...) replays it (NO_CHECK, CHECK_SKIPPED, CHECK_DEADLINE as
+     check_output). The six earlier prompts are 1.15.0's byte for byte, renamed.
 """
 import hashlib
 import html.parser
@@ -171,10 +190,14 @@ import zlib
 
 from . import canon
 
-VERSION = "1.15.0"
+VERSION = "1.16.0"
 PROMPT_FILE = pathlib.Path(__file__).resolve().parent / "prompts" / f"judge.supports-{VERSION}.txt"
 SECOND_QUESTION_FILE = pathlib.Path(__file__).resolve().parent / "prompts" / f"judge.supports-{VERSION}-second-question.txt"
+# the cascade's Stage 1 check prompt (the measured D116/D119/D120 EXC text); the plain check asks EXCEPTION_WORDS_PROMPT_FILE
 EXCEPTION_PROMPT_FILE = pathlib.Path(__file__).resolve().parent / "prompts" / f"judge.supports-{VERSION}-exceptions.txt"
+# 1.16.0 (D135): the plain exception check's prompt, asked of the check model and of the agree model: each passage with the
+# claim words it limits
+EXCEPTION_WORDS_PROMPT_FILE = pathlib.Path(__file__).resolve().parent / "prompts" / f"judge.supports-{VERSION}-exception-words.txt"
 # 1.4.0 (the cascade): the measured D119 STAGE_TASK, OTHERS and D116 SHOWS texts, byte for byte
 STAGE_PROMPT_FILE = pathlib.Path(__file__).resolve().parent / "prompts" / f"judge.supports-{VERSION}-stage.txt"
 OTHERS_PROMPT_FILE = pathlib.Path(__file__).resolve().parent / "prompts" / f"judge.supports-{VERSION}-others.txt"
@@ -213,6 +236,17 @@ def exception_prompt_text():
 
 def exception_prompt_sha256():
     return hashlib.sha256(EXCEPTION_PROMPT_FILE.read_bytes()).hexdigest()
+
+
+def exception_words_prompt_text():
+    """The plain exception check's system prompt (1.16.0, D135): the 1.12.0 exception prompt with each passage's claim_words
+    (the words of the STATEMENT it limits, copied exactly) in place of what_it_limits. Asked of the check model and, when the
+    check model keeps a passage, of the agree model."""
+    return EXCEPTION_WORDS_PROMPT_FILE.read_bytes().decode("utf-8")
+
+
+def exception_words_prompt_sha256():
+    return hashlib.sha256(EXCEPTION_WORDS_PROMPT_FILE.read_bytes()).hexdigest()
 
 
 def _file_text(path):
@@ -1411,20 +1445,44 @@ def exception_check_applies(finding, assertion):
     return finding == "judged-supports" and assertion is True
 
 
+NO_CLAIM_WORDS = "no-claim-words"  # 1.16.0: the exception names no claim words (missing, empty, not a string)
+WORDS_NOT_IN_STATEMENT = "claim-words-not-in-statement"  # 1.16.0: its claim words are not a verbatim span of the statement
+
+
+def claim_words_span(words, statement):
+    """1.16.0 (D135): (start, end) of an exception's claim words in the statement (statement_text, canon/1 normalised), found
+    as find_quote finds a quote (the datamark read as a space, a line break as a space), with at least MIN_QUOTE_CHARS
+    non-space characters; else None. The facts of the second question (facts_of) are matched the same way."""
+    if not isinstance(words, str):
+        return None
+    st = statement_text(statement)
+    span = find_quote(words, st)
+    return span if span is not None and _enough(st[span[0]:span[1]]) else None
+
+
 def exception_check(text, items, statement):
-    """The check's answer (1.3.0): {state: "ok" | "failed", verified: [{source, start, end}], rejected, dropped}. `exceptions`
-    must be a list of objects in the first JSON object of the answer; anything else (no answer, empty, unparseable, another
-    shape) is failed. Each exception is a quote ({source, text}) verified by verify_quotes over the masked items; one lying
-    wholly in reliance lines is dropped. 1.13.0: a verified passage that does not narrow the claim (exception_narrows) moves to
-    `dropped` as {source, start, end, why}. Only offsets are kept, never the model's prose."""
+    """The check's answer (1.3.0): {state: "ok" | "failed", verified: [{source, start, end, claim}], rejected, dropped}.
+    `exceptions` must be a list of objects in the first JSON object of the answer; anything else (no answer, empty,
+    unparseable, another shape) is failed. Each exception is a quote ({source, text}) verified as verify_quotes verifies one
+    over the masked items (at most MAX_QUOTES are read, the rest rejected); one lying wholly in reliance lines is dropped.
+    1.13.0: a verified passage that exception_narrows drops (menu, provenance, no-narrowing-mark: a pre-filter since 1.16.0)
+    moves to `dropped` as {source, start, end, why}. 1.16.0 (D135): a passage that passes the pre-filter is kept only with its
+    claim words: the exception's `claim_words`, a verbatim span of the statement (claim_words_span); kept, it carries
+    claim {start, end, words} (offsets into statement_text, and those words, which are the statement's own); without them it
+    is dropped with why no-claim-words or claim-words-not-in-statement. The same passage with the same claim words is kept
+    once. Only offsets and statement words are kept, never the model's prose."""
     obj = first_object(text) if isinstance(text, str) and text.strip() else None
     exc = obj.get("exceptions") if isinstance(obj, dict) else None
     if not isinstance(exc, list) or not all(isinstance(e, dict) for e in exc):
         return {"state": "failed", "verified": [], "rejected": 0, "dropped": []}
-    quotes = [{k: e[k] for k in ("source", "start", "end", "text") if k in e} for e in exc]
-    ok, rejected = verify_quotes(quotes, items)
-    kept, dropped, english = [], [], {}
-    for q in ok:
+    st = statement_text(statement)
+    kept, dropped, english, rejected = [], [], {}, max(0, len(exc) - MAX_QUOTES)
+    for e in exc[:MAX_QUOTES]:
+        ok, rej = verify_quotes([{k: e[k] for k in ("source", "start", "end", "text") if k in e}], items)
+        rejected += rej
+        if not ok:
+            continue
+        q = ok[0]
         if _in_reliance_lines(q, items):
             continue
         vis = items[q["source"]]["visible"]
@@ -1432,24 +1490,81 @@ def exception_check(text, items, statement):
             english[q["source"]] = is_english(vis)
         why = exception_narrows(vis, q["start"], q["end"], statement, english[q["source"]])
         if why is None:
-            kept.append(q)
-        else:
-            dropped.append(dict(q, why=why))
+            words = e.get("claim_words")
+            span = claim_words_span(words, statement)
+            if span is None:
+                why = NO_CLAIM_WORDS if not isinstance(words, str) or not words.strip() else WORDS_NOT_IN_STATEMENT
+        if why is not None:
+            d = dict(q, why=why)
+            if d not in dropped:
+                dropped.append(d)
+            continue
+        k = dict(q, claim={"start": span[0], "end": span[1], "words": st[span[0]:span[1]]})
+        if k not in kept:
+            kept.append(k)
     return {"state": "ok", "verified": kept, "rejected": rejected, "dropped": dropped}
 
 
-def apply_exception_check(finding, reason, check):
+# 1.16.0 (D135): the second check. agreement.state: "agree" (a kept passage of the check model and one of the agree model
+# overlap AND their claim words overlap) -> PARTLY; "disagree" (the agree model answered and confirmed none) and
+# "not-configured" (no agree model) -> the judge's finding stands (fail open); "skipped" (the agree model's maker is the
+# writer's) -> no finding, exception-check-skipped; "failed" (no answer, or not of the shape) and "not-run-deadline" -> no
+# finding, exception-check-failed; "not-asked" (the check model kept no passage: no second call) -> the finding stands.
+AGREE_STATES = ("agree", "disagree", "not-configured", "skipped", "failed", NOT_RUN_DEADLINE, "not-asked")
+
+
+def _overlap(a, b):
+    return a[0] < b[1] and b[0] < a[1]
+
+
+def exception_agreement(first, second):
+    """1.16.0 (D135): the passages of the check model's answer (`first`, exception_check's) that the agree model's answer
+    (`second`, exception_check's) confirms: same source, overlapping passage spans, and overlapping claim-word spans of the
+    statement. {"state": "agree" | "disagree" | "failed", "agreed": [first's entries confirmed]}; a failed second answer is
+    "failed" (nothing agreed)."""
+    if second["state"] != "ok":
+        return {"state": "failed", "agreed": []}
+    agreed = [a for a in first["verified"] if any(
+        b["source"] == a["source"] and _overlap((a["start"], a["end"]), (b["start"], b["end"])) and
+        _overlap((a["claim"]["start"], a["claim"]["end"]), (b["claim"]["start"], b["claim"]["end"]))
+        for b in second["verified"])]
+    return {"state": "agree" if agreed else "disagree", "agreed": agreed}
+
+
+def apply_exception_check(finding, reason, check, agreement=None):
     """(finding, reason) after the check: skipped (1.5.0) -> (None, exception-check-skipped); failed, or not run before the
-    deadline (1.6.0, not-run-deadline) -> (None, exception-check-failed); a verified passage -> PARTLY; else unchanged."""
+    deadline (1.6.0, not-run-deadline) -> (None, exception-check-failed); no verified passage -> unchanged. 1.16.0 (D135): a
+    verified passage narrows only when the agree model agreed on it (`agreement` state "agree" -> PARTLY); "disagree" and
+    "not-configured" leave the finding (fail open); "skipped" -> (None, exception-check-skipped); "failed" and
+    "not-run-deadline" -> (None, exception-check-failed). A verified passage with no agreement given is "not-configured"."""
     if check["state"] == "skipped":
         return None, EXCEPTION_SKIPPED
     if check["state"] == NOT_RUN_DEADLINE:
         return None, EXCEPTION_FAILED
     if check["state"] != "ok":
         return None, EXCEPTION_FAILED
-    if check["verified"]:
+    if not check["verified"]:
+        return finding, reason
+    state = (agreement or {}).get("state", "not-configured")
+    if state == "agree":
         return PARTLY, PARTLY
+    if state == "skipped":
+        return None, EXCEPTION_SKIPPED
+    if state in ("failed", NOT_RUN_DEADLINE):
+        return None, EXCEPTION_FAILED
     return finding, reason
+
+
+def agreement_record(state, second=None, agreed=(), text=None):
+    """judgment.exception_check.agreement (1.16.0): {state} for a second check that was not asked or never answered (the
+    witness adds the agree model's id where one is configured), else {state, prompt_sha256, raw_output_sha256, verified,
+    rejected, dropped, agreed}: the agree model's kept passages with their claim words, and which of the check model's were
+    confirmed. Offsets, statement words and hashes only, never the model's prose."""
+    rec = {"state": state}
+    if second is not None:
+        rec.update(prompt_sha256=exception_words_prompt_sha256(), raw_output_sha256=_sha(text),
+                   verified=second["verified"], rejected=second["rejected"], dropped=second["dropped"], agreed=list(agreed))
+    return rec
 
 
 # ------------------------------------------------------------------------------------------------------------- contradicted check
@@ -1743,7 +1858,7 @@ def _decide_cascade(statement, assertion, items, cascade_outputs):
 
 
 def decide(statement, assertion, items, outputs, require, second_question=False, check_output=NO_CHECK, cascade_outputs=None,
-           contra_output=NO_CHECK):
+           contra_output=NO_CHECK, agree_output=NO_CHECK):
     """The whole decision over fixed model outputs (raw texts of chat models, a decision model's `answers` object, or None for
     a run that gave none), as the vectors replay it. With the second question (1.2.0) the answer also has `uncovered`.
     1.3.0: the items are masked (prepare) and the runs are judged against the masked items. `check_output` is the exception
@@ -1761,7 +1876,13 @@ def decide(statement, assertion, items, outputs, require, second_question=False,
     default: no check model configured), CHECK_SKIPPED and CHECK_DEADLINE replay the states that asked nothing. Where the
     check applies (contradicted_check_applies) the answer carries `contradicted_check`: {"state": "not-configured" |
     "skipped" | "not-run-deadline"}, else contradicted_record's, and the finding is apply_contradicted_check's. Not read with
-    cascade_outputs."""
+    cascade_outputs.
+    1.16.0 (D135): `check_output` is read by exception_check with claim words (the check model was asked
+    exception_words_prompt_text), and `agree_output` is the agree model's raw answer to the same prompt (a str, or None for
+    one that gave none), read only when the check kept a passage; NO_CHECK (the default: no agree model configured),
+    CHECK_SKIPPED (its maker is the writer's) and CHECK_DEADLINE replay the states that asked nothing. exception_check then
+    carries `agreement` (agreement_record; {"state": "not-asked"} when the check kept no passage) and the finding is
+    apply_exception_check's with that agreement."""
     if cascade_outputs is not None:
         return _decide_cascade(statement, assertion, items, cascade_outputs)
     prep = prepare(statement, assertion, items)
@@ -1791,11 +1912,27 @@ def decide(statement, assertion, items, outputs, require, second_question=False,
             finding, reason = apply_exception_check(finding, reason, {"state": NOT_RUN_DEADLINE, "verified": [], "rejected": 0})
         else:
             chk = exception_check(check_output, items, statement)
-            finding, reason = apply_exception_check(finding, reason, chk)
-            ec = {"state": chk["state"], "prompt_sha256": exception_prompt_sha256(),
+            agreement = None
+            if chk["state"] == "ok" and chk["verified"]:  # 1.16.0: the second check
+                if agree_output is NO_CHECK:
+                    agreement = agreement_record("not-configured")
+                elif agree_output is CHECK_SKIPPED:
+                    agreement = agreement_record("skipped")
+                elif agree_output is CHECK_DEADLINE:
+                    agreement = agreement_record(NOT_RUN_DEADLINE)
+                else:
+                    second = exception_check(agree_output, items, statement)
+                    a = exception_agreement(chk, second)
+                    agreement = agreement_record(a["state"], second, a["agreed"], agree_output)
+            elif chk["state"] == "ok":
+                agreement = agreement_record("not-asked")
+            finding, reason = apply_exception_check(finding, reason, chk, agreement)
+            ec = {"state": chk["state"], "prompt_sha256": exception_words_prompt_sha256(),
                   "raw_output_sha256": hashlib.sha256(check_output.encode("utf-8")).hexdigest()
                   if isinstance(check_output, str) and check_output else None,
                   "verified": chk["verified"], "rejected": chk["rejected"], "dropped": chk["dropped"]}
+            if agreement is not None:
+                ec["agreement"] = agreement
     cc = None
     if contradicted_check_applies(finding, runs):  # 1.15.0
         if contra_output is NO_CHECK:

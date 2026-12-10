@@ -768,8 +768,11 @@ def item_of(entry):
 
 
 class Judge:
-    def __init__(self, backend, models, check_model=None, cascade=None, deadline_s=DEADLINE_DEFAULT_S):
+    def __init__(self, backend, models, check_model=None, cascade=None, deadline_s=DEADLINE_DEFAULT_S, agree_model=None):
         self.backend, self.models = backend, list(models)
+        # judge.supports 1.16.0 (D135): the agree model, an unlisted chat ModelSpec (another model than the check model), or
+        # None: a passage the check model keeps then never narrows (exception_check.agreement {"state": "not-configured"})
+        self.agree_model = agree_model
         # judge.supports 1.6.0: the seconds one judge.supports call may take from its first model call (Deadline)
         self.deadline_s = deadline_s
         # judge.supports 1.3.0 (D122, option A): the exception check's model, an unlisted chat ModelSpec, or None (no check:
@@ -985,7 +988,7 @@ class Judge:
         return estimate_credits(spec.pricing, tokens, self.max_tokens_for(second_question), min_run=floor, run_fee=fee)
 
     def run(self, statement, assertion, objects, count, require, api_key=None, selection=None, max_credits=CAP_DEFAULT,
-            pl=None, second_question=False, fallback=(), skip_check=False, images=None):
+            pl=None, second_question=False, fallback=(), skip_check=False, images=None, skip_agree=False):
         """One judgment over evidence entries, each an object (bytes, media_type) or an observation as method evidence
         ({"kind": "observation", "files": {...}}: its text.canonical.txt and hidden-nodes.json, SPEC §5.2):
         {finding, reason, detail, vars, judgment, raw, model_runs, key_rejected, over_cap}. `raw` holds each run's (spec,
@@ -1020,7 +1023,13 @@ class Judge:
         js.contradicted_check_applies) gets one stage-prompt call to the check model (_contradicted_check), recorded as
         judgment.contradicted_check and priced like the exception check; without a check model it is {"state":
         "not-configured"}, with `skip_check` {"state": "skipped", "model"} (no call), and when it cannot start before the
-        deadline {"state": "not-run-deadline", "model"} (no call); the finding is js.apply_contradicted_check's."""
+        deadline {"state": "not-run-deadline", "model"} (no call); the finding is js.apply_contradicted_check's.
+        1.16.0 (D135): the exception check asks js.exception_words_prompt_text(); when it keeps a passage (with its claim
+        words), ONE more call asks the agree model the same prompt over the same input (_exception_check), priced like the
+        check (its spec joins model_runs). judgment.exception_check.agreement records it: no agree model -> "not-configured"
+        (fail open); `skip_agree` (the service sets it when the agree model's maker is the writer's) -> "skipped", no call;
+        less than DEADLINE_MIN_START_S left -> "not-run-deadline", no call; else agree / disagree / failed with the agree
+        model's kept passages. The finding is js.apply_exception_check's with that agreement."""
         vars_ = {"statement": statement}
         saw_image = []
         dl = Deadline(self.deadline_s)
@@ -1157,10 +1166,11 @@ class Judge:
                 finding, reason = js.apply_exception_check(finding, reason,
                                                            {"state": js.NOT_RUN_DEADLINE, "verified": [], "rejected": 0})
             else:
-                finding, reason, ec, spec = self._exception_check(prep, finding, reason, statement, api_key,
-                                                                  timeout=dl.cap(self.check_model.timeout))
+                finding, reason, ec, specs = self._exception_check(prep, finding, reason, statement, api_key,
+                                                                   timeout=dl.cap(self.check_model.timeout), dl=dl,
+                                                                   skip_agree=skip_agree)
                 judgment["exception_check"] = ec
-                model_runs.append(spec)
+                model_runs.extend(specs)
         elif js.contradicted_check_applies(finding, runs):  # 1.15.0 (fix (a)): a negative needs a verified passage
             if self.check_model is None:
                 judgment["contradicted_check"] = {"state": "not-configured"}
@@ -1177,24 +1187,51 @@ class Judge:
                 "raw": raw, "judgment": judgment, "key_rejected": None, "over_cap": None,
                 "saw_image": list(dict.fromkeys(saw_image))}
 
-    def _exception_check(self, prep, finding, reason, statement, api_key=None, timeout=None):
+    def _exception_check(self, prep, finding, reason, statement, api_key=None, timeout=None, dl=None, skip_agree=False):
         """Option A (judge.supports 1.3.0, D122): ONE chat call to the check model, system = the exception prompt, user = the
-        same masked, datamarked input. (finding, reason, judgment.exception_check, the run's spec with its usage.cost). The
-        answer's raw text is hashed and never kept (not in `raw`, so never in the 24 h judge-output store); only offsets are
-        recorded, never the model's prose. 1.13.0: a verified passage that does not narrow the statement is recorded in
-        `dropped` with why, and does not count."""
+        same masked, datamarked input. (finding, reason, judgment.exception_check, [the runs' specs with their usage.cost]).
+        The answer's raw text is hashed and never kept (not in `raw`, so never in the 24 h judge-output store); only offsets
+        are recorded, never the model's prose. 1.13.0: a verified passage that does not narrow the statement is recorded in
+        `dropped` with why, and does not count. 1.16.0 (D135): the prompt is js.exception_words_prompt_text() and a kept
+        passage carries its claim words; when the check keeps one, the agree model is asked the same prompt over the same
+        input (at most one more call, whatever the number of passages), and exception_check.agreement says what it found
+        (js.agreement_record, plus the agree model's id and version); the finding is js.apply_exception_check's with it."""
         spec = self.check_model.for_run()
         kw = {"api_key": api_key} if api_key is not None else {}
-        res = self.backend.chat(spec, js.exception_prompt_text(), prep["input"], timeout=timeout, **kw)
+        res = self.backend.chat(spec, js.exception_words_prompt_text(), prep["input"], timeout=timeout, **kw)
         text = res.get("text") if res.get("note") is None else None
         chk = js.exception_check(text, prep["items"], statement)
-        finding, reason = js.apply_exception_check(finding, reason, chk)
         spec.cost_usd = res.get("cost") if api_key is None else None
+        specs, agreement = [spec], None
+        if chk["state"] == "ok" and chk["verified"]:
+            am = self.agree_model
+            if am is None:
+                agreement = js.agreement_record("not-configured")
+            elif skip_agree:  # the exception check's writer rule: no call, nothing charged
+                agreement = dict(js.agreement_record("skipped"), model=am.id)
+            elif dl is not None and not dl.can_start():  # too little time left: no call, nothing charged
+                agreement = dict(js.agreement_record(js.NOT_RUN_DEADLINE), model=am.id)
+            else:
+                aspec = am.for_run()
+                ares = self.backend.chat(aspec, js.exception_words_prompt_text(), prep["input"],
+                                         timeout=dl.cap(am.timeout) if dl is not None else None, **kw)
+                atext = ares.get("text") if ares.get("note") is None else None
+                second = js.exception_check(atext, prep["items"], statement)
+                a = js.exception_agreement(chk, second)
+                aspec.cost_usd = ares.get("cost") if api_key is None else None
+                agreement = dict(js.agreement_record(a["state"], second, a["agreed"], atext), model=aspec.id,
+                                 version=ares.get("served_model"))
+                specs.append(aspec)
+        elif chk["state"] == "ok":
+            agreement = js.agreement_record("not-asked")
+        finding, reason = js.apply_exception_check(finding, reason, chk, agreement)
         ec = {"state": chk["state"], "model": spec.id, "version": res.get("served_model"),
-              "prompt_sha256": js.exception_prompt_sha256(),
+              "prompt_sha256": js.exception_words_prompt_sha256(),
               "raw_output_sha256": hashlib.sha256(text.encode("utf-8")).hexdigest() if text else None,
               "verified": chk["verified"], "rejected": chk["rejected"], "dropped": chk["dropped"]}
-        return finding, reason, ec, spec
+        if agreement is not None:
+            ec["agreement"] = agreement
+        return finding, reason, ec, specs
 
     def _contradicted_check(self, prep, api_key=None, timeout=None):
         """judge.supports 1.15.0 (fix (a)): ONE chat call to the check model, system = the stage prompt (the cascade's Stage 2
@@ -1253,8 +1290,9 @@ def from_env(env, log=None):
                           catalogue_url=(env.get("WITNESS_JUDGE_CATALOGUE_URL") or "").strip() or None)
     except ValueError as e:
         raise SystemExit(str(e)) from None
-    return Judge(backend, models, check_model=check_model_from_env(env), cascade=cascade_from_env(env),
-                 deadline_s=deadline_from_env(env))
+    check_model = check_model_from_env(env)
+    return Judge(backend, models, check_model=check_model, cascade=cascade_from_env(env),
+                 deadline_s=deadline_from_env(env), agree_model=agree_model_from_env(env, check_model))
 
 
 CASCADE_KEYS = {"stage1", "stage2", "stage3"}
@@ -1304,6 +1342,31 @@ def check_model_from_env(env):
     except ValueError as e:
         raise SystemExit(f"WITNESS_JUDGE_CHECK_MODEL: {e}") from None
     return ModelSpec(mid, mid.split("/", 1)[0], None, UNLISTED_TIMEOUT, kind="chat", listed=False)
+
+
+def agree_model_from_env(env, check_model=None):
+    """WITNESS_JUDGE_AGREE_MODEL (judge.supports 1.16.0, D135): the model that must agree with the check model before an
+    exception narrows a claim, a plain OpenRouter model id checked as WITNESS_JUDGE_CHECK_MODEL is (the process stops on a
+    router, alias, variant or free tier), as an unlisted chat ModelSpec; None when unset (a kept exception then never
+    narrows: agreement not-configured). The same id as the check model stops the process: at temperature 0 a second call
+    to the same model is the same reading, not a second one."""
+    mid = (env.get("WITNESS_JUDGE_AGREE_MODEL") or "").strip()
+    if not mid:
+        return None
+    try:
+        check_unlisted_id(mid)
+    except ValueError as e:
+        raise SystemExit(f"WITNESS_JUDGE_AGREE_MODEL: {e}") from None
+    if check_model is not None and mid == check_model.id:
+        raise SystemExit("WITNESS_JUDGE_AGREE_MODEL: the same model as WITNESS_JUDGE_CHECK_MODEL; name another model")
+    return ModelSpec(mid, mid.split("/", 1)[0], None, UNLISTED_TIMEOUT, kind="chat", listed=False)
+
+
+def agree_model_line(spec):
+    """The start-up line naming the agree model (judge.supports 1.16.0): unset says what that means."""
+    if spec is None:
+        return "claim-witness: judge.supports: no agree model configured (an exception never narrows a claim)"
+    return "claim-witness: judge.supports: exception agree model " + spec.id
 
 
 def deadline_line(deadline_s):

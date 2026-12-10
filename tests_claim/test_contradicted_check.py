@@ -134,16 +134,16 @@ def outcome(d, assertion=True):
 
 class Versions(unittest.TestCase):
     def test_versions(self):
-        self.assertEqual(js.VERSION, "1.15.0")
-        self.assertEqual(methods.LIBRARY_VERSION, "1.29.0")
-        self.assertEqual(methods.get("judge.supports").version, "1.15.0")
+        self.assertEqual(js.VERSION, "1.16.0")
+        self.assertEqual(methods.LIBRARY_VERSION, "1.30.0")
+        self.assertEqual(methods.get("judge.supports").version, "1.16.0")
 
     def test_the_prompts_are_1_14_0_byte_for_byte_renamed(self):
-        self.assertEqual(sorted(p.name for p in PROMPTS.iterdir()), sorted(f"judge.supports-1.15.0{s}.txt" for s in SHA_1_14_0))
+        self.assertEqual(sorted(p.name for p in PROMPTS.iterdir()), sorted([f"judge.supports-1.16.0{s}.txt" for s in SHA_1_14_0] + ["judge.supports-1.16.0-exception-words.txt"]))  # 1.16.0 adds one (D135)
         for suffix, want in SHA_1_14_0.items():
-            p = PROMPTS / f"judge.supports-1.15.0{suffix}.txt"
+            p = PROMPTS / f"judge.supports-1.16.0{suffix}.txt"
             self.assertEqual(hashlib.sha256(p.read_bytes()).hexdigest(), want, p.name)
-        self.assertEqual(js.STAGE_PROMPT_FILE.name, "judge.supports-1.15.0-stage.txt")
+        self.assertEqual(js.STAGE_PROMPT_FILE.name, "judge.supports-1.16.0-stage.txt")
 
     def test_the_new_null_reasons_are_known(self):
         for r in NEW_REASONS + ("judge-deadline", "judges-disagree"):
@@ -387,7 +387,7 @@ class Live(_Live, unittest.TestCase):
         self.assertEqual(r["finding"], "judged-contradicted")
         self.assertEqual([x["body"]["model"] for x in self.fake.model_requests()], [JUDGE])  # pinned: the panel only
         self.assertNotIn("contradicted_check", r["judgment"])
-        self.assertEqual(r["judgment"]["rubric_version"], "1.15.0")
+        self.assertEqual(r["judgment"]["rubric_version"], "1.16.0")
         r = self.jrun(selection=[self.chat_spec, self.dec_spec])  # both vote contradicted, the chat run quotes
         self.assertEqual(r["finding"], "judged-contradicted")
         self.assertEqual(len(self.fake.model_requests()), 1 + 2)
@@ -404,7 +404,7 @@ class Live(_Live, unittest.TestCase):
         self.assertEqual(reqs[0]["body"]["messages"][0]["content"], js.exception_prompt_text())
         self.assertEqual(r["judgment"]["exception_check"]["state"], "ok")
         self.assertNotIn("contradicted_check", r["judgment"])
-        self.assertEqual(r["judgment"]["rubric_version"], "1.15.0")
+        self.assertEqual(r["judgment"]["rubric_version"], "1.16.0")
 
 
 class LiveEqualsReplay(_Live, unittest.TestCase):
@@ -472,7 +472,7 @@ class Api(pr1.ThroughTheApi):
         self.assertIn("contradicted_check", p["judgment"])
         cc = p["judgment"]["contradicted_check"]
         self.assertEqual((cc["model"], cc["verified"]), (CHECK, [off(NEG)]))
-        self.assertEqual(p["method"]["version"], "1.15.0")
+        self.assertEqual(p["method"]["version"], "1.16.0")
         self.assertEqual(out["price"]["credits"], 13 + 2)
         self.assertEqual([(x["item"], x["credits"]) for x in out["price"]["lines"]], [("judgment", 13), ("run-fee", 2)])
         for prose in PROSE:

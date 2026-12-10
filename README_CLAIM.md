@@ -3153,3 +3153,35 @@ Secret) is loom-armarium's.
      The prompts are 1.14.0's byte for byte, renamed. Changed expectation: `test_witness_models.DecisionModels.
      test_a_contradiction_at_high_confidence` (no check model configured: now no finding, `contradicted-check-not-
      configured`). Tests (RED first): `tests_claim/test_contradicted_check.py`.
+270. **An exception names the claim words it limits, and two models must agree on it (judge.supports 1.16.0, library 1.30.0;
+     D135, Michal "135 A", Slack C0C2V4LADEK 1796890335.885129; trilix gates).** Decision 264's word lists kept a verified
+     exception passage whenever its sentence held any `NARROW_MARKS` word or a capitalised name the statement lacks, so
+     almost every passage "narrowed": a chain name in a headline, "only" beside a restated claim. On 9 Dec 2026 nine
+     judged-supports claims came out `judged-partly-supported` (NOT_SUPPORTED), only two of them fairly. Now, on a plain
+     call: (1) the check model is asked `EXCEPTION_WORDS_PROMPT_FILE` (decision 261's exception prompt with `claim_words`,
+     the words of the STATEMENT the passage limits, copied exactly, in place of `what_it_limits`); a passage is kept only
+     when its claim words are a verbatim span of the statement (`js.claim_words_span`: canon/1, quote styles and white
+     space unified, as the second question's facts are matched), else it is dropped with why `no-claim-words` or
+     `claim-words-not-in-statement`; (2) when the check keeps a passage, ONE more call asks the agree model
+     (`WITNESS_JUDGE_AGREE_MODEL`, a plain OpenRouter id checked as the check model's; the same id as the check model stops
+     the process, since at temperature 0 a second call to one model is the same reading) the same prompt over the same
+     input. The passage narrows the claim (`judged-partly-supported`) only when the agree model kept a passage of the same
+     source whose span overlaps it AND whose claim words overlap its claim words (`js.exception_agreement`). Otherwise the
+     judge's finding stands (fail open): the agree model answered and confirmed none (`disagree`), or no agree model is
+     configured (`not-configured`). An agree model of the writer's maker is not asked (`skipped`: no finding,
+     `exception-check-skipped`, as the check model's writer rule); one that gave no answer or no answer of the shape
+     (`failed`) or could not start before the call's deadline (`not-run-deadline`): no finding, `exception-check-failed`.
+     The check that kept nothing asks no second call (`not-asked`). (3) Decision 264's menu, provenance and no-narrowing-mark
+     rules are a pre-filter now: they can drop a passage, never make one narrow; `test_judge_exception_agree.PreFilter`
+     shows they drop none of the fair passages the repository holds. Record: `judgment.exception_check` gains `agreement`
+     {state, model, version, prompt_sha256, raw_output_sha256, verified, rejected, dropped, agreed} (states that asked
+     nothing: `{"state"}` plus the model's id where one is configured), and each kept passage, the check model's and the
+     agree model's, carries `claim` {start, end, words} (offsets into the canon/1 statement and those words, the statement's
+     own); the models' prose is never kept. `exception_check.prompt_sha256` is the new prompt's; the cascade's Stage 1
+     check keeps `EXCEPTION_PROMPT_FILE` unchanged. GET /v1/methods lists `agree_model` and
+     `exception_words_prompt_sha256`. Replay: `js.decide(..., agree_output=<raw text | None | js.NO_CHECK |
+     js.CHECK_SKIPPED | js.CHECK_DEADLINE>)` (default NO_CHECK = not configured). Price: at most one added model call per
+     claim, only when the check kept a passage; its usage.cost joins the claim's judgment line as the check's does (own key
+     0). Deploy: without `WITNESS_JUDGE_AGREE_MODEL` no exception ever narrows a claim (the start-up line says so). The six
+     earlier prompts are 1.15.0's byte for byte, renamed. Tests (RED first): `tests_claim/test_judge_exception_agree.py`
+     (the nine 9 Dec records: four public ones verbatim, five private ones synthesised).
