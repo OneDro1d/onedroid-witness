@@ -456,6 +456,13 @@ JUDGE_AGREE_CASES = [
     (JUDGE_STATEMENT, _AGREE_ITEMS, _AGREE_RUN, _words_ans((_EXC_PASSAGE, "has a")), _words_ans((_EXC_PASSAGE, "has a"))),
 ]
 
+# judge.supports 1.17.0 (library 1.31.0): the contradicted check is off by default. (statement, assertion, items, outputs,
+# require, contra_output): a decision model's unquoted contradicts with a reader answer that would withhold it if the check
+# ran; off, contra_output is not read: judged-contradicted stands, no contradicted_check (case key contra_output, no contra_on)
+JUDGE_CONTRA_OFF_CASES = [
+    (_CONTRA_ST, True, _CONTRA_ITEMS, [_dec("contradicts")], 1, _stage_ans("silent")),
+]
+
 
 def _judge_vectors():
     from .. import methods, record
@@ -505,7 +512,7 @@ def _judge_vectors():
                       "injection_flags": d["injection_flags"], "input_sha256": d["input_sha256"], "cascade": d["cascade"],
                       "outcome": record.outcome_for(methods.finding_class("judge.supports", d["finding"]), True)})
     for st, a, items, outputs, require, contra in JUDGE_CONTRA_CASES:  # 1.15.0: the contradicted check, replayed
-        kw = {}
+        kw = {"contradicted_check_on": True}  # 1.17.0: the check is off by default; these cases replay it turned on
         if contra is _SKIP:
             kw["contra_output"] = js.CHECK_SKIPPED
         elif contra is _DEADLINE:
@@ -516,7 +523,7 @@ def _judge_vectors():
         c = {"statement": st, "assertion": a, "items": items, "outputs": outputs, "require": require,
              "finding": d["finding"], "reason": d["reason"], "detail": d["detail"], "runs": d["runs"],
              "injection_flags": d["injection_flags"], "input_sha256": d["input_sha256"],
-             "contradicted_check": d["contradicted_check"],
+             "contradicted_check": d["contradicted_check"], "contra_on": True,
              "outcome": record.outcome_for(methods.finding_class("judge.supports", d["finding"]), a)}
         if contra is _SKIP:
             c["contra_skipped"] = True
@@ -546,6 +553,14 @@ def _judge_vectors():
         elif agree is not _NO:
             c["agree_output"] = agree
         cases.append(c)
+    for st, a, items, outputs, require, contra in JUDGE_CONTRA_OFF_CASES:  # 1.17.0: the default, off (appended last)
+        d = js.decide(st, a, items, outputs, require, contra_output=contra)
+        assert "contradicted_check" not in d
+        cases.append({"statement": st, "assertion": a, "items": items, "outputs": outputs, "require": require,
+                      "contra_output": contra,
+                      "finding": d["finding"], "reason": d["reason"], "detail": d["detail"], "runs": d["runs"],
+                      "injection_flags": d["injection_flags"], "input_sha256": d["input_sha256"],
+                      "outcome": record.outcome_for(methods.finding_class("judge.supports", d["finding"]), a)})
     return {"prompt_sha256": js.prompt_sha256(), "second_question_prompt_sha256": js.prompt_sha256(second_question=True),
             "exception_words_prompt_sha256": js.exception_words_prompt_sha256(),
             "exception_prompt_sha256": js.exception_prompt_sha256(), "stage_prompt_sha256": js.stage_prompt_sha256(),
@@ -600,6 +615,8 @@ def _check_judge(doc, lib, expect, outcome_for_verify):
                 sq["contra_output"] = mod.CHECK_SKIPPED
             if c.get("contra_deadline"):  # 1.15.0: could not start before the deadline
                 sq["contra_output"] = mod.CHECK_DEADLINE
+            if c.get("contra_on"):  # 1.17.0: the contradicted check replayed turned on (off by default)
+                sq["contradicted_check_on"] = True
             if "agree_output" in c:  # 1.16.0: the agree model's raw answer
                 sq["agree_output"] = c["agree_output"]
             if c.get("agree_skipped"):  # 1.16.0: not asked (the writer's maker)
