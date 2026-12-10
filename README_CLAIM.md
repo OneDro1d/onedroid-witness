@@ -3162,7 +3162,15 @@ Secret) is loom-armarium's.
      the words of the STATEMENT the passage limits, copied exactly, in place of `what_it_limits`); a passage is kept only
      when its claim words are a verbatim span of the statement (`js.claim_words_span`: canon/1, quote styles and white
      space unified, as the second question's facts are matched), else it is dropped with why `no-claim-words` or
-     `claim-words-not-in-statement`; (2) when the check keeps a passage, ONE more call asks the agree model
+     `claim-words-not-in-statement`; and only when those claim words hold at least one content word
+     (`js.claim_words_enough`: a word of 4 or more letters, `js.MIN_CLAIM_WORD_LETTERS`, that is not in
+     `js.CLAIM_WORD_STOPWORDS`, a short explicit list of English function words: articles, pronouns, auxiliary and modal
+     verbs, prepositions, conjunctions), else it is dropped with why `claim-words-too-short` (`js.CLAIM_WORDS_TOO_SHORT`;
+     trilix's gate, mutant M8: the quote floor of 2 characters let claim words "is" or "on" through, a verbatim span of
+     almost any statement that both models then "agree" on). Words that limit or quantify ("only", "never", "every",
+     "each", "none", "without", "unless", "until", "before", "after") are content, never stopwords: "only" alone passes.
+     The floor holds in the check model's reading and the agree model's alike (both are `js.exception_check`), so a
+     passage that fails it never narrows and the judge's finding stands; (2) when the check keeps a passage, ONE more call asks the agree model
      (`WITNESS_JUDGE_AGREE_MODEL`, a plain OpenRouter id checked as the check model's; the same id as the check model stops
      the process, since at temperature 0 a second call to one model is the same reading) the same prompt over the same
      input. The passage narrows the claim (`judged-partly-supported`) only when the agree model kept a passage of the same
@@ -3188,4 +3196,5 @@ Secret) is loom-armarium's.
      (`judge.agree_warning_line`, logged by `judge.from_env`). The hosted dev witness sets `openai/gpt-5.6-terra`
      (`k8s/claim-dev.yaml`), and `tools/private_render.py` sets the same by default (`--judge-agree-model`). The six
      earlier prompts are 1.15.0's byte for byte, renamed. Tests (RED first): `tests_claim/test_judge_exception_agree.py`
-     (the nine 9 Dec records: four public ones verbatim, five private ones synthesised).
+     (the nine 9 Dec records: four public ones verbatim, five private ones synthesised),
+     `tests_claim/test_judge_claim_words_floor.py` (the claim-words floor).

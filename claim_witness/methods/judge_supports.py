@@ -167,8 +167,12 @@ The witness's model backend (claim_witness/judge.py) calls the models; everythin
      exception_check: a verified passage that exception_narrows drops is dropped as before (menu, provenance and
      no-narrowing-mark are a pre-filter now: they can drop a passage, never make one narrow); one that passes is kept only
      when its claim_words are a verbatim span of the statement (claim_words_span, statement_text and find_quote, as the
-     second question's facts are matched), else dropped with why no-claim-words or claim-words-not-in-statement; a kept
-     passage carries claim {start, end, words}. When the check keeps a passage, ONE more call asks the agree model
+     second question's facts are matched), else dropped with why no-claim-words or claim-words-not-in-statement, and
+     holding at least one content word (claim_words_enough: a word of MIN_CLAIM_WORD_LETTERS = 4 or more letters not in
+     CLAIM_WORD_STOPWORDS, English function words only; limiting words such as "only" are content), else dropped with why
+     claim-words-too-short (trilix M8: "is" or "on" is a verbatim span of almost any statement), in the check's reading and
+     the agree model's alike, so such a passage never narrows and the judge's finding stands; a kept passage carries
+     claim {start, end, words}. When the check keeps a passage, ONE more call asks the agree model
      (WITNESS_JUDGE_AGREE_MODEL, another model than the check model) the same prompt over the same input, read by the same
      exception_check; exception_agreement confirms a kept passage when the agree model kept one of the same source whose
      span overlaps it AND whose claim words overlap its claim words. apply_exception_check: agree -> judged-partly-supported;
@@ -1447,6 +1451,47 @@ def exception_check_applies(finding, assertion):
 
 NO_CLAIM_WORDS = "no-claim-words"  # 1.16.0: the exception names no claim words (missing, empty, not a string)
 WORDS_NOT_IN_STATEMENT = "claim-words-not-in-statement"  # 1.16.0: its claim words are not a verbatim span of the statement
+# 1.16.0 (D135, trilix M8): its claim words are a verbatim span but hold no content word (claim_words_enough)
+CLAIM_WORDS_TOO_SHORT = "claim-words-too-short"
+
+# The claim-words floor (1.16.0, D135, trilix's surviving mutant M8). The quote floor (MIN_QUOTE_CHARS, 2 non-space
+# characters) lets claim words such as "is" or "on" through: they are a verbatim span of almost any statement, so two models
+# "agree" on them and the passage narrows a claim it never limited. Claim words must therefore hold at least one word of
+# MIN_CLAIM_WORD_LETTERS or more letters (a word: a run of letters, so "open-source" is two words and "KST1" is "KST") that
+# is not a stopword. CLAIM_WORD_STOPWORDS is a small explicit list of English FUNCTION words only: articles, pronouns and
+# determiners, auxiliary and modal verbs, prepositions and conjunctions; only its 4+-letter entries can change a result (a
+# shorter word fails on length alone), the short ones are listed so the list reads as what it is. Words that LIMIT or
+# QUANTIFY are content and never listed ("only", "never", "every", "each", "none", "nobody", "all", "any", "some",
+# "without", "except", "unless", "until", "before", "after", "since", "over", "under", "within", "about", "most",
+# "least"): they are exactly what an exception narrows, so "only" alone passes. ("all", "any" alone still fail, on length, not as stopwords.)
+MIN_CLAIM_WORD_LETTERS = 4
+CLAIM_WORD_STOPWORDS = frozenset((
+    # articles
+    "a", "an", "the",
+    # pronouns and determiners
+    "i", "me", "my", "mine", "we", "us", "our", "ours", "you", "your", "yours", "he", "him", "his", "she", "her", "hers",
+    "it", "its", "they", "them", "their", "theirs", "this", "that", "these", "those", "who", "whom", "whose", "which",
+    "what", "itself", "himself", "herself", "themselves", "ourselves", "yourself", "yourselves", "myself",
+    # auxiliary and modal verbs
+    "am", "is", "are", "was", "were", "be", "been", "being", "have", "has", "had", "having", "do", "does", "did", "doing",
+    "will", "would", "shall", "should", "can", "could", "may", "might", "must",
+    # prepositions
+    "on", "in", "at", "of", "to", "for", "with", "from", "into", "onto", "upon", "by", "as", "via", "per",
+    # conjunctions and function adverbs
+    "and", "or", "but", "nor", "so", "yet", "if", "than", "then", "there", "here", "when", "where", "while", "whether",
+    "because", "though", "although",
+))
+_LETTERS = re.compile(r"[^\W\d_]+")  # a run of letters (any script); digits, '_' and punctuation split words
+
+
+def claim_words_enough(words):
+    """1.16.0 (D135, trilix M8): True when the claim words hold at least one word of MIN_CLAIM_WORD_LETTERS or more letters
+    that is not in CLAIM_WORD_STOPWORDS (case ignored); a limiting word such as "only" is content and passes. Not a string:
+    False."""
+    if not isinstance(words, str):
+        return False
+    return any(len(w) >= MIN_CLAIM_WORD_LETTERS and w.casefold() not in CLAIM_WORD_STOPWORDS
+               for w in _LETTERS.findall(words))
 
 
 def claim_words_span(words, statement):
@@ -1469,8 +1514,10 @@ def exception_check(text, items, statement):
     moves to `dropped` as {source, start, end, why}. 1.16.0 (D135): a passage that passes the pre-filter is kept only with its
     claim words: the exception's `claim_words`, a verbatim span of the statement (claim_words_span); kept, it carries
     claim {start, end, words} (offsets into statement_text, and those words, which are the statement's own); without them it
-    is dropped with why no-claim-words or claim-words-not-in-statement. The same passage with the same claim words is kept
-    once. Only offsets and statement words are kept, never the model's prose."""
+    is dropped with why no-claim-words or claim-words-not-in-statement, and with claim words that hold no content word
+    (claim_words_enough: no word of 4+ letters that is not a stopword, e.g. "is" or "on") with why claim-words-too-short.
+    The same passage with the same claim words is kept once. Only offsets and statement words are kept, never the model's
+    prose."""
     obj = first_object(text) if isinstance(text, str) and text.strip() else None
     exc = obj.get("exceptions") if isinstance(obj, dict) else None
     if not isinstance(exc, list) or not all(isinstance(e, dict) for e in exc):
@@ -1494,6 +1541,8 @@ def exception_check(text, items, statement):
             span = claim_words_span(words, statement)
             if span is None:
                 why = NO_CLAIM_WORDS if not isinstance(words, str) or not words.strip() else WORDS_NOT_IN_STATEMENT
+            elif not claim_words_enough(st[span[0]:span[1]]):
+                why = CLAIM_WORDS_TOO_SHORT
         if why is not None:
             d = dict(q, why=why)
             if d not in dropped:
