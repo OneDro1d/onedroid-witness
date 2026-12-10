@@ -136,6 +136,7 @@ def run_api(env, signer_client, storage, attempt_key, master_key):
     if cfg.judge is not None:  # D122 (trilix e13bc97e): say whether judge.supports runs its exception check
         print(judge.check_model_line(cfg.judge.check_model), flush=True)
         print(judge.agree_model_line(getattr(cfg.judge, "agree_model", None)), flush=True)  # judge.supports 1.16.0 (D135)
+        print(judge.contradicted_check_line(getattr(cfg.judge, "contradicted_check_on", False)), flush=True)  # 1.17.0
         dl_line = judge.deadline_line(cfg.judge.deadline_s)  # trilix's review of #19 (c): a deadline under the start floor
         if dl_line:
             print(dl_line, flush=True)

@@ -182,6 +182,14 @@ The witness's model backend (claim_witness/judge.py) calls the models; everythin
      passages with their claim words and the confirmed ones (agreement_record; not-asked when the check kept nothing, and
      then no second call is made). decide(..., agree_output=...) replays it (NO_CHECK, CHECK_SKIPPED, CHECK_DEADLINE as
      check_output). The six earlier prompts are 1.15.0's byte for byte, renamed.
+ 26. the contradicted check (item 24) is out of service by default (method 1.17.0, library 1.31.0; the owner's decision
+     to take #66 out of service until it is revised): it runs only when the witness turns it on
+     (WITNESS_JUDGE_CONTRADICTED_CHECK, judge.Judge(contradicted_check_on=True)); off, the default, a judged-contradicted
+     that no run backs with a verified quote is not sent to a second model, no contradicted_check is recorded and the
+     panel's finding and reason stand, as until 1.14.0. decide(..., contradicted_check_on=False) is the default too: off,
+     contra_output is not read; on, item 24 is replayed exactly. Item 25 (the exception check, claim words, the agree model
+     and the claim-words floor), the cascade and every other rule are 1.16.0's. The published limits again say only what
+     holds with the default (1.14.0's text). The seven prompts are 1.16.0's byte for byte, renamed.
 """
 import hashlib
 import html.parser
@@ -194,7 +202,7 @@ import zlib
 
 from . import canon
 
-VERSION = "1.16.0"
+VERSION = "1.17.0"
 PROMPT_FILE = pathlib.Path(__file__).resolve().parent / "prompts" / f"judge.supports-{VERSION}.txt"
 SECOND_QUESTION_FILE = pathlib.Path(__file__).resolve().parent / "prompts" / f"judge.supports-{VERSION}-second-question.txt"
 # the cascade's Stage 1 check prompt (the measured D116/D119/D120 EXC text); the plain check asks EXCEPTION_WORDS_PROMPT_FILE
@@ -1911,7 +1919,7 @@ def _decide_cascade(statement, assertion, items, cascade_outputs):
 
 
 def decide(statement, assertion, items, outputs, require, second_question=False, check_output=NO_CHECK, cascade_outputs=None,
-           contra_output=NO_CHECK, agree_output=NO_CHECK):
+           contra_output=NO_CHECK, agree_output=NO_CHECK, contradicted_check_on=False):
     """The whole decision over fixed model outputs (raw texts of chat models, a decision model's `answers` object, or None for
     a run that gave none), as the vectors replay it. With the second question (1.2.0) the answer also has `uncovered`.
     1.3.0: the items are masked (prepare) and the runs are judged against the masked items. `check_output` is the exception
@@ -1935,7 +1943,10 @@ def decide(statement, assertion, items, outputs, require, second_question=False,
     one that gave none), read only when the check kept a passage; NO_CHECK (the default: no agree model configured),
     CHECK_SKIPPED (its maker is the writer's) and CHECK_DEADLINE replay the states that asked nothing. exception_check then
     carries `agreement` (agreement_record; {"state": "not-asked"} when the check kept no passage) and the finding is
-    apply_exception_check's with that agreement."""
+    apply_exception_check's with that agreement.
+    1.17.0: the contradicted check is replayed only with `contradicted_check_on` True (the witness's
+    WITNESS_JUDGE_CONTRADICTED_CHECK); False, the default, `contra_output` is not read, no contradicted_check is given and
+    the finding stands."""
     if cascade_outputs is not None:
         return _decide_cascade(statement, assertion, items, cascade_outputs)
     prep = prepare(statement, assertion, items)
@@ -1987,7 +1998,7 @@ def decide(statement, assertion, items, outputs, require, second_question=False,
             if agreement is not None:
                 ec["agreement"] = agreement
     cc = None
-    if contradicted_check_applies(finding, runs):  # 1.15.0
+    if contradicted_check_on and contradicted_check_applies(finding, runs):  # 1.15.0; 1.17.0: only when turned on
         if contra_output is NO_CHECK:
             cc = {"state": "not-configured"}
         elif contra_output is CHECK_SKIPPED:

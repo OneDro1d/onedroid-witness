@@ -219,7 +219,7 @@ class Record(_Witness):
         self.assertEqual(p["judgment"]["screenshot"], {"items": [{"source": 0, "sha256": hashlib.sha256(crop).hexdigest(),
                                                                   "rows": rows}], "models": ["acme/judge-1"]})
         self.assertIs(p["options_used"]["screenshot"], True)
-        self.assertEqual(p["method"]["version"], "1.16.0")
+        self.assertEqual(p["method"]["version"], "1.17.0")
         self.assertEqual(p["outcome"], "SUPPORTED")  # quotes are still verified against the text
 
     def test_without_the_option_nothing_changes(self):
@@ -255,8 +255,8 @@ class Record(_Witness):
         self.assertIn("screenshot", out["detail"])
 
     def test_versions(self):
-        self.assertEqual(js.VERSION, "1.16.0")
-        self.assertEqual(methods.LIBRARY_VERSION, "1.30.0")
+        self.assertEqual(js.VERSION, "1.17.0")
+        self.assertEqual(methods.LIBRARY_VERSION, "1.31.0")
 
 
 if __name__ == "__main__":

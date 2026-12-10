@@ -44,7 +44,9 @@ from .result import Result
 # when the check model, asked with the stage prompt, quotes the contradicting passage (contradicted_check, contra_output)
 # 1.30.0: judge.supports 1.16.0 (D135), an exception narrows a claim only with the claim words it limits (verbatim in the
 # statement) and only when the agree model keeps the same passage for the same words (exception_agreement, agree_output)
-LIBRARY_VERSION = "1.30.0"
+# 1.31.0: judge.supports 1.17.0, the contradicted check (1.15.0) runs only when turned on (WITNESS_JUDGE_CONTRADICTED_CHECK,
+# decide(contradicted_check_on=True)); off by default, so an unquoted judged-contradicted stands as until 1.14.0
+LIBRARY_VERSION = "1.31.0"
 POSITIVE, NEGATIVE, NEUTRAL = "positive", "negative", "neutral"
 HEX_COMMIT = re.compile(r"^[0-9a-f]{7,40}$")
 MAX_QUOTE = 4000
@@ -239,11 +241,10 @@ METHODS = {
         {True: "{statement}", False: "Asserted false: {statement}"},
         {"judged-supports": POSITIVE, "judged-contradicted": NEGATIVE, "judged-silent": NEUTRAL,
          "judged-partly-supported": NEGATIVE},  # 1.2.0: the second question, assertion true only (so NOT_SUPPORTED)
-        # 1.15.0: the decision-model sentence now also says a contradiction needs a quoted passage (contradicted_check)
+        # 1.17.0: 1.14.0's text again: the contradicted check (1.15.0's sentence) is off by default, so it does not hold
         "A language model's reading of the visible text of the evidence. A chat model's reading is kept only with exact "
-        "quotes the witness verified; a decision model gives no quotes: its choice counts only at 80% confidence or more, "
-        "and a contradiction stands only when a reader model quotes the passage. It is not proof that the statement is "
-        "true, and another model may read the evidence differently.",
+        "quotes the witness verified; a decision model gives no quotes, and its choice counts only at 80% confidence or "
+        "more. It is not proof that the statement is true, and another model may read the evidence differently.",
         judge_supports.run, _no_params, mechanical=False, determinism="model", slot_counts={"evidence": (1, 5)}),
     "page.live": Method(
         "page.live", 1, "1.0.0", URL_SCHEMA, {"page": ("url",)},

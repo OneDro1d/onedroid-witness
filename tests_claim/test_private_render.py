@@ -296,7 +296,8 @@ class Refusals(unittest.TestCase):
 class JudgeCheckModel(unittest.TestCase):
     """Since judge.supports 1.15.0 a quote-less judged-contradicted needs the check model's reader: without
     WITNESS_JUDGE_CHECK_MODEL the witness answers CANNOT_WITNESS (contradicted-check-not-configured) for every
-    decision-model contradiction. The render sets it in the claim-witness API container, next to the other WITNESS_JUDGE_*."""
+    decision-model contradiction (from 1.17.0 only with WITNESS_JUDGE_CONTRADICTED_CHECK=on; off by default). The render
+    sets it in the claim-witness API container, next to the other WITNESS_JUDGE_*: it is still the exception check's model."""
 
     def dev_manifest_model(self):
         import re

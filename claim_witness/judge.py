@@ -15,6 +15,9 @@
                                 narrows, a plain OpenRouter id other than the check model's. Without an agree model,
                                 exceptions never narrow: a kept passage fails open (exception_check.agreement
                                 agree-not-configured) and a check model set without it logs a start-up WARNING
+    WITNESS_JUDGE_CONTRADICTED_CHECK  optional (judge.supports 1.17.0): on (1, true, yes) turns on 1.15.0's contradicted
+                                check (an unquoted judged-contradicted read again by the check model); unset, empty, off
+                                (0, false, no) = off, the default: the panel's finding stands. Anything else stops the process
     WITNESS_JUDGE_CASCADE_FILE  optional (judge.supports 1.4.0, D122 PR 2): the cascade's models, JSON {"stage1": [3 decision
                                 ids], "stage2": chat id, "stage3": chat id}, plain OpenRouter ids. Unset or absent (an
                                 optional mount) = options.cascade answers 503 cascade-not-configured (also without
@@ -772,8 +775,12 @@ def item_of(entry):
 
 
 class Judge:
-    def __init__(self, backend, models, check_model=None, cascade=None, deadline_s=DEADLINE_DEFAULT_S, agree_model=None):
+    def __init__(self, backend, models, check_model=None, cascade=None, deadline_s=DEADLINE_DEFAULT_S, agree_model=None,
+                 contradicted_check_on=False):
         self.backend, self.models = backend, list(models)
+        # judge.supports 1.17.0: the contradicted check (1.15.0) runs only when True (WITNESS_JUDGE_CONTRADICTED_CHECK);
+        # False, the default: an unquoted judged-contradicted stands, no second model is asked
+        self.contradicted_check_on = bool(contradicted_check_on)
         # judge.supports 1.16.0 (D135): the agree model, an unlisted chat ModelSpec (another model than the check model), or
         # None: a passage the check model keeps then never narrows (exception_check.agreement
         # {"state": "agree-not-configured"}, and from_env logs a start-up WARNING: agree_warning_line)
@@ -1029,6 +1036,8 @@ class Judge:
         judgment.contradicted_check and priced like the exception check; without a check model it is {"state":
         "not-configured"}, with `skip_check` {"state": "skipped", "model"} (no call), and when it cannot start before the
         deadline {"state": "not-run-deadline", "model"} (no call); the finding is js.apply_contradicted_check's.
+        1.17.0: all of that only when self.contradicted_check_on (WITNESS_JUDGE_CONTRADICTED_CHECK); off, the default, no
+        check is asked, no contradicted_check is recorded and the panel's finding and reason stand.
         1.16.0 (D135): the exception check asks js.exception_words_prompt_text(); when it keeps a passage (with its claim
         words), ONE more call asks the agree model the same prompt over the same input (_exception_check), priced like the
         check (its spec joins model_runs). judgment.exception_check.agreement records it: no agree model -> "not-configured"
@@ -1176,7 +1185,7 @@ class Judge:
                                                                    skip_agree=skip_agree)
                 judgment["exception_check"] = ec
                 model_runs.extend(specs)
-        elif js.contradicted_check_applies(finding, runs):  # 1.15.0 (fix (a)): a negative needs a verified passage
+        elif self.contradicted_check_on and js.contradicted_check_applies(finding, runs):  # 1.15.0; 1.17.0: only when on
             if self.check_model is None:
                 judgment["contradicted_check"] = {"state": "not-configured"}
             elif skip_check:  # the exception check's writer rule: no call, nothing charged
@@ -1301,7 +1310,30 @@ def from_env(env, log=None):
     if warning and log is not None:
         log(warning)
     return Judge(backend, models, check_model=check_model, cascade=cascade_from_env(env),
-                 deadline_s=deadline_from_env(env), agree_model=agree_model)
+                 deadline_s=deadline_from_env(env), agree_model=agree_model,
+                 contradicted_check_on=contradicted_check_from_env(env))
+
+
+CONTRADICTED_CHECK_ENV = "WITNESS_JUDGE_CONTRADICTED_CHECK"
+
+
+def contradicted_check_from_env(env):
+    """WITNESS_JUDGE_CONTRADICTED_CHECK (judge.supports 1.17.0): on, 1, true or yes turns on the contradicted check (1.15.0);
+    unset, empty, off, 0, false or no leaves it off (the default). Anything else stops the process."""
+    v = (env.get(CONTRADICTED_CHECK_ENV) or "").strip().lower()
+    if v in ("", "0", "false", "no", "off"):
+        return False
+    if v in ("1", "true", "yes", "on"):
+        return True
+    raise SystemExit(f"{CONTRADICTED_CHECK_ENV} must be on or off")
+
+
+def contradicted_check_line(on):
+    """The start-up line saying whether the contradicted check runs (judge.supports 1.17.0)."""
+    if on:
+        return ("claim-witness: judge.supports: contradicted check on (an unquoted judged-contradicted is read again by the "
+                "check model)")
+    return "claim-witness: judge.supports: contradicted check off (an unquoted judged-contradicted stands)"
 
 
 CASCADE_KEYS = {"stage1", "stage2", "stage3"}

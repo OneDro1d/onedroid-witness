@@ -57,7 +57,7 @@ class Rule(unittest.TestCase):
         self.assertEqual(methods.get("record.valid").version, "1.4.0")
         self.assertEqual(methods.get("record.disclose").version, "1.4.0")
         self.assertEqual(methods.get("record.disclose").templates[True], DISCLOSE_T)
-        self.assertEqual(methods.LIBRARY_VERSION, "1.30.0")
+        self.assertEqual(methods.LIBRARY_VERSION, "1.31.0")
 
     def test_t5b_disclose_of_an_own_only_original_says_no_public_time(self):
         with mock.patch.object(recordcheck, "assess_disclose", return_value=("disclosed", {"salt": "x", "body": {}}, None)):
