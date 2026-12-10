@@ -114,6 +114,9 @@ spec:
             - {name: WITNESS_JUDGE_API_KEY_FILE, value: /etc/claim-witness/judge-key/key}
             - {name: WITNESS_JUDGE_MODELS_FILE, value: /etc/claim-witness/judge-models/models.json}
             - {name: WITNESS_JUDGE_CHECK_MODEL, value: "google/gemma-4-31b-it"}
+            # judge.supports 1.16.0 (D135): a passage the check model keeps narrows a claim only when this model keeps it
+            # too. Without an agree model, exceptions never narrow (agreement agree-not-configured, a start-up WARNING).
+            - {name: WITNESS_JUDGE_AGREE_MODEL, value: "openai/gpt-5.6-terra"}
             # judge.supports 1.4.0 (D122 PR 2): options.cascade's models, from ConfigMap claim-witness-judge-cascade (key
             # cascade.json, made from k8s/claim-witness-judge-cascade.json: README_CLAIM.md decision 243), mounted optional:
             # without it options.cascade answers 503 cascade-not-configured.

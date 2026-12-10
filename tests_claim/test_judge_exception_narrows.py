@@ -44,8 +44,10 @@ def chat(finding, quotes=()):
     return json.dumps({"finding": finding, "quotes": list(quotes)})
 
 
-def exceptions(*passages):
-    return json.dumps({"exceptions": [{"source": 0, "text": t, "what_it_limits": "a few words"} for t in passages]})
+def exceptions(*passages, claim_words=None):
+    """1.16.0 (D135): a kept passage needs claim words, a verbatim span of the statement; these tests name the whole
+    statement (claim_words), so what they test is 1.13.0's pre-filter, and the agree model gives the same answer."""
+    return json.dumps({"exceptions": [{"source": 0, "text": t, "claim_words": claim_words} for t in passages]})
 
 
 def outcome(d):
@@ -56,8 +58,9 @@ def outcome(d):
 def decide(statement, page, support, *passages):
     items = [item(page)]
     masked = js.prepare(statement, True, items)["items"]
+    answer = exceptions(*passages, claim_words=statement)
     return js.decide(statement, True, items, [chat("judged-supports", [q(masked, support)])], 1,
-                     check_output=exceptions(*passages))
+                     check_output=answer, agree_output=answer)
 
 
 # ======================================================================================================== not a limit
@@ -264,8 +267,9 @@ class ThePublicSet(unittest.TestCase):
                 items = [item(text)]
                 masked = js.prepare(r["statement"], True, items)["items"]
                 self.assertIn(span, masked[0]["visible"].replace("\n", " "))
+                answer = exceptions(span, claim_words=r["statement"])  # 1.16.0: claim words, and an agreeing second answer
                 d = js.decide(r["statement"], True, items, [chat("judged-supports", [q(masked, span)])], 1,
-                              check_output=exceptions(span))
+                              check_output=answer, agree_output=answer)
                 want = "judged-partly-supported" if key == "must_exception" else "judged-supports"
                 self.assertEqual(d["finding"], want)
                 seen += 1
@@ -322,15 +326,15 @@ PROMPTS_1_12_0 = {  # suffix -> sha256 of the 1.12.0 file; 1.13.0 changes code o
 
 class Versions(unittest.TestCase):
     def test_method_and_library(self):
-        self.assertEqual(js.VERSION, "1.15.0")
-        self.assertEqual(methods.LIBRARY_VERSION, "1.29.0")
+        self.assertEqual(js.VERSION, "1.16.0")
+        self.assertEqual(methods.LIBRARY_VERSION, "1.30.0")
 
     def test_the_prompts_are_1_12_0_byte_for_byte(self):
         import hashlib
         d = js.EXCEPTION_PROMPT_FILE.parent
-        self.assertEqual(sorted(p.name for p in d.iterdir()), sorted(f"judge.supports-1.15.0{s}.txt" for s in PROMPTS_1_12_0))
+        self.assertEqual(sorted(p.name for p in d.iterdir()), sorted([f"judge.supports-1.16.0{s}.txt" for s in PROMPTS_1_12_0] + ["judge.supports-1.16.0-exception-words.txt"]))  # 1.16.0 adds one (D135)
         for suffix, sha in PROMPTS_1_12_0.items():
-            p = d / f"judge.supports-1.15.0{suffix}.txt"
+            p = d / f"judge.supports-1.16.0{suffix}.txt"
             self.assertEqual(hashlib.sha256(p.read_bytes()).hexdigest(), sha, p.name)
 
 

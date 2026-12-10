@@ -393,6 +393,11 @@ class Witness:
                              check_model=self.cfg.judge.check_model.id
                              if self.cfg.judge is not None and self.cfg.judge.check_model is not None else None,
                              exception_prompt_sha256=judge_supports.exception_prompt_sha256(),
+                             # 1.16.0 (D135): the plain check's prompt (claim words) and the model that must agree
+                             exception_words_prompt_sha256=judge_supports.exception_words_prompt_sha256(),
+                             agree_model=getattr(self.cfg.judge, "agree_model", None).id
+                             if self.cfg.judge is not None and getattr(self.cfg.judge, "agree_model", None) is not None
+                             else None,
                              # 1.4.0 (D122 PR 2): the cascade's models (null when not configured) and its prompts
                              cascade=self.cfg.judge.cascade_ids() if self.cfg.judge is not None else None,
                              stage_prompt_sha256=judge_supports.stage_prompt_sha256(),
@@ -1056,6 +1061,11 @@ class Witness:
         chk, w = getattr(self.cfg.judge, "check_model", None), p.options["writer"]
         skip = {"skip_check": True} if w is not None and chk is not None and \
             {_canon_maker(chk.vendor), _canon_maker(chk.id.split("/", 1)[0])} & set(w["excluded"]) else {}
+        # 1.16.0 (D135): the agree model of the writer's maker is not asked either (agreement "skipped": no finding)
+        agm = getattr(self.cfg.judge, "agree_model", None)
+        if w is not None and agm is not None and \
+                {_canon_maker(agm.vendor), _canon_maker(agm.id.split("/", 1)[0])} & set(w["excluded"]):
+            skip = dict(skip, skip_agree=True)
         try:
             for e in p.evidence:
                 if e["kind"] == "observation":

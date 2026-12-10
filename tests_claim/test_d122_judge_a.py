@@ -30,6 +30,7 @@ from tests_claim.helpers import claim, obj_item, payload_of, request
 CLAIM = "Sums and tables are recomputed by code, never judged by a model."
 SELF_PAGE = "Pricing and method\n" + CLAIM + "\nEvery check costs ten credits."
 CHECK = "google/gemma-4-31b-it"
+AGREE = "openai/gpt-5.6-terra"  # 1.16.0 (D135): the agree model of these tests
 JUDGE = "acme/judge-1"
 DECIDER = "typesafe/jev-1.14"
 PROSE = "PROSE-MARKER limits it to tables only"
@@ -50,8 +51,9 @@ def chat(finding, quotes=()):
     return json.dumps({"finding": finding, "quotes": list(quotes)})
 
 
-def exceptions(*passages):
-    return json.dumps({"exceptions": [{"source": s, "text": t, "what_it_limits": PROSE} for s, t in passages]})
+def exceptions(*passages):  # 1.16.0 (D135): claim words, the whole statement
+    return json.dumps({"exceptions": [{"source": s, "text": t, "claim_words": CLAIM, "what_it_limits": PROSE}
+                                      for s, t in passages]})
 
 
 def outcome(d, assertion=True):
@@ -177,7 +179,8 @@ SUPPORTS = chat("judged-supports", [q(GOOD_ITEMS, "recomputes every total with P
 
 class ExceptionCheckDecision(unittest.TestCase):
     def test_12_a_verified_exception_passage_makes_it_partly_supported(self):
-        d = js.decide(CLAIM, True, GOOD_ITEMS, [SUPPORTS], 1, check_output=exceptions((0, "This applies to tables only")))
+        ans = exceptions((0, "This applies to tables only"))  # 1.16.0: the agree model keeps it too (D135)
+        d = js.decide(CLAIM, True, GOOD_ITEMS, [SUPPORTS], 1, check_output=ans, agree_output=ans)
         self.assertEqual((d["finding"], outcome(d)), ("judged-partly-supported", "NOT_SUPPORTED"))
         self.assertEqual(len(d["exception_check"]["verified"]), 1)
 
@@ -231,6 +234,7 @@ MODELS = [{"id": JUDGE, "vendor": "acme", "kind": "chat", "price_factor": 1, "ti
 
 class ThroughTheApi(unittest.TestCase):
     check_model = CHECK
+    agree_model = None  # 1.16.0 (D135): WITNESS_JUDGE_AGREE_MODEL; unset, a kept exception never narrows
 
     def setUp(self):
         self.fake = fm.FakeModels()
@@ -241,6 +245,8 @@ class ThroughTheApi(unittest.TestCase):
                "WITNESS_JUDGE_MODELS_FILE": str(self.dir / "models.json")}
         if self.check_model:
             env["WITNESS_JUDGE_CHECK_MODEL"] = self.check_model
+        if self.agree_model:
+            env["WITNESS_JUDGE_AGREE_MODEL"] = self.agree_model
         self.s = h.Stack(config_overrides={"judge": judge.from_env(env)})
         self.text = fm.visible_of(GOOD_PAGE.encode(), "text/plain")
 
@@ -264,9 +270,12 @@ class ThroughTheApi(unittest.TestCase):
 
 
 class AThroughTheApi(ThroughTheApi):
+    agree_model = AGREE
+
     def test_a_supports_with_an_exception_is_not_supported_and_the_check_is_recorded(self):
         self.script_supports()
         self.fake.script(CHECK, fm.content(exceptions((0, "This applies to tables only"))))
+        self.fake.script(AGREE, fm.content(exceptions((0, "This applies to tables only"))))  # 1.16.0: it agrees
         code, out = self.call()
         self.assertEqual(code, 200, out)
         p = self.pred(out)
@@ -275,11 +284,12 @@ class AThroughTheApi(ThroughTheApi):
         self.assertEqual(ec["model"], CHECK)
         self.assertEqual(len(ec["verified"]), 1)
         self.assertEqual(len(ec["raw_output_sha256"]), 64)
-        self.assertEqual(ec["prompt_sha256"], js.exception_prompt_sha256())
-        self.assertEqual(p["method"]["version"], "1.15.0")
+        self.assertEqual(ec["prompt_sha256"], js.exception_words_prompt_sha256())  # 1.16.0: the claim-words prompt
+        self.assertEqual(ec["agreement"]["state"], "agree")
+        self.assertEqual(p["method"]["version"], "1.16.0")
         req = [r for r in self.fake.chat_requests() if r["body"]["model"] == CHECK]
         self.assertEqual(len(req), 1)
-        self.assertEqual(req[0]["body"]["messages"][0]["content"], js.exception_prompt_text())
+        self.assertEqual(req[0]["body"]["messages"][0]["content"], js.exception_words_prompt_text())
 
     def test_15_no_check_call_on_silent(self):
         self.fake.script(JUDGE, fm.content(chat("judged-silent")))
@@ -384,12 +394,12 @@ class CheckNotConfigured(ThroughTheApi):
 
 class Versions(ThroughTheApi):
     def test_versions_and_methods_list(self):
-        self.assertEqual(js.VERSION, "1.15.0")
-        self.assertEqual(methods.LIBRARY_VERSION, "1.29.0")
+        self.assertEqual(js.VERSION, "1.16.0")
+        self.assertEqual(methods.LIBRARY_VERSION, "1.30.0")
         code, m, _ = self.s.call("GET", "/v1/methods", key=None)
         self.assertEqual(code, 200, m)
         entry = [x for x in m["methods"] if x["id"] == "judge.supports"][0]
-        self.assertEqual(entry["version"], "1.15.0")
+        self.assertEqual(entry["version"], "1.16.0")
         self.assertEqual(entry["check_model"], CHECK)
         self.assertEqual(entry["exception_prompt_sha256"], js.exception_prompt_sha256())
 

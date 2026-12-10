@@ -113,14 +113,14 @@ PROMPTS_1_13_0 = {  # suffix -> sha256 of the 1.13.0 file; 1.14.0 changes code o
 
 class Versions(unittest.TestCase):
     def test_method_and_library(self):
-        self.assertEqual(js.VERSION, "1.15.0")
-        self.assertEqual(methods.LIBRARY_VERSION, "1.29.0")
+        self.assertEqual(js.VERSION, "1.16.0")
+        self.assertEqual(methods.LIBRARY_VERSION, "1.30.0")
 
     def test_the_prompts_are_1_13_0_byte_for_byte(self):
         d = js.PROMPT_FILE.parent
-        self.assertEqual(sorted(p.name for p in d.iterdir()), sorted(f"judge.supports-1.15.0{s}.txt" for s in PROMPTS_1_13_0))
+        self.assertEqual(sorted(p.name for p in d.iterdir()), sorted([f"judge.supports-1.16.0{s}.txt" for s in PROMPTS_1_13_0] + ["judge.supports-1.16.0-exception-words.txt"]))  # 1.16.0 adds one (D135)
         for suffix, sha in PROMPTS_1_13_0.items():
-            p = d / f"judge.supports-1.15.0{suffix}.txt"
+            p = d / f"judge.supports-1.16.0{suffix}.txt"
             self.assertEqual(hashlib.sha256(p.read_bytes()).hexdigest(), sha, p.name)
 
 
@@ -164,7 +164,7 @@ class Record(unittest.TestCase):
         self.assertEqual(len(self.fake.chat_requests()), 1, "the model is asked")
         self.assertNotEqual(p["reason"], "page-not-loaded")
         self.assertNotIn("page_not_loaded", p["detail"])
-        self.assertEqual(p["method"]["version"], "1.15.0")
+        self.assertEqual(p["method"]["version"], "1.16.0")
 
     def test_a_bare_template_page_is_still_page_not_loaded(self):
         html = (b"<html><body><h1>Downloads</h1><p>Total downloads: {{ stats.downloads }}</p>"
