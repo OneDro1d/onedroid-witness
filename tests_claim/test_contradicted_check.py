@@ -401,7 +401,8 @@ class Live(_Live, unittest.TestCase):
         self.assertEqual(r["finding"], "judged-supports")
         reqs = self.check_requests()
         self.assertEqual(len(reqs), 1)
-        self.assertEqual(reqs[0]["body"]["messages"][0]["content"], js.exception_prompt_text())
+        # 1.16.0 (D135): the plain check asks the claim-words prompt
+        self.assertEqual(reqs[0]["body"]["messages"][0]["content"], js.exception_words_prompt_text())
         self.assertEqual(r["judgment"]["exception_check"]["state"], "ok")
         self.assertNotIn("contradicted_check", r["judgment"])
         self.assertEqual(r["judgment"]["rubric_version"], "1.16.0")
