@@ -5,7 +5,7 @@ screened two ways, and any hit refuses the claim with 422 personal-data and the 
   1. the evidence store's own credential rules, through the redact helper named by WITNESS_REDACT_BIN (tools/redact-copy,
      built into the image at /app/bin/redact-copy; the approach of onedroid-audit package_step.py redact_copy());
   2. personal-data rules the redact rules do not cover: email addresses, phone numbers, IBANs, payment card numbers and
-     US-style national id numbers.
+     US-style national id numbers. A run of 7+ digits inside a URL's path (an article id) is not read as a phone number (D139).
 Image and PDF objects (by declared media type or by their first bytes) are refused on public claims (422 media-not-allowed).
 A public claim cannot be screened without the helper: 503, nothing signed. Private claims are not screened.
 """
@@ -23,6 +23,13 @@ PHONE = re.compile(r"(?<![0-9A-Za-z+])\+?\(?\d[\d \t().-]{7,}\d(?![0-9A-Za-z])")
 CARD = re.compile(r"(?<![0-9A-Za-z])\d(?:[ -]?\d){12,18}(?![0-9A-Za-z])")
 IBAN = re.compile(r"(?<![0-9A-Za-z])[A-Z]{2}\d{2}(?: ?[A-Z0-9]{4}){2,7}(?: ?[A-Z0-9]{1,3})?(?![0-9A-Za-z])")
 NATIONAL_ID = re.compile(r"(?<![0-9A-Za-z])\d{3}-\d{2}-\d{4}(?![0-9A-Za-z])")
+# D139 (D133): a URL's path may end in an article id (AOL and Yahoo syndication: 9 digits), which is not a phone number.
+# Inside a URL's path, a run of URL_PATH_ID_DIGITS or more consecutive digits is masked before the phone rule reads the
+# text. A phone number written with separators in a path, and every digit in a query string, a fragment or any text outside
+# a URL, is read as before; the other personal-data rules see the text unmasked.
+URL = re.compile(r"https?://[^\s<>\"'`]+", re.IGNORECASE)
+URL_PATH_ID_DIGITS = 7
+_PATH_ID = re.compile(r"\d{%d,}" % URL_PATH_ID_DIGITS)
 MAGIC = (b"\x89PNG", b"\xff\xd8\xff", b"GIF87a", b"GIF89a", b"%PDF-", b"BM", b"II*\x00", b"MM\x00*")
 
 
@@ -74,12 +81,27 @@ def caller_texts(body):
     return out
 
 
+def _mask_url_path_ids(text):
+    """text with every run of URL_PATH_ID_DIGITS+ digits inside a URL's path (after the host, before any ? or #) replaced by
+    the same number of "x", for the phone rule only. Host, query string and fragment are left as they are."""
+    def mask(m):
+        u = m.group(0)
+        host_end = u.find("/", u.find("://") + 3)
+        if host_end < 0:
+            return u
+        ends = [i for i in (u.find("?", host_end), u.find("#", host_end)) if i >= 0]
+        path_end = min(ends) if ends else len(u)
+        path = _PATH_ID.sub(lambda d: "x" * len(d.group(0)), u[host_end:path_end])
+        return u[:host_end] + path + u[path_end:]
+    return URL.sub(mask, text)
+
+
 def personal_data_hits(text):
     """The personal-data rule ids that match text (no values)."""
     hits = []
     if EMAIL.search(text):
         hits.append("email")
-    for m in PHONE.finditer(text):
+    for m in PHONE.finditer(_mask_url_path_ids(text)):
         n = sum(c.isdigit() for c in m.group(0))
         if 9 <= n <= 15:
             hits.append("phone")
