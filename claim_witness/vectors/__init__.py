@@ -451,6 +451,9 @@ JUDGE_AGREE_CASES = [
     (JUDGE_STATEMENT, _AGREE_ITEMS, _AGREE_RUN, _AGREE_FIRST, _SKIP),
     (JUDGE_STATEMENT, _AGREE_ITEMS, _AGREE_RUN, _AGREE_FIRST, _DEADLINE),
     (JUDGE_STATEMENT, _AGREE_ITEMS, _AGREE_RUN, _AGREE_FIRST, _NO),
+    # claim words that are a verbatim span with no content word ("has a": no word of 4+ letters that is not a stopword),
+    # named by both models: dropped claim-words-too-short, no second call (not-asked), the support stands (trilix M8)
+    (JUDGE_STATEMENT, _AGREE_ITEMS, _AGREE_RUN, _words_ans((_EXC_PASSAGE, "has a")), _words_ans((_EXC_PASSAGE, "has a"))),
 ]
 
 
