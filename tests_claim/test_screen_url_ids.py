@@ -53,6 +53,18 @@ class Rule(unittest.TestCase):
         self.assertIn("email", screen.personal_data_hits("https://example.com/u/jan.kowalski@example.pl/profile"))
         self.assertIn("national-id", screen.personal_data_hits("https://example.com/id/123-45-6789"))
 
+    def test_a_card_number_in_a_url_path_is_still_found(self):
+        # the card rule reads the text unmasked: a 16-digit Luhn-valid card number in a path is still found
+        self.assertIn("payment-card", screen.personal_data_hits("https://example.com/pay/4111111111111111/confirm"))
+
+    def test_an_iban_in_a_url_path_is_still_found(self):
+        # the IBAN rule reads the text unmasked
+        self.assertIn("iban", screen.personal_data_hits("https://example.com/iban/DE89370400440532013000"))
+
+    def test_digits_in_the_host_are_still_read_by_the_phone_rule(self):
+        # only the path is masked: a phone number as the host's first label is still refused
+        self.assertIn("phone", screen.personal_data_hits("https://4155550134.example.com/page"))
+
 
 class ThroughTheApi(unittest.TestCase):
     def setUp(self):
