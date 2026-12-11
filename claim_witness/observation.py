@@ -79,6 +79,16 @@ def render_of(r):
     return {"settled_by": r["settled_by"], "settle_ms": ms}
 
 
+SHOWN_AS = ("text-download",)
+
+
+def shown_as_of(v):
+    """The fetcher's `shown_as` (D143): "text-download" when the browser downloaded a text body and the fetcher showed it
+    in a <pre>, so rendered.html and the screenshot are a page the fetcher built from response.body, not the server's.
+    Any other value is dropped rather than signed; None (every other capture) leaves the predicate as it was."""
+    return v if v in SHOWN_AS else None
+
+
 VIDEO_KEYS = ("media_sha256", "media_bytes", "duration_s", "frame_interval_s", "frames", "transcriber")
 TRANSCRIBER_KEYS = ("engine", "model", "model_sha256")
 TRANSCRIBERS = ("whisper.cpp",)
@@ -181,6 +191,9 @@ def from_capture(manifest, files, visibility):
     video = video_of(manifest.get("video"))
     if video is not None:  # absent on every capture but a video one: the predicate keeps exactly the old shape
         pred["video"] = video
+    shown_as = shown_as_of(manifest.get("shown_as"))
+    if shown_as is not None:  # D143: only a text download; every other observation keeps exactly the old shape
+        pred["shown_as"] = shown_as
     jcs.canonical(pred)  # integers only (BD9): a float from the fetcher stops here
     return pred, out
 

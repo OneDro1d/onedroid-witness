@@ -40,6 +40,7 @@ NULL_REASONS = ("unreachable", "blocked", "robots-disallowed", "unreadable", "to
 OBS_PUBLIC_KEYS = ("requested_url", "final_url", "redirects", "fetched_at", "fetch_ms", "status", "resolved_ips", "tls", "robots",
                    "fetcher", "files", "canonicaliser", "platform", "visibility")
 OBS_SETTLED_BY = ("network-idle", "text-stable", "deadline")
+OBS_SHOWN_AS = ("text-download",)  # D143: an observation whose page the fetcher built from a downloaded text body
 OBS_VIDEO_KEYS = ("media_sha256", "media_bytes", "duration_s", "frame_interval_s", "frames", "transcriber")
 OBS_TRANSCRIBERS = ("whisper.cpp",)
 OBS_VIA_SERVICES = ("apify",)  # D125: video.via.service
@@ -218,8 +219,11 @@ def check_observation(stmt, witness=None):
     # observation has none and keeps exactly the old fields
     # video (part 4): a `capture: video` observation's {media_sha256, media_bytes, duration_s, frame_interval_s, frames,
     # transcriber}; every other observation has none
-    optional = tuple(k for k in ("render", "video") if isinstance(p, dict) and k in p)
+    # shown_as (D143): "text-download" on a capture whose page the fetcher built from a downloaded text body
+    optional = tuple(k for k in ("render", "video", "shown_as") if isinstance(p, dict) and k in p)
     _keys(p, OBS_PUBLIC_KEYS + optional, "public observation")
+    if "shown_as" in p:
+        _need(p["shown_as"] in OBS_SHOWN_AS, f"shown_as: one of {list(OBS_SHOWN_AS)}")
     if "render" in p:
         _keys(p["render"], ("settled_by", "settle_ms"), "render")
         _need(p["render"]["settled_by"] in OBS_SETTLED_BY, f"render.settled_by: one of {list(OBS_SETTLED_BY)}")

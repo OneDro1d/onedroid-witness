@@ -32,14 +32,17 @@ MEDIA = {"capture.wacz": "application/wacz", "screenshot.png": "image/png", "ren
          "post.car": "application/vnd.ipld.car", "did-document.json": "application/did+json",
          "handle-did-document.json": "application/did+json"}
 HTTP_STATUS = {"bad-request": 400, "scheme": 400, "port": 400, "unauthorized": 401, "blocked": 403,
-               "robots-disallowed": 403, "timeout": 408, "too-large": 413, "unreachable": 422, "internal": 500,
-               "busy": 503}
+               "robots-disallowed": 403, "timeout": 408, "too-large": 413, "download-not-text": 415, "unreachable": 422,
+               "internal": 500, "busy": 503}
 SERVICE_ACCOUNT_DIR = "/var/run/secrets/kubernetes.io"
 # FETCHER_IMAGE_DIGEST: the running image's digest (tools/rollout_claim.py sets it from the same pinned reference as the
 # container's image), copied into every manifest's fetcher block as `image`
 IMAGE_DIGEST = re.compile(r"sha256:[0-9a-f]{64}")
 user_agent_for = robots.user_agent_for
 SCREENSHOT_NOTE_KEYS = ("result", "full_page_error", "viewport_error")  # the manifest's `screenshot`, when there is one
+# the manifest's `shown_as`, only when the page was not the server's: "text-download" = the browser downloaded a text body
+# and the fetcher showed it in a <pre> (D143), so rendered.html and the screenshot are built from response.body
+SHOWN_AS = ("text-download",)
 
 
 class CaptureError(Exception):
@@ -174,7 +177,7 @@ def proxy_summary(entries, page_host):
 
 def build_manifest(requested_url, final_url, redirects, fetched_at, fetch_ms, status, resolved_ips, tls, robots,
                    browser, viewport, files, body_media_type=None, user_agent=None, render=None, image=None,
-                   screenshot=None):
+                   screenshot=None, shown_as=None):
     """`render` {settled_by, settle_ms}: what ended the page's settle wait and how long it took (sandbox.settle).
     `image`: the running image's digest (Settings.image_digest), fetcher.image; None leaves the key out.
     `screenshot`: only when the full-page screenshot failed (sandbox.take_screenshot), {result "viewport" | "omitted",
@@ -193,6 +196,8 @@ def build_manifest(requested_url, final_url, redirects, fetched_at, fetch_ms, st
         out["render"] = {"settled_by": render.get("settled_by"), "settle_ms": int(render.get("settle_ms") or 0)}
     if screenshot is not None:
         out["screenshot"] = {k: str(screenshot[k]) for k in SCREENSHOT_NOTE_KEYS if k in screenshot}
+    if shown_as in SHOWN_AS:  # D143: rendered.html and the screenshot are a page the fetcher built; absent otherwise
+        out["shown_as"] = shown_as
     return out
 
 
@@ -324,6 +329,8 @@ async def capture(url, viewport=(1280, 900), settings=None, resolver=None, conne
                 raise CaptureError("blocked", detail, proxy.log)
             if code == "too-large" or proxy.too_large:
                 raise CaptureError("too-large", detail, proxy.log)
+            if code == "download-not-text":  # D143: the browser downloaded a body that is not text
+                raise CaptureError("download-not-text", detail, proxy.log)
             refusal = _refusal_for(proxy, chain)
             if refusal:
                 raise CaptureError(refusal[0], refusal[1], proxy.log)
@@ -358,7 +365,7 @@ async def capture(url, viewport=(1280, 900), settings=None, resolver=None, conne
             resolved_ips=proxy.resolved.get(final_host) or (ips if final_host == host else []), tls=res.get("tls"),
             robots=decision, browser=res.get("browser"), viewport=viewport, files=files,
             body_media_type=res.get("mime") or None, user_agent=res.get("user_agent"), render=res.get("render"),
-            image=settings.image_digest, screenshot=shot_note)
+            image=settings.image_digest, screenshot=shot_note, shown_as=res.get("shown_as"))
         return Result(manifest, files, list(proxy.log))
     except CaptureError as e:
         if e.manifest is None:  # every error after the first request (robots.txt) carries what was seen

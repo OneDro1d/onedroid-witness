@@ -3,7 +3,8 @@
     POST /v1/capture   {"url": "...", "capture": "page", "viewport": [1280, 900]}   header X-Fetcher-Secret
         200 application/x-tar: manifest.json first, then the files it lists
         4xx application/json {"error": <code>, "detail": ...}: bad-request, unauthorized, scheme, port, blocked,
-            robots-disallowed, too-large, timeout, unreachable; 503 busy; 500 internal. An error that came after at
+            robots-disallowed, too-large, download-not-text (415: the browser downloaded a body that is not text),
+            timeout, unreachable; 503 busy; 500 internal. An error that came after at
             least one request (robots.txt counts) also carries "manifest": the partial manifest (capture.partial_manifest)
     GET /healthz       {"ok": true, "selftest": {...}}
 
