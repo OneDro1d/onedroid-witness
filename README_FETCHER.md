@@ -51,6 +51,7 @@ or its host before anything was fetched has none):
 | `robots-disallowed` | 403 | robots.txt disallows the path for `OneDroidWitness` (partial manifest: `"robots": "disallowed"`) |
 | `timeout` | 408 | the 15 s wall time ran out, or the main document's connect got no answer (no SYN-ACK within 5 s) on every vetted address |
 | `too-large` | 413 | the main document is over 10 MB, or the capture's byte budget (30 MB) ran out |
+| `download-not-text` | 415 | the browser turned the main document into a download (an attachment, or a type it does not show, such as text/csv), and the body is not text. A text download (text/*, application/json, application/xml, application/csv, any +json or +xml type) is captured like a page instead: the body as `response.body` with its served media type, shown in a `<pre>` as the visible text (D143). The witness reads this code as `unreadable` |
 | `unreachable` | 422 | the host does not resolve (NXDOMAIN or no address from the public resolvers), or a vetted address refused the connection |
 | `busy` | 503 | more than `FETCHER_MAX_CONCURRENT` (2) captures at once |
 

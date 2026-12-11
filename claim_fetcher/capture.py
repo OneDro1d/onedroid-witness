@@ -32,8 +32,8 @@ MEDIA = {"capture.wacz": "application/wacz", "screenshot.png": "image/png", "ren
          "post.car": "application/vnd.ipld.car", "did-document.json": "application/did+json",
          "handle-did-document.json": "application/did+json"}
 HTTP_STATUS = {"bad-request": 400, "scheme": 400, "port": 400, "unauthorized": 401, "blocked": 403,
-               "robots-disallowed": 403, "timeout": 408, "too-large": 413, "unreachable": 422, "internal": 500,
-               "busy": 503}
+               "robots-disallowed": 403, "timeout": 408, "too-large": 413, "download-not-text": 415, "unreachable": 422,
+               "internal": 500, "busy": 503}
 SERVICE_ACCOUNT_DIR = "/var/run/secrets/kubernetes.io"
 # FETCHER_IMAGE_DIGEST: the running image's digest (tools/rollout_claim.py sets it from the same pinned reference as the
 # container's image), copied into every manifest's fetcher block as `image`
@@ -324,6 +324,8 @@ async def capture(url, viewport=(1280, 900), settings=None, resolver=None, conne
                 raise CaptureError("blocked", detail, proxy.log)
             if code == "too-large" or proxy.too_large:
                 raise CaptureError("too-large", detail, proxy.log)
+            if code == "download-not-text":  # D143: the browser downloaded a body that is not text
+                raise CaptureError("download-not-text", detail, proxy.log)
             refusal = _refusal_for(proxy, chain)
             if refusal:
                 raise CaptureError(refusal[0], refusal[1], proxy.log)

@@ -58,6 +58,44 @@ SHOT_REASON_CHARS = 200  # a screenshot error in the manifest: its type and firs
 MAX_RESOURCES = 400
 HIDDEN_JS = "\n".join(line for line in (pathlib.Path(__file__).with_name("hidden.js")).read_text().splitlines()
                       if not line.lstrip().startswith("//"))
+# D143: Chromium turns some answers into a download instead of a page (text/csv even when served inline, and anything sent
+# with Content-Disposition: attachment); page.goto then raises "Download is starting". A text answer is observed as a page
+# of its body; anything else is refused as download-not-text.
+DOWNLOAD_STARTING = "Download is starting"
+TEXT_APPLICATION_TYPES = frozenset({"application/json", "application/xml", "application/csv", "application/javascript",
+                                    "application/x-ndjson", "application/yaml", "application/x-yaml"})
+
+
+def is_text_media(mime):
+    """True for a media type whose body is text: text/*, the TEXT_APPLICATION_TYPES and any +json or +xml type."""
+    m = (mime or "").split(";", 1)[0].strip().lower()
+    return bool(m) and (m.startswith("text/") or m in TEXT_APPLICATION_TYPES or m.endswith("+json")
+                        or m.endswith("+xml"))
+
+
+def _charset(headers):
+    for k, v in (headers or {}).items():
+        if k.lower() == "content-type":
+            for part in str(v).split(";")[1:]:
+                key, _, val = part.strip().partition("=")
+                if key.lower() == "charset" and val:
+                    return val.strip().strip('"')
+    return "utf-8"
+
+
+def text_body_page(raw, charset="utf-8"):
+    """The page a text download is shown as: the body in a <pre>, as Chromium's own plain-text viewer shows text/plain,
+    so the visible text is the body."""
+    import html
+    try:
+        text = raw.decode(charset, errors="replace")
+    except LookupError:
+        text = raw.decode("utf-8", errors="replace")
+    return ('<html><head><meta name="color-scheme" content="light dark"></head><body>'
+            '<pre style="word-wrap: break-word; white-space: pre-wrap;">' + html.escape(text, quote=False)
+            + "</pre></body></html>")
+
+
 SIOCGIFFLAGS, SIOCSIFFLAGS, IFF_UP = 0x8913, 0x8914, 0x1
 MS_RDONLY, MS_NOSUID, MS_NODEV, MS_NOEXEC = 0x1, 0x2, 0x4, 0x8
 
@@ -546,6 +584,24 @@ async def capture(req):
                     return {"ok": False, "code": "too-large", "detail": rec.too_large, "chain": rec.chain,
                             "redirects": rec.redirects}
                 main = rec.req.get(rec.main_id) if rec.main_id else None
+                if (nav_error and DOWNLOAD_STARTING in nav_error and main is not None
+                        and main.get("response") is not None):
+                    # D143: the main document became a download. Its bytes were read at the Response stage like a
+                    # page's (the size cap above applies); a text body is shown as a page of itself, anything else
+                    # is refused with its own code
+                    served = main["response"].get("mimeType") or ""
+                    if not is_text_media(served):
+                        return {"ok": False, "code": "download-not-text",
+                                "detail": f"download-not-text {served or 'no media type'}", "chain": rec.chain,
+                                "redirects": rec.redirects}
+                    raw = rec.raw.get(rec.main_id)
+                    if raw is None:
+                        return {"ok": False, "code": "navigation", "detail": f"{nav_error} (no body read)",
+                                "chain": rec.chain, "redirects": rec.redirects}
+                    await page.set_content(text_body_page(raw, _charset(main["response"].get("headers"))),
+                                           wait_until="domcontentloaded",
+                                           timeout=max(1000, int((deadline - time.monotonic() - reserve) * 1000)))
+                    nav_error = None
                 if nav_error or main is None or main.get("response") is None:
                     code = "timeout" if nav_error and "Timeout" in nav_error else "navigation"
                     return {"ok": False, "code": code, "detail": nav_error or "no main document", "chain": rec.chain,

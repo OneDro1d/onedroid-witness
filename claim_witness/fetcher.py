@@ -19,7 +19,8 @@ import urllib.parse
 import urllib.request
 
 REASONS = {"blocked": "blocked", "scheme": "blocked", "port": "blocked", "bad-request": "blocked",
-           "robots-disallowed": "robots-disallowed", "timeout": "timeout", "too-large": "too-large", "unreachable": "unreachable"}
+           "robots-disallowed": "robots-disallowed", "timeout": "timeout", "too-large": "too-large", "unreachable": "unreachable",
+           "download-not-text": "unreadable"}  # D143: the fetcher code stays in the failure next to the reason
 UNAVAILABLE = "fetcher-unavailable"
 MAX_ANSWER = 64 << 20
 NXDOMAIN_PREFIX = "host-not-found"
