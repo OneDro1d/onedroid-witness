@@ -152,6 +152,50 @@ class Render(unittest.TestCase):
         self.assertNotIn("render", stmt["predicate"])
 
 
+class ShownAs(unittest.TestCase):
+    """D143: a capture whose page the fetcher built from a downloaded text body carries manifest.shown_as "text-download";
+    it is signed into the observation so a verifier does not take rendered.html != response.body for tampering. Every
+    other observation keeps exactly the old shape."""
+
+    def setUp(self):
+        self.clock = h.Clock()
+
+    def _pred(self, shown_as, visibility="public"):
+        manifest, files = capture(self.clock)
+        if shown_as is not None:
+            manifest["shown_as"] = shown_as
+        return observation.from_capture(manifest, files, visibility)[0]
+
+    def test_text_download_is_signed_into_the_predicate(self):
+        pred = self._pred("text-download")
+        self.assertEqual(pred["shown_as"], "text-download")
+        self.assertEqual(set(pred), set(schemas.OBS_PUBLIC_KEYS) | {"shown_as"})
+        stmt, _ = observation.statement(pred)
+        schemas.check(schemas.OBSERVATION_TYPE, stmt)
+
+    def test_no_shown_as_keeps_the_old_shape(self):
+        pred = self._pred(None)
+        self.assertNotIn("shown_as", pred)
+        self.assertEqual(set(pred), set(schemas.OBS_PUBLIC_KEYS))
+
+    def test_an_unknown_shown_as_from_the_fetcher_is_dropped_not_signed(self):
+        for bad in ("page", "TEXT-DOWNLOAD", "", 1, ["text-download"], {"as": "text-download"}):
+            self.assertNotIn("shown_as", self._pred(bad), bad)
+
+    def test_schema_refuses_a_bad_shown_as(self):
+        pred = self._pred("text-download")
+        for bad in ("page", None, 1):
+            stmt, _ = observation.statement(dict(pred, shown_as=bad))
+            with self.assertRaises(schemas.SchemaError, msg=repr(bad)):
+                schemas.check(schemas.OBSERVATION_TYPE, stmt)
+
+    def test_private_body_carries_shown_as(self):
+        pred = self._pred("text-download", "private")
+        stmt, disclosure = observation.statement(pred, salt=bytes(16))
+        self.assertEqual(disclosure["body"]["shown_as"], "text-download")
+        self.assertNotIn("shown_as", stmt["predicate"])
+
+
 IMAGE = "sha256:" + "7d37e01ad116cbcb8fb405fb1204c0f2b097fddefe67de9d5ee9cec7517e08ef"
 BAD_IMAGES = ("sha256:" + "7D" * 32, "sha256:" + "7d" * 31, "7d" * 32, "sha512:" + "7d" * 32, "IMAGE_DIGEST_PLACEHOLDER",
               " sha256:" + "7d" * 32, "", None, 7, ["sha256:" + "7d" * 32], {"digest": IMAGE})

@@ -5,4 +5,4 @@ namespace that has only a loopback interface; its one way out is a loopback list
 egress proxy outside the namespace, which enforces the address rules. See README_FETCHER.md.
 """
 FETCHER_ID = "onedroid-fetcher"
-VERSION = "1.0.0"
+VERSION = "1.1.0"

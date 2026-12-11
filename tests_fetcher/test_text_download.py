@@ -43,7 +43,8 @@ def _assert_text_capture(result, body, media_type):
 # unit -----------------------------------------------------------------------------------------------------------------
 
 @pytest.mark.parametrize("mime", ["text/csv", "text/plain", "application/json", "application/xml", "application/csv",
-                                  "application/ld+json", "image/svg+xml", "TEXT/CSV"])
+                                  "application/ld+json", "image/svg+xml", "TEXT/CSV", "application/x-ndjson",
+                                  "application/yaml", "application/x-yaml"])
 def test_text_media_types_are_text(mime):
     assert sandbox.is_text_media(mime)
 
@@ -63,6 +64,20 @@ def test_the_witness_maps_download_not_text_to_unreadable():
     assert F.REASONS["download-not-text"] == "unreadable"
 
 
+def test_shown_as_is_in_the_manifest_only_when_set():  # trilix D143 delta 3
+    common = dict(requested_url="http://x/", final_url="http://x/", redirects=[], fetched_at="2026-12-11T00:00:00Z",
+                  fetch_ms=1, status=200, resolved_ips=[], tls=None, robots="allowed", browser="chromium", viewport=(1, 1),
+                  files={"response.body": b"a"})
+    assert C.build_manifest(**common, shown_as="text-download")["shown_as"] == "text-download"
+    assert "shown_as" not in C.build_manifest(**common)
+    assert "shown_as" not in C.build_manifest(**common, shown_as="something-else")
+
+
+def test_the_fetcher_version_says_capture_behaviour_changed():  # trilix D143: 1.1.0
+    from claim_fetcher import VERSION
+    assert VERSION == "1.1.0"
+
+
 def test_text_body_page_escapes_the_body():
     html = sandbox.text_body_page(b"a<b>&c\n")
     assert "<pre" in html and "a&lt;b&gt;&amp;c" in html and "<b>" not in html
@@ -76,6 +91,24 @@ def test_text_csv_served_inline_is_captured_with_its_body(site_factory):
     result, site = _capture(site_factory, "/data/prices.csv", 200, {"Content-Type": "text/csv; charset=utf-8"}, CSV)
     _assert_text_capture(result, CSV, "text/csv")
     assert [p for p, _ in site.hits] == ["/robots.txt", "/data/prices.csv"]
+    assert result.manifest["shown_as"] == "text-download"
+
+
+@pytest.mark.integration
+def test_a_latin1_csv_is_shown_in_its_own_charset(site_factory):  # trilix D143 delta 1 (mutant X4)
+    need_sandbox()
+    body = b"city,cafe\nK\xf6ln,caf\xe9\n"
+    result, _ = _capture(site_factory, "/data/latin1.csv", 200, {"Content-Type": "text/csv; charset=iso-8859-1"}, body)
+    assert result.files["response.body"] == body
+    rendered = result.files["rendered.html"].decode("utf-8")
+    assert "café" in rendered and "Köln" in rendered
+
+
+@pytest.mark.integration
+def test_an_ordinary_page_has_no_shown_as(site_factory):  # trilix D143 delta 3
+    need_sandbox()
+    result, _ = _capture(site_factory, "/p.html", 200, {"Content-Type": "text/html"}, b"<p>a page</p>")
+    assert "shown_as" not in result.manifest
 
 
 @pytest.mark.integration

@@ -570,6 +570,7 @@ async def capture(req):
                 await cdp.send("Network.enable", {"maxTotalBufferSize": 200 * 1024 * 1024,
                                                   "maxResourceBufferSize": req["max_response_bytes"] + 1024 * 1024})
                 nav_error = None
+                shown_as = None  # "text-download": the page is one this fetcher built from a downloaded body (D143)
                 try:
                     nav_ms = max(1000, int((deadline - time.monotonic() - reserve) * 1000))
                     await page.goto(req["url"], wait_until="domcontentloaded", timeout=nav_ms)
@@ -601,7 +602,7 @@ async def capture(req):
                     await page.set_content(text_body_page(raw, _charset(main["response"].get("headers"))),
                                            wait_until="domcontentloaded",
                                            timeout=max(1000, int((deadline - time.monotonic() - reserve) * 1000)))
-                    nav_error = None
+                    nav_error, shown_as = None, "text-download"
                 if nav_error or main is None or main.get("response") is None:
                     code = "timeout" if nav_error and "Timeout" in nav_error else "navigation"
                     return {"ok": False, "code": code, "detail": nav_error or "no main document", "chain": rec.chain,
@@ -691,6 +692,8 @@ async def capture(req):
            "requests": len(rec.order)}
     if shot_note is not None:  # only when the full-page screenshot failed: otherwise the result is exactly as before
         out["screenshot"] = shot_note
+    if shown_as is not None:  # only for a text download (D143): otherwise the result is exactly as before
+        out["shown_as"] = shown_as
     return out
 
 
