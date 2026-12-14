@@ -542,6 +542,30 @@ class Subjects(Base):
         hit = [r for r in self.search(mode="keyword")[1]["records"] if r["record_id"] == d][0]
         self.assertEqual((hit["disclosed_outcome"], hit["disclosed_statement"]), (None, None))
 
+    def test_d146_with_two_disclosure_items_the_first_one_counts_as_in_the_witness_preflight(self):
+        # trilix nit on PR #74: service.py preflight takes the first disclosure item (next(...)); browse reads the same one
+        priv = self.r7()
+        first = self.predicate("acct_a", "page.live", {"url": "https://example.com/x"},
+                               [{"slot": "page", "kind": "url", "url": "https://example.com/x", "capture": "page", "observations": []}],
+                               outcome="NOT_SUPPORTED", visibility="private")
+        second = dict(first, outcome="SUPPORTED")
+        item = {"slot": "disclosure", "kind": "object", "sha256": "d" * 64, "media_type": "application/json", "name": "disclosure.json"}
+        self.plant("acct_a", "record.disclose", {}, [
+            {"slot": "record", "kind": "record", "id": priv},
+            dict(item, content={"salt": "c2FsdHNhbHRzYWx0c2FsdA", "body": first}),
+            dict(item, sha256="e" * 64, content={"salt": "c2FsdHNhbHRzYWx0c2FsdA", "body": second})])
+        page = self.by_key("page")["example.com/x"]
+        self.assertEqual(page["counts"], {"SUPPORTED": 0, "NOT_SUPPORTED": 1, "CANNOT_WITNESS": 0})
+        self.assertEqual(browse.disclosed(self.preds[list(self.preds)[-1]])[0], "NOT_SUPPORTED")
+
+    def test_d146_an_unreadable_disclose_is_left_out_of_counts_but_still_counts_in_the_subject_types(self):
+        # trilix nit on PR #74: the choice, pinned. Its verdict is unreadable, so no outcome count takes it; it is still a listed
+        # record of type "record" (types, keywords and categories count listed records, whatever their outcome)
+        self._disclose("MAYBE")
+        page = self.by_key("page")["example.com/x"]
+        self.assertEqual(page["records"], 0)
+        self.assertEqual(self.subject(page["sid"])["types"], [{"value": "record", "records": 1}])
+
     def test_s14_judge_supports_takes_the_first_5_distinct_urls(self):
         ev = [{"slot": "evidence", "kind": "url", "url": f"https://s{i}.example/p", "capture": "page", "observations": []}
               for i in range(7)]
