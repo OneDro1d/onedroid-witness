@@ -51,14 +51,19 @@ def disclosed(pred):
     claim = pred.get("claim") if isinstance(pred.get("claim"), dict) else {}
     if (claim.get("method") or (pred.get("method") or {}).get("id")) != "record.disclose":
         return None, None
-    body = None
-    for e in pred.get("evidence") if isinstance(pred.get("evidence"), list) else []:
-        if isinstance(e, dict) and e.get("slot") == "disclosure" and isinstance(e.get("content"), dict):
-            body = e["content"].get("body")
+    body = _disclosed_body(pred.get("evidence"))
     if not isinstance(body, dict):
         return None, None
     outcome, statement = body.get("outcome"), body.get("statement")
     return (outcome if outcome in OUTCOMES else None), (statement if isinstance(statement, str) else None)
+
+
+def _disclosed_body(evidence):
+    """The body of the FIRST disclosure item, as the witness's disclose preflight reads it (service.py next(...)); None if none."""
+    for e in evidence if isinstance(evidence, list) else []:
+        if isinstance(e, dict) and e.get("slot") == "disclosure":
+            return e["content"].get("body") if isinstance(e.get("content"), dict) else None
+    return None
 
 
 def predicate_of(row):
@@ -497,10 +502,7 @@ class Browse:
         if method == "record.disclose":  # V13: Table 3 over the disclosed body (public by the owner's act)
             if depth:
                 return [], [], [], pred
-            body = None
-            for e in evidence:
-                if isinstance(e, dict) and e.get("slot") == "disclosure" and isinstance(e.get("content"), dict):
-                    body = e["content"].get("body")
+            body = _disclosed_body(evidence)
             if not isinstance(body, dict):
                 return [], [], [], pred
             return self._compute(body, 1)
