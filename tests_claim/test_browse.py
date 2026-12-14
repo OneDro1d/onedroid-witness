@@ -505,6 +505,43 @@ class Subjects(Base):
         self.assertEqual(self.rec(priv)[0], 404)
         self.assertNotIn("secret-launch", json.dumps(self.every_answer()))
 
+    def _disclose(self, outcome="NOT_SUPPORTED", statement="Acme's shop answers 200"):
+        """D146: a public record.disclose of a private page.live whose body carries outcome and statement."""
+        priv = self.r7()
+        body = self.predicate("acct_a", "page.live", {"url": "https://example.com/x"},
+                              [{"slot": "page", "kind": "url", "url": "https://example.com/x", "capture": "page", "observations": []}],
+                              outcome=outcome, visibility="private")
+        body["statement"] = statement
+        return self.plant("acct_a", "record.disclose", {}, [
+            {"slot": "record", "kind": "record", "id": priv},
+            {"slot": "disclosure", "kind": "object", "sha256": "d" * 64, "media_type": "application/json", "name": "disclosure.json",
+             "content": {"salt": "c2FsdHNhbHRzYWx0c2FsdA", "body": body}}])
+
+    def test_d146_a_disclose_record_counts_by_the_verdict_it_discloses(self):
+        self._disclose("NOT_SUPPORTED")
+        page = self.by_key("page")["example.com/x"]
+        self.assertEqual((page["records"], page["counts"]), (1, {"SUPPORTED": 0, "NOT_SUPPORTED": 1, "CANNOT_WITNESS": 0}))
+        self.assertEqual(self.subject(page["sid"])["subject"]["counts"], {"SUPPORTED": 0, "NOT_SUPPORTED": 1, "CANNOT_WITNESS": 0})
+
+    def test_d146_a_disclose_record_with_no_readable_verdict_is_left_out_of_the_counts(self):
+        self._disclose("MAYBE")
+        page = self.by_key("page").get("example.com/x")
+        self.assertEqual((page["records"], page["counts"]) if page else None,
+                         (0, {"SUPPORTED": 0, "NOT_SUPPORTED": 0, "CANNOT_WITNESS": 0}))
+
+    def test_d146_a_disclose_search_hit_carries_the_disclosed_verdict_and_statement(self):
+        d = self._disclose("CANNOT_WITNESS", "Acme's shop answers 200")
+        r1 = self.r1()
+        hits = {r["record_id"]: r for r in self.search(mode="keyword")[1]["records"]}
+        self.assertEqual(hits[d]["outcome"], "SUPPORTED")  # the witness's own word on the disclosure, unchanged
+        self.assertEqual((hits[d]["disclosed_outcome"], hits[d]["disclosed_statement"]), ("CANNOT_WITNESS", "Acme's shop answers 200"))
+        self.assertNotIn("disclosed_outcome", hits[r1])
+
+    def test_d146_a_disclose_hit_with_no_readable_verdict_says_null(self):
+        d = self._disclose("MAYBE", None)
+        hit = [r for r in self.search(mode="keyword")[1]["records"] if r["record_id"] == d][0]
+        self.assertEqual((hit["disclosed_outcome"], hit["disclosed_statement"]), (None, None))
+
     def test_s14_judge_supports_takes_the_first_5_distinct_urls(self):
         ev = [{"slot": "evidence", "kind": "url", "url": f"https://s{i}.example/p", "capture": "page", "observations": []}
               for i in range(7)]

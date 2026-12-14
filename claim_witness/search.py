@@ -393,7 +393,11 @@ class Search:
         out = {"record_id": rid, "visibility": row["visibility"], "method": row["method"], "outcome": row["outcome"],
                "witnessed_at": row["witnessed_at"], "link": self.w.records._link(rid)}
         if row["visibility"] == "public":
-            out["statement"] = json.loads(dsse.payload_bytes(row["envelope"]))["predicate"].get("statement")
+            pred = json.loads(dsse.payload_bytes(row["envelope"]))["predicate"]
+            out["statement"] = pred.get("statement")
+            if row["method"] == "record.disclose":  # D146: the verdict and statement it publishes, beside its own SUPPORTED
+                from .browse import disclosed
+                out["disclosed_outcome"], out["disclosed_statement"] = disclosed(pred)
         if snap is not None:
             out.update(self.w.browse.hit_fields(snap, rid))
         return out
