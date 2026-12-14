@@ -548,13 +548,17 @@ class Subjects(Base):
         first = self.predicate("acct_a", "page.live", {"url": "https://example.com/x"},
                                [{"slot": "page", "kind": "url", "url": "https://example.com/x", "capture": "page", "observations": []}],
                                outcome="NOT_SUPPORTED", visibility="private")
-        second = dict(first, outcome="SUPPORTED")
+        second = self.predicate("acct_a", "page.live", {"url": "https://example.com/y"},
+                                [{"slot": "page", "kind": "url", "url": "https://example.com/y", "capture": "page", "observations": []}],
+                                outcome="SUPPORTED", visibility="private")
         item = {"slot": "disclosure", "kind": "object", "sha256": "d" * 64, "media_type": "application/json", "name": "disclosure.json"}
         self.plant("acct_a", "record.disclose", {}, [
             {"slot": "record", "kind": "record", "id": priv},
             dict(item, content={"salt": "c2FsdHNhbHRzYWx0c2FsdA", "body": first}),
             dict(item, sha256="e" * 64, content={"salt": "c2FsdHNhbHRzYWx0c2FsdA", "body": second})])
-        page = self.by_key("page")["example.com/x"]
+        pages = self.by_key("page")
+        self.assertNotIn("example.com/y", pages)  # the subjects come from the first body too (_compute)
+        page = pages["example.com/x"]
         self.assertEqual(page["counts"], {"SUPPORTED": 0, "NOT_SUPPORTED": 1, "CANNOT_WITNESS": 0})
         self.assertEqual(browse.disclosed(self.preds[list(self.preds)[-1]])[0], "NOT_SUPPORTED")
 
