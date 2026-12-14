@@ -42,6 +42,29 @@ from .service import WitnessError, iso
 from .storage import OUTCOMES
 from .unlisted_seed import SEED_UNLISTED  # noqa: F401 (re-exported)
 
+
+def disclosed(pred):
+    """D146: (outcome, statement) of the body a public record.disclose predicate publishes, each None when it is not readable.
+    The record's own outcome is the witness's word on the disclosure (SUPPORTED, "disclosed"), never on the claim it publishes."""
+    if not isinstance(pred, dict):
+        return None, None
+    claim = pred.get("claim") if isinstance(pred.get("claim"), dict) else {}
+    if (claim.get("method") or (pred.get("method") or {}).get("id")) != "record.disclose":
+        return None, None
+    body = None
+    for e in pred.get("evidence") if isinstance(pred.get("evidence"), list) else []:
+        if isinstance(e, dict) and e.get("slot") == "disclosure" and isinstance(e.get("content"), dict):
+            body = e["content"].get("body")
+    if not isinstance(body, dict):
+        return None, None
+    outcome, statement = body.get("outcome"), body.get("statement")
+    return (outcome if outcome in OUTCOMES else None), (statement if isinstance(statement, str) else None)
+
+
+def predicate_of(row):
+    """The signed predicate of a kept row (its envelope's payload)."""
+    return json.loads(dsse.payload_bytes(row["envelope"]))["predicate"]
+
 KINDS = ("page", "site", "profile")
 TYPES = ("record", "test-run", "social-post", "social-profile", "web-page", "document")
 TYPE_LABELS = {"record": "Record", "test-run": "Test run", "social-post": "Social post", "social-profile": "Social profile",
@@ -587,7 +610,11 @@ class Browse:
     def snapshot(self):
         """The listed records' browse data, aggregated: {records, subjects, by_sid, by_word, links, words}."""
         snap = self.st.browse_snapshot()
-        recs, rows = snap["records"], snap["subjects"]
+        recs, rows = dict(snap["records"]), snap["subjects"]
+        for rid, r in snap["records"].items():  # D146: a disclose record counts by the verdict it discloses (None: left out)
+            if r["method"] == "record.disclose":
+                row = self.st.get_kept(rid)
+                recs[rid] = dict(r, outcome=disclosed(predicate_of(row))[0] if row else None)
         by_sid, links = {}, {}
         for rid, s, href, _pos in sorted(snap["links"], key=lambda x: (x[0], x[3])):
             links.setdefault(rid, []).append((s, href))
@@ -615,7 +642,8 @@ class Browse:
 
     def _full(self, snap, s):
         row, att = snap["subjects"][s], snap["by_sid"].get(s, [])
-        recs = [snap["records"][r] | {"record_id": r} for r, _h in att]
+        # D146: only a record with a readable verdict is counted (a disclose record whose body names none is left out)
+        recs = [snap["records"][r] | {"record_id": r} for r, _h in att if snap["records"][r]["outcome"] in OUTCOMES]
         counts = {o: 0 for o in OUTCOMES}
         for r in recs:
             if r["outcome"] in counts:

@@ -521,7 +521,7 @@ class Subjects(Base):
         self._disclose("NOT_SUPPORTED")
         page = self.by_key("page")["example.com/x"]
         self.assertEqual((page["records"], page["counts"]), (1, {"SUPPORTED": 0, "NOT_SUPPORTED": 1, "CANNOT_WITNESS": 0}))
-        self.assertEqual(self.subject(page["sid"])["counts"], {"SUPPORTED": 0, "NOT_SUPPORTED": 1, "CANNOT_WITNESS": 0})
+        self.assertEqual(self.subject(page["sid"])["subject"]["counts"], {"SUPPORTED": 0, "NOT_SUPPORTED": 1, "CANNOT_WITNESS": 0})
 
     def test_d146_a_disclose_record_with_no_readable_verdict_is_left_out_of_the_counts(self):
         self._disclose("MAYBE")
