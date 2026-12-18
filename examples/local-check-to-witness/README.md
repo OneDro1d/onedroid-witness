@@ -59,8 +59,9 @@ itself trustworthy, produce it somewhere the agent cannot edit, such as a CI job
    ```
 
    It refuses to run when the work tree has uncommitted changes anywhere, not only in the tested folder, because the
-   commit would not be the code that ran. Python's `__pycache__` files and the log file itself do not count. Commit
-   first, or pass `--allow-dirty`; the log then names no commit, and you cannot use `--commit` in step 4.
+   commit would not be the code that ran. Python's `__pycache__` folders and the log file itself do not count. Commit
+   first, or pass `--allow-dirty`; the log then names no commit, and you cannot use `--commit` in step 4. Files that
+   git ignores are not checked: if your tests import an ignored file, a change in it goes unnoticed.
 
    Every failure reaches the log: a failed `subTest`, an unexpected success, and a run that fails before any test (an
    import error) are all written as failing cases. A failed run is never logged as a pass.
@@ -86,7 +87,8 @@ itself trustworthy, produce it somewhere the agent cannot edit, such as a CI job
    Without `--public`, the record stays private to your account and is not published. `--public` means you consent to
    publish the log and the claim. The script sends the witness's consent text for you: "I confirm the claim and evidence
    use only public information, or information I am legally allowed to publish." Send only a log you may publish: test
-   names and failure messages become public.
+   names, failure messages and tracebacks become public, and a traceback carries the local file paths of your machine
+   (for example your home folder's name). Read the log before you send it with `--public`.
 
    Exit code: 0 when the witness answered SUPPORTED (and, with `--public`, the record was kept), 1 for any other answer
    (for example `tests-failed`), and 2 when no check could be made or a public record could not be kept.

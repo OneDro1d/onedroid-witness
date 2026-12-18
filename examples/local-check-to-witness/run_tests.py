@@ -26,13 +26,14 @@ def git(folder, *args):
 
 
 def uncommitted(folder, out_path):
-    """The work tree's uncommitted changes (anywhere in it, not only in folder), minus Python's caches and the log file."""
+    """The work tree's uncommitted changes (anywhere in it, not only in folder), minus __pycache__/ and the log file.
+    Files git ignores are not seen: a change in an ignored file the tests import goes unnoticed."""
     top = git(folder, "rev-parse", "--show-toplevel").strip()
     out_rel = os.path.relpath(os.path.abspath(out_path), top).replace(os.sep, "/")
     changes = []
     for line in git(folder, "status", "--porcelain", "--untracked-files=all").splitlines():
         path = line[3:].strip('"')
-        if line.startswith("?? ") and ("__pycache__/" in path or path.endswith(".pyc") or path == out_rel):
+        if line.startswith("?? ") and ("__pycache__/" in path or path == out_rel):
             continue
         changes.append(line)
     return changes
@@ -56,7 +57,10 @@ class Collect(unittest.TextTestResult):
         super().startTest(test)
 
     def _add(self, test, outcome, text="", suffix=""):
-        cls, name = split_id(test.id())
+        if isinstance(test, unittest.TestCase):
+            cls, name = split_id(test.id())
+        else:  # a class or module fixture that failed (setUpClass, setUpModule): unittest names it "setUpClass (mod.Cls)"
+            cls, name = "fixture", test.id()
         self.cases.append((cls, name + suffix, outcome, text, time.monotonic() - self._t0))
 
     def _kind(self, test, err):
