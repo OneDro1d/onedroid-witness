@@ -203,6 +203,22 @@ class RunTestsInARepo(unittest.TestCase):
         r = self.assert_failed_run(*self.run_main())
         self.assertGreaterEqual(r.detail["errors"], 1)
 
+    def test_a_failing_setupclass_is_an_error_with_a_readable_name(self):
+        self.make_repo({"test_ok.py": PASSING, "test_setup.py": """\
+            import unittest
+
+            class Setup(unittest.TestCase):
+                @classmethod
+                def setUpClass(cls):
+                    raise RuntimeError("no database")
+
+                def test_never_runs(self):
+                    pass
+            """})
+        r = self.assert_failed_run(*self.run_main())
+        self.assertEqual(r.detail["errors"], 1)
+        self.assertEqual(r.failing_tests, ["fixture.setUpClass (test_setup.Setup)"])
+
     def test_the_floor_logs_a_failed_run_that_named_no_failing_case(self):
         # whatever unittest does, wasSuccessful() False must leave a failing case in the log
         self.make_repo({"test_ok.py": PASSING})
@@ -231,6 +247,12 @@ class RunTestsInARepo(unittest.TestCase):
     def test_an_untracked_new_file_is_refused(self):
         self.make_repo({"test_ok.py": PASSING})
         self.write("src/extra.py", "X = 1\n")
+        self.assertEqual(self.run_main()[0], 2)
+
+    def test_a_stray_pyc_outside_pycache_is_refused(self):
+        # only __pycache__/ is skipped; a compiled module dropped next to the code could be what runs
+        self.make_repo({"test_ok.py": PASSING})
+        self.write("src/lib2.pyc", "x")
         self.assertEqual(self.run_main()[0], 2)
 
     def test_a_second_run_is_not_refused_for_caches_or_its_own_log(self):
