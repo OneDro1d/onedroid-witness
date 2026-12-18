@@ -14,6 +14,9 @@ from tests_claim.helpers import claim, obj_item, request
 AOL = "https://www.aol.com/news/even-full-reservoir-wouldnt-ensured-110000754.html"
 YAHOO = "https://www.yahoo.com/news/articles/even-full-reservoir-wouldnt-ensured-110000754.html"
 LATIMES = "https://www.latimes.com/environment/story/2025-11-21/palisades-fire-reservoir-water-state-report"
+ARXIV = "https://arxiv.org/abs/2604.22069"
+ARXIV_PDF_V = "https://arxiv.org/pdf/2604.22069v3"
+ARXIV_OLD_4 = "https://arxiv.org/abs/1501.0001"
 
 
 class Rule(unittest.TestCase):
@@ -61,6 +64,24 @@ class Rule(unittest.TestCase):
         # the IBAN rule reads the text unmasked
         self.assertIn("iban", screen.personal_data_hits("https://example.com/iban/DE89370400440532013000"))
 
+    def test_an_arxiv_id_in_the_path_is_not_a_phone(self):
+        # 18 Dec 2026, 3adao public round: a quote.in-source citing https://arxiv.org/abs/2604.22069 was refused 422
+        # personal-data (rules: phone). The id is YYMM.NNNNN: a dot joins a 4- and a 5-digit run, so the 7+ digit mask
+        # missed it and the phone pattern (which allows "." as a separator) read 9 digits.
+        self.assertEqual(screen.personal_data_hits(ARXIV), [])
+        self.assertEqual(screen.personal_data_hits(ARXIV_PDF_V), [])
+        self.assertEqual(screen.personal_data_hits(ARXIV_OLD_4), [])
+
+    def test_an_arxiv_url_inside_a_sentence_is_not_a_phone(self):
+        self.assertEqual(screen.personal_data_hits(f"The paper ({ARXIV}) says about one in six LPs avoids losses."), [])
+
+    def test_an_arxiv_shaped_number_outside_a_url_is_still_read(self):
+        # only a URL's path is masked: the same digits in a sentence are read by the phone rule as before
+        self.assertIn("phone", screen.personal_data_hits("Call 2604.22069 for the desk."))
+
+    def test_an_arxiv_shaped_number_in_the_query_string_is_still_read(self):
+        self.assertIn("phone", screen.personal_data_hits("https://example.com/search?q=2604.22069"))
+
     def test_digits_in_the_host_are_still_read_by_the_phone_rule(self):
         # only the path is masked: a phone number as the host's first label is still refused
         self.assertIn("phone", screen.personal_data_hits("https://4155550134.example.com/page"))
@@ -89,6 +110,14 @@ class ThroughTheApi(unittest.TestCase):
         code, out, _ = self.s.witness_call(self.quote("the form at https://example.com/contact?phone=4155550134"))
         self.assertEqual((code, out.get("error")), (422, "personal-data"), out)
         self.assertIn("phone", out["detail"])
+
+    def test_a_public_claim_citing_an_arxiv_url_is_accepted(self):
+        code, out, _ = self.s.witness_call(self.quote(f"the abstract at {ARXIV}"))
+        self.assertEqual(code, 200, out)
+
+    def test_screen_public_accepts_an_arxiv_url_as_an_evidence_name(self):
+        self.s.witness.screener.screen_public({"params": {"quote": "about one in six"}, "statement": None}, None,
+                                           [{"kind": "object", "name": ARXIV}])
 
     def test_screen_public_accepts_the_aol_url_as_url_evidence(self):
         self.s.witness.screener.screen_public({"params": {"url": AOL}, "statement": None}, None,

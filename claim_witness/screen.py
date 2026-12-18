@@ -5,7 +5,8 @@ screened two ways, and any hit refuses the claim with 422 personal-data and the 
   1. the evidence store's own credential rules, through the redact helper named by WITNESS_REDACT_BIN (tools/redact-copy,
      built into the image at /app/bin/redact-copy; the approach of onedroid-audit package_step.py redact_copy());
   2. personal-data rules the redact rules do not cover: email addresses, phone numbers, IBANs, payment card numbers and
-     US-style national id numbers. A run of 7+ digits inside a URL's path (an article id) is not read as a phone number (D139).
+     US-style national id numbers. A run of 7+ digits inside a URL's path (an article id) is not read as a phone number (D139),
+     and neither is an arXiv identifier there (YYMM.NNNNN).
 Image and PDF objects (by declared media type or by their first bytes) are refused on public claims (422 media-not-allowed).
 A public claim cannot be screened without the helper: 503, nothing signed. Private claims are not screened.
 """
@@ -30,6 +31,10 @@ NATIONAL_ID = re.compile(r"(?<![0-9A-Za-z])\d{3}-\d{2}-\d{4}(?![0-9A-Za-z])")
 URL = re.compile(r"https?://[^\s<>\"'`]+", re.IGNORECASE)
 URL_PATH_ID_DIGITS = 7
 _PATH_ID = re.compile(r"\d{%d,}" % URL_PATH_ID_DIGITS)
+# An arXiv identifier (YYMM.NNNN or YYMM.NNNNN, optional vN) in a URL's path is not a phone number either: a dot joins a 4- and
+# a 4/5-digit run, so the run mask above misses it and the phone pattern (which allows "." between digits) read 9 digits
+# (https://arxiv.org/abs/2604.22069 was refused 422 personal-data, 18 Dec 2026). A phone number never has the 4.4/4.5 shape.
+_PATH_ARXIV_ID = re.compile(r"(?<![\d.])\d{4}\.\d{4,5}(?:v\d+)?(?![\d.])")
 MAGIC = (b"\x89PNG", b"\xff\xd8\xff", b"GIF87a", b"GIF89a", b"%PDF-", b"BM", b"II*\x00", b"MM\x00*")
 
 
@@ -92,6 +97,7 @@ def _mask_url_path_ids(text):
         ends = [i for i in (u.find("?", host_end), u.find("#", host_end)) if i >= 0]
         path_end = min(ends) if ends else len(u)
         path = _PATH_ID.sub(lambda d: "x" * len(d.group(0)), u[host_end:path_end])
+        path = _PATH_ARXIV_ID.sub(lambda d: "x" * len(d.group(0)), path)
         return u[:host_end] + path + u[path_end:]
     return URL.sub(mask, text)
 
