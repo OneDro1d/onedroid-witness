@@ -4,13 +4,15 @@
 
 The claim is "this test output reports at least one test run and no failures, for commit <sha>" (the witness's
 tests.pass method). The witness reads the log by rule (no language model), signs its answer with a key the machine that
-ran the tests never holds, and seals it in a batch anchored on a public chain. With --public the record is kept and
+ran the tests never holds, and seals it in an anchored batch (a public record: on Base mainnet). With --public the record is kept and
 anyone can open it at https://onedroid.ai/evidence/r/<record id>; without it the record is private to your account.
 
 Needs an API key: make one at https://evidence.onedroid.ai/account/api-keys and put it in the environment variable
 ONEDROID_WITNESS_KEY, or in a file named by --key-file. The key is sent only in the Authorization header and never printed.
-A tests.pass check costs 1 credit. Python 3.9+, standard library only.
-Exit code: 0 when the witness answered SUPPORTED, 1 for any other answer, 2 when the check could not be made.
+A tests.pass check costs 1 credit; a public record also pays its share of the Base mainnet anchor that seals it, at least
+1 credit (https://evidence.onedroid.ai/api/witness/price, "seal"). Python 3.9+, standard library only.
+Exit code: 0 when the witness answered SUPPORTED (and, with --public, the record was kept), 1 for any other answer, 2 when
+the check could not be made or a public record could not be kept.
 """
 import argparse
 import base64
@@ -138,8 +140,10 @@ def main(argv=None):
     if a.public:
         kept = w.keep(answer, public=True)
         print("kept:     ", kept)
-        if kept == 200:
-            print("public record:", RECORD_PAGE + rid)
+        if kept != 200:
+            print("witness_check: the record was not kept, so it is not public", file=sys.stderr)
+            return 2
+        print("public record:", RECORD_PAGE + rid)
     else:
         print("private record: run with --public to publish it")
     return 0 if pred.get("outcome") == "SUPPORTED" else 1
