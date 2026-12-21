@@ -45,6 +45,18 @@ def run(claim_text, quote, source, media_type="text/plain"):
     return methods.run(MID, {"claim": claim_text, "quote": quote}, {"source": obj(source, media_type)})
 
 
+def missing(r, claim_text, kind="number"):
+    """(how many, the first one as the claim writes it): detail is scalars only (schemas._detail), so the first missing number
+    or name is given as offsets into the claim."""
+    a, b = r.detail[f"{kind}_missing_at"], r.detail[f"{kind}_missing_end"]
+    return r.detail[f"{kind}s_missing"], claim_text[a:b]
+
+
+def dropped(r):
+    """(how many conditions were dropped, the first, in the closed list's own words)."""
+    return r.detail["conditions_dropped"], r.detail["condition_dropped"]
+
+
 class Registered(unittest.TestCase):
     def test_method_is_registered_mechanical_and_pure(self):
         m = methods.get(MID)
@@ -88,28 +100,31 @@ class Findings(unittest.TestCase):
         r = run("The model has 422B parameters.", "The model has 422.1B parameters", src)
         self.assertEqual(r.finding, "claim-rounded")
         self.assertEqual(methods.finding_class(MID, "claim-rounded"), "positive")
-        self.assertEqual(r.detail["numbers_rounded"], ["422B"])
+        self.assertEqual((r.detail["numbers_rounded"], r.detail["numbers_missing"]), (1, 0))
         self.assertEqual(run("The model has 422 billion parameters.", "422.1B parameters", src).finding, "claim-rounded")
 
     def test_a_number_more_than_half_a_unit_away_is_absent(self):
-        r = run("The model has 421B parameters.", "The model has 422.1B parameters", "The model has 422.1B parameters in total.")
+        c = "The model has 421B parameters."
+        r = run(c, "The model has 422.1B parameters", "The model has 422.1B parameters in total.")
         self.assertEqual(r.finding, "number-absent")
-        self.assertEqual(r.detail["numbers_missing"], ["421B"])
+        self.assertEqual(missing(r, c), (1, "421B"))
 
     def test_a_number_the_context_does_not_hold_is_absent(self):
         src = "Each token is routed to the top-10 experts plus a shared expert."
-        r = run("Each token uses 11 active experts.", "routed to the top-10 experts plus a shared expert", src)
+        c = "Each token uses 11 active experts."
+        r = run(c, "routed to the top-10 experts plus a shared expert", src)
         self.assertEqual(r.finding, "number-absent")
         self.assertEqual(methods.finding_class(MID, "number-absent"), "negative")
-        self.assertEqual(r.detail["numbers_missing"], ["11"])
+        self.assertEqual(missing(r, c), (1, "11"))
 
     def test_percent_and_plain_numbers_are_different_units(self):
         r = run("Usage grew 40%.", "usage grew by 40 points", "Last year usage grew by 40 points.")
-        self.assertEqual((r.finding, r.detail["numbers_missing"]), ("number-absent", ["40%"]))
+        self.assertEqual((r.finding, missing(r, "Usage grew 40%.")), ("number-absent", (1, "40%")))
 
     def test_a_month_the_context_does_not_hold_is_absent(self):
-        r = run("The model was released in April 2026.", "released in March 2026", "The model was released in March 2026.")
-        self.assertEqual((r.finding, r.detail["numbers_missing"]), ("number-absent", ["April"]))
+        c = "The model was released in April 2026."
+        r = run(c, "released in March 2026", "The model was released in March 2026.")
+        self.assertEqual((r.finding, missing(r, c)), ("number-absent", (1, "April")))
 
     def test_a_negation_in_the_source_the_claim_drops_differs(self):
         src = "The update does not reduce latency by 40%."
@@ -133,7 +148,7 @@ class Findings(unittest.TestCase):
         r = run("Pro users get 50 GB of storage.", "Pro users get up to 50 GB of storage", src)
         self.assertEqual(r.finding, "condition-dropped")
         self.assertEqual(methods.finding_class(MID, "condition-dropped"), "negative")
-        self.assertEqual(r.detail["conditions_dropped"], ["up to", "if"])
+        self.assertEqual(dropped(r), (2, "up to"))
 
     def test_a_bound_of_the_same_class_keeps_it(self):
         src = "Pro users get up to 50 GB of storage if they enable sync."
@@ -144,25 +159,26 @@ class Findings(unittest.TestCase):
 
     def test_a_bound_of_another_class_does_not_keep_it(self):
         r = run("Calls cost at least 2 credits.", "no more than 2 credits", "Calls cost no more than 2 credits.")
-        self.assertEqual((r.finding, r.detail["conditions_dropped"]), ("condition-dropped", ["no more than"]))
+        self.assertEqual((r.finding, dropped(r)), ("condition-dropped", (1, "no more than")))
 
     def test_a_dropped_stage_and_hedge(self):
         r = run("The feature is available for users in Europe.", "for users in Europe",
                 "The feature is in beta for users in Europe.")
-        self.assertEqual((r.finding, r.detail["conditions_dropped"]), ("condition-dropped", ["beta"]))
+        self.assertEqual((r.finding, dropped(r)), ("condition-dropped", (1, "beta")))
         r = run("The change cuts costs by 30%.", "cuts costs by 30%", "The change could cut costs by 30%. It cuts costs by 30%.")
         self.assertEqual(r.finding, "claim-matches")  # the quote's own sentence has no hedge
         r = run("The change cuts costs by 30%.", "cut costs by 30%", "The change could cut costs by 30%.")
-        self.assertEqual((r.finding, r.detail["conditions_dropped"]), ("condition-dropped", ["could"]))
+        self.assertEqual((r.finding, dropped(r)), ("condition-dropped", (1, "could")))
         self.assertEqual(run("The change may cut costs by 30%.", "cut costs by 30%", "The change could cut costs by 30%.").finding,
                          "claim-matches")
 
     def test_a_name_the_context_does_not_hold_is_subject_missing(self):
         src = "Gemini 3 Pro launched today.\nOn the hardest test, it scores 52.0% with no tools."
-        r = run("Gemini 3 Pro scores 52% on the hardest test.", "it scores 52.0%", src)
+        c = "Gemini 3 Pro scores 52% on the hardest test."
+        r = run(c, "it scores 52.0%", src)
         self.assertEqual(r.finding, "subject-missing")
         self.assertEqual(methods.finding_class(MID, "subject-missing"), "neutral")
-        self.assertEqual(r.detail["names_missing"], ["Gemini 3 Pro"])
+        self.assertEqual(missing(r, c, "name"), (1, "Gemini 3 Pro"))
         self.assertEqual(run("Gemini 3 Pro launched today.", "Gemini 3 Pro launched", src).finding, "claim-matches")
 
     def test_names_are_compared_case_ignored_and_common_openers_are_not_names(self):
@@ -178,9 +194,20 @@ class Findings(unittest.TestCase):
         self.assertEqual(methods.finding_class(MID, "quote-absent"), "negative")
 
     def test_a_missing_number_outranks_a_dropped_condition_and_both_are_listed(self):
-        r = run("Plans cost 12 dollars.", "start at about 10 dollars", "Plans start at about 10 dollars if billed yearly.")
+        c = "Plans cost 12 dollars."
+        r = run(c, "start at about 10 dollars", "Plans start at about 10 dollars if billed yearly.")
         self.assertEqual(r.finding, "number-absent")
-        self.assertEqual((r.detail["numbers_missing"], r.detail["conditions_dropped"]), (["12"], ["about", "if"]))
+        self.assertEqual((missing(r, c), dropped(r)), ((1, "12"), (2, "about")))
+
+    def test_detail_is_scalars_only_as_the_signer_requires(self):
+        from claim_witness import schemas
+        r = run("Gemini 3 Pro costs 12 dollars.", "start at about 10 dollars", "Plans start at about 10 dollars if billed yearly.")
+        schemas._detail(r.detail)  # raises SchemaError on a list or a long string
+        self.assertEqual(r.detail["name_missing_at"], 0)
+        r = run("Revenue grew 20%.", "Revenue grew 20%", "Revenue grew 20%.")
+        schemas._detail(r.detail)
+        self.assertEqual((r.detail["number_missing_at"], r.detail["name_missing_at"], r.detail["condition_dropped"]),
+                         (None, None, None))
 
     def test_a_quote_across_a_line_break_takes_both_sentences_as_context(self):
         src = "Gemini 3 Pro is the new model, and on the hardest test\nit scores 52.0%."
@@ -225,7 +252,7 @@ class ThroughTheApi(k.Base, unittest.TestCase):
         self.assertEqual(out["price"]["lines"], [{"item": "check", "credits": 1}])
         code, out, _ = self.s.witness_call(self.body("The model has 11B parameters."))
         p = h.payload_of(out["envelope"])["predicate"]
-        self.assertEqual((p["finding"], p["outcome"], p["detail"]["numbers_missing"]), ("number-absent", "NOT_SUPPORTED", ["11B"]))
+        self.assertEqual((p["finding"], p["outcome"], p["detail"]["numbers_missing"]), ("number-absent", "NOT_SUPPORTED", 1))
 
     def test_witness_verify_reruns_it_offline(self):
         code, out, _ = self.s.witness_call(self.body())

@@ -3231,3 +3231,36 @@ Secret) is loom-armarium's.
      figure such as "Arm +24.2% (157.04 -> 195.04)" states. Great Expectations was weighed for figures in tables and not
      taken: a data-pipeline framework does not belong in the pinned methods tarball. Tests (RED first):
      `tests_claim/test_compute_figure_change.py`.
+
+274. **claim.matches-quote 1.0.0: does the claim keep what its quote says? By code, no model (library 1.33.0; D13 W1,
+     Michal's "D13 A", Slack C0CDYK0D6KW/1797816709.669759; the Xyntherium lessons page, W1).** A quote.in-source record
+     says only that the source holds the passage, and readers take it as "the claim is true". The new method takes params
+     `{claim, quote}` (each 1 to 4000 characters of NFC text) and one object in slot `source`, read as quote.in-source reads
+     it. The quote must be in the source (else quote-absent). The claim is then compared with the CONTEXT, the sentence or
+     sentences that hold the quote (a sentence ends at a line break or at . ! ? before a space or the end), because a writer
+     can quote around a condition or a "not". Decisions: (1) Numbers keep their unit (%, x, or a scale k/K/thousand,
+     M/million/mn, B/billion/bn, T/trillion/tn): equal values match (52% for 52.0%, 4000 for 4,000, 4 thousand for 4,000);
+     a claim's number within half a unit of its last written place is claim-rounded, positive (422B for 422.1B), anything
+     else is number-absent; a month name in the claim must be in the context. (2) Names are runs of capitalised words with
+     the numbers inside or after them (Gemini 3 Pro, GPT-5), compared case ignored; a sentence's first word is not a name
+     when it is a common opening word (The, It, In ...). A name the context lacks is subject-missing, NEUTRAL: the passage
+     does not say whom it is about (Google's "it scores 52.0%"), which is no proof either way. (3) Negation words in the
+     claim and in the quote with the three words before it must agree; "no more/less/fewer than" are bounds, not negation.
+     A "not" further back in the sentence is not counted, so an unrelated clause does not flip the result. (4) Conditions
+     are a closed list over the context: a bound before a number is kept by any bound of its class (upper: up to, at most,
+     as much as, no more than, under ...; lower: at least, more than, over ...; approximate: about, around, nearly, ~ ...),
+     a hedge (may, might, could, expected to, estimated, projected, plans to) by any hedge, and if, unless, except,
+     excluding, provided that, as long as, subject to, only, beta, preview, pilot only by themselves. "may" counts only in
+     lower case, so the month May is not a hedge. (5) One finding, the first that applies: quote-absent, number-absent,
+     negation-differs, condition-dropped (all negative), subject-missing (neutral), claim-rounded, claim-matches (positive):
+     a known problem outranks an unknown one. (6) detail is scalars only, as the signer's schema requires
+     (`schemas._detail`: never evidence text): the counts numbers_missing, numbers_rounded, names_missing,
+     conditions_dropped; offsets of the first missing number and name into the claim (after canon/1's character step, as
+     compared); the first dropped condition in the closed list's words; the two negation booleans; the quote's and the
+     context's offsets in the source. (7) Exact decimals, never floats. Limits, stated on every record: common words are not
+     compared ("molecular biology" against "biology" matches, a test says so), and whether the claim is true was not judged.
+     W3 (conditions and arithmetic inside judge.supports) is separate; a computed figure such as "30 points" from 86.8% and
+     58.5% is number-absent here, and compute.figure is the method for it. Mechanical and pure: priced as one check
+     (1 credit), in the methods tarball, re-run offline by witness-verify. Decision 273 is #81's (Rekor), so this is 274.
+     Tests (RED first, a3957d6): `tests_claim/test_claim_matches_quote.py`; the detail assertions moved from lists to
+     scalars after the first GREEN run met the signer's schema.
