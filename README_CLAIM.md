@@ -3328,8 +3328,9 @@ Secret) is loom-armarium's.
      twenty"); "percent"/"per cent" after one is %, "times" is x; twice and double are 2x, triple and thrice 3x, half is 0.5
      (not after first or second; "double-digit" is no number); a lone "one" before of/another/by or after no/any/each/the
      is no number; a number word never starts a name ("Ten users" is 10). Floor: a quantity word with no value (dozens,
-     hundreds, thousands, millions, billions, trillions, several, a few, a couple, a handful, tens of) is number-absent
-     unless the context has the same word, never kept by a number. F5 in a pair written a-b, a to b or between a and b,
+     hundreds, thousands, millions, billions, trillions, several, a few, a couple, a handful, tens of) or a fraction ("a
+     third", "two-thirds", "one and a half"; its numerator is not read on its own) is number-absent unless the context has
+     the same words, never kept by a number. F5 in a pair written a-b, a to b or between a and b,
      the second number's unit carries to a first one written without one ("5-10%" holds 5%), so "5%" against "5-10%" is
      condition-dropped "range", not number-absent; a change ("rose from 5 to 10%", F3b) carries it too but drops no range.
      Limits, stated on every record: common words are not compared

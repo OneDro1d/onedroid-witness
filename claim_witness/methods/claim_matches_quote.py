@@ -87,7 +87,11 @@ NUMBER_WORDS = frozenset(SMALL) | frozenset(TENS) | frozenset(MULTIPLIERS) | fro
 # F6 floor: a quantity word with no value is kept only by the same word in the context, never by a number
 VAGUE = ("dozens", "hundreds", "thousands", "millions", "billions", "trillions", "several", "a few", "a couple",
          "a handful", "tens of")
-VAGUE_RE = re.compile(r"(?<![\w-])(" + "|".join(re.escape(p) for p in VAGUE) + r")(?![\w-])", re.IGNORECASE)
+# a fraction is not valued either: "a third", "two-thirds", "one and a half" (its numerator is no number of its own)
+FRACTION = (r"(?:a|an|one|two|three|four|five|six|seven|eight|nine|ten)[\s-](?:thirds?|quarters?|fifths?|sixths?|sevenths?"
+            r"|eighths?|ninths?|tenths?)|(?:(?:zero|one|two|three|four|five|six|seven|eight|nine|ten)\s)?and a half")
+VAGUE_RE = re.compile(r"(?<![\w-])(" + FRACTION + "|" + "|".join(re.escape(p) for p in VAGUE) + r")(?![\w-])",
+                      re.IGNORECASE)
 VAGUE_WORDS = frozenset(w for p in VAGUE for w in p.split() if w not in ("a", "of"))
 LETTERS = re.compile(r"[A-Za-z]+")
 WORD_UNIT = re.compile(r"\s?(percent|per cent)\b|\s(times)\b", re.IGNORECASE)
@@ -198,8 +202,9 @@ def _vague(text, skip=()):
 
 
 def _all_numbers(text, skip=()):
-    """Digits and words together, in the order they appear (F6)."""
-    return sorted(_numbers(text, skip) + _word_numbers(text, skip))
+    """Digits and words together, in the order they appear (F6); the words of a fraction or quantity word are not read."""
+    vague = [(a, a + len(w)) for a, w in _vague(text, skip)]
+    return sorted(_numbers(text, skip) + _word_numbers(text, list(skip) + vague))
 
 
 def _carry_range_units(text, have):
