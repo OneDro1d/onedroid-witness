@@ -1,13 +1,16 @@
-"""compute.figure 1.0.0 (brief-gaps W2, R16a): does a stated figure follow from the selected cells of a table? Findings:
-+ computed-matches, - computed-differs. No model: the figure is recomputed by code with exact decimals.
+"""compute.figure 1.1.0 (brief-gaps W2, R16a; 1.1.0 percent-change, verification-tools scan 21 Dec 2026): does a stated figure
+follow from the selected cells of a table? Findings: + computed-matches, - computed-differs. No model: the figure is recomputed
+by code with exact decimals.
 
-Params (checked in methods/__init__.py): operation sum|difference|ratio|percentage|average|count, stated (the number as
-written: digits, optional sign, optional comma thousands groups, optional decimals, and a trailing % for percentage only),
+Params (checked in methods/__init__.py): operation sum|difference|ratio|percentage|average|count|percent-change, stated (the
+number as written: digits, optional sign, optional comma thousands groups, optional decimals, and a trailing % for percentage
+and percent-change only),
 columns (header names), rows? (1-based data rows, the header not counted; every row when omitted), decimals? | significant?.
 Evidence slot `table`: an object (CSV, UTF-8, the first row is the header) or an observation (its response.body).
 
-The cells are taken row by row, then by column in the order given. difference, ratio and percentage take exactly two cells
-a, b: a - b, a / b, a / b * 100; sum and average add the cells; count counts them (they need not be numbers). Rounding is
+The cells are taken row by row, then by column in the order given. difference, ratio, percentage and percent-change take
+exactly two cells a, b: a - b, a / b, a / b * 100, (b - a) / a * 100 (the change from a to b as a percentage of a; a = 0 is a
+division by zero); sum and average add the cells; count counts them (they need not be numbers). Rounding is
 `decimals`, else `significant` figures of `stated`, else the decimals of `stated` as written. The figure matches when the
 recomputed value is within half a unit of that last place (round-half-up and round-half-even writers both match). detail:
 operation, cells, decimals (negative for significant figures above the units place), computed_scaled and stated_scaled
@@ -22,9 +25,10 @@ import re
 from . import observed
 from .result import Result
 
-VERSION = "1.0.0"
-OPERATIONS = ("sum", "difference", "ratio", "percentage", "average", "count")
-TWO_CELL = ("difference", "ratio", "percentage")
+VERSION = "1.1.0"  # 1.1.0 (library 1.32.0): percent-change, (b - a) / a * 100
+OPERATIONS = ("sum", "difference", "ratio", "percentage", "average", "count", "percent-change")
+TWO_CELL = ("difference", "ratio", "percentage", "percent-change")
+PERCENT = ("percentage", "percent-change")  # the operations whose `stated` may end in %
 MAX_COLUMNS, MAX_ROWS, MAX_DECIMALS, MAX_SIGNIFICANT = 20, 1000, 10, 15
 NUMBER = re.compile(r"^[+-]?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.(\d+))?$", re.ASCII)  # ASCII digits only (holdout F5)
 
@@ -96,6 +100,10 @@ def _compute(op, nums):
     a, b = nums
     if op == "difference":
         return a - b, None
+    if op == "percent-change":
+        if a == 0:
+            return None, {"division": "by-zero"}
+        return (b - a) / a * 100, None
     if b == 0:
         return None, {"division": "by-zero"}
     return (a / b) * (100 if op == "percentage" else 1), None
@@ -104,7 +112,7 @@ def _compute(op, nums):
 def run(params, evidence):
     table = evidence["table"]
     op = params["operation"]
-    stated, written = parse_number(params["stated"], percent=op == "percentage")
+    stated, written = parse_number(params["stated"], percent=op in PERCENT)
     if table.get("kind") == "observation":
         problem = observed.page_problem(table)
         if problem:

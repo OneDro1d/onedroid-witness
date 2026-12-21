@@ -3214,3 +3214,14 @@ Secret) is loom-armarium's.
      byte, renamed. Existing tests of the check (`test_contradicted_check`) run with it on; changed expectation:
      `test_witness_models.DecisionModels.test_a_contradiction_at_high_confidence` (NOT_SUPPORTED on the vote again).
      Tests (RED first): `tests_claim/test_contradicted_check_off.py`.
+272. **compute.figure 1.1.0 adds percent-change, the change from one cell to another as a percentage of the first (library
+     1.32.0; trilix's verification-tools scan of 21 Dec 2026, item 4, under Michal's word of 21 Dec in C0C2V4LADEK
+     1797850059.884249).** A sixth two-cell operation: `percent-change` takes cells a, b in decision 235's order (row by
+     row, then by column as given, so columns [old, new] on one row, or one column with rows [old, new]) and computes
+     (b - a) / a x 100 with exact decimals. `stated` may carry a sign and a trailing % (`+24.2%`, `-1.8%`), as
+     `percentage`'s may (`compute_figure.PERCENT`); a trailing % is still refused for every other operation. a = 0 is a
+     division by zero: no finding, reason unreadable. The rounding rule, the statement template, the limits text, the
+     findings and the price (one check line, 1 credit) are unchanged, and so are the other five operations. It is what a
+     figure such as "Arm +24.2% (157.04 -> 195.04)" states. Great Expectations was weighed for figures in tables and not
+     taken: a data-pipeline framework does not belong in the pinned methods tarball. Tests (RED first):
+     `tests_claim/test_compute_figure_change.py`.
