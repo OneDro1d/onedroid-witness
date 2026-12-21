@@ -6,8 +6,8 @@ a tampered checkpoint that fails.
   b64), log: {url, origin, key (the log's Ed25519 SPKI b64)}, valid_from, valid_to}; carried over by a rotation.
 - The signer's tlog_sign(signed batch header) signs sha256(canonical signed header) with the ECDSA P-256 log key, only for a
   header this signer signed and only while that key is listed with purpose rekor-entries.
-- The sealer, after the notary, submits one hashedrekord entry per batch (cfg.tlog), best-effort: the anchor and the seal
-  never wait for it; a failure is kept as {state: failed, reason, attempts} and tried again on later ticks; a logged entry is
+- The sealer marks each closed public batch {state: pending}; the log round (its own "tlog" thread and lock, never the sealer
+  tick) submits one hashedrekord entry per batch (cfg.tlog), best-effort: the anchor and the seal never wait for it; a failure is kept as {state: failed, reason, attempts} and tried again on later ticks; a logged entry is
   kept only after it verifies offline against the pinned log key, the batch's own digest and the listed log key.
 - The seal view always carries `tlog`: the entry ({state: logged, ...}), {state: failed, ...}, or {state: off}.
 - witness-verify checks a logged entry offline (step 4b); a failed or off entry is a NOTE line, never a FAIL."""
@@ -349,10 +349,10 @@ class LogThread(unittest.TestCase):
     def test_a_down_log_costs_one_attempt_per_round(self):
         s, rekor, _ = stack()
         try:
-            first = check(s)
+            first = check(s, 1)
             s.clock.advance(3601)
             s.witness.sealer.tick(tlog=False)
-            second = check(s)
+            second = check(s, 2)
             s.clock.advance(3601)
             s.witness.sealer.tick(tlog=False)
             rekor.down = True

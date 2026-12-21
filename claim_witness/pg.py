@@ -546,9 +546,10 @@ class PostgresStorage(Storage):
             rows = self._q(f"SELECT {', '.join(BATCH_FIELDS)} FROM batches WHERE state = %s ORDER BY first_seq", (state,), fetch="all")
         return [self._batch(r) for r in rows]
 
-    def batches_tlog_failed(self, max_attempts, limit):
+    def batches_tlog_due(self, max_attempts, limit):
         rows = self._q(f"SELECT {', '.join(BATCH_FIELDS)} FROM batches WHERE tlog IS NOT NULL "
-                       "AND tlog::jsonb->>'state' = 'failed' AND COALESCE((tlog::jsonb->>'attempts')::int, 0) < %s "
+                       "AND (tlog::jsonb->>'state' = 'pending' OR (tlog::jsonb->>'state' = 'failed' "
+                       "AND COALESCE((tlog::jsonb->>'attempts')::int, 0) < %s)) "
                        "ORDER BY first_seq DESC LIMIT %s", (int(max_attempts), int(limit)), fetch="all")
         return [self._batch(r) for r in rows]
 

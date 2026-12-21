@@ -223,7 +223,7 @@ class Storage:
     def update_batch(self, batch_id, **fields): raise NotImplementedError
     def get_batch(self, batch_id): raise NotImplementedError
     def batches(self, state=None): raise NotImplementedError
-    def batches_tlog_failed(self, max_attempts, limit): raise NotImplementedError  # decision 273, newest first
+    def batches_tlog_due(self, max_attempts, limit): raise NotImplementedError  # decision 273: pending + failed under the cap, newest first
     def get_seal(self, payload_id): raise NotImplementedError
     # B3, kept records (BD1): ciphertext and wrapped keys only, the owner index as keyed tokens, share tokens as hashes
     def put_kept(self, row): raise NotImplementedError
@@ -633,10 +633,10 @@ class MemoryStorage(Storage):
         with self.lock:
             return [copy.deepcopy(b) for b in self.batch_rows.values() if state is None or b["state"] == state]
 
-    def batches_tlog_failed(self, max_attempts, limit):
+    def batches_tlog_due(self, max_attempts, limit):
         with self.lock:
-            rows = [b for b in self.batch_rows.values() if (b.get("tlog") or {}).get("state") == "failed"
-                    and int(b["tlog"].get("attempts") or 0) < max_attempts]
+            rows = [b for b in self.batch_rows.values() if (b.get("tlog") or {}).get("state") == "pending"
+                    or ((b.get("tlog") or {}).get("state") == "failed" and int(b["tlog"].get("attempts") or 0) < max_attempts)]
             rows.sort(key=lambda b: b["first_seq"], reverse=True)
             return [copy.deepcopy(b) for b in rows[:limit]]
 

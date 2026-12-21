@@ -10,7 +10,9 @@ Each tick:
   3. repeats the notary for batches whose seal has not landed or is not final on every chain (the same key and bytes, so the
      same request; B3W: the real notary answers final:false on base-sepolia at write time);
   4. brings each kept record's n-dim object up to date (records.Records.ndim_sync_all). In start() this runs in its own
-     thread ("ndim"), because the first create of an owner's claimant chain can take minutes and must not hold up sealing.
+     thread ("ndim"), because the first create of an owner's claimant chain can take minutes and must not hold up sealing;
+  5. decision 273: logs each public batch marked pending at close in Rekor v2 (tlog_tick). In start() this too runs in its
+     own thread ("tlog") under its own lock: a log that never answers must not hold up sealing (trilix's #81 gate).
 
 batch_id = H(canonical {witness, first_seq, last_seq, root}). opened_at is the time of the batch's first leaf, closed_at the
 tick's time. Without a notary a batch is closed and proved but never anchored (state "unanchored"; its seal stays pending).
@@ -96,9 +98,11 @@ class Sealer:
         self.w = witness
         self.lock = threading.Lock()
         self.ndim_lock = threading.Lock()
+        self.tlog_lock = threading.Lock()
         self._stop = threading.Event()
         self.thread = None
         self.ndim_thread = None
+        self.tlog_thread = None
 
     # ------------------------------------------------------------------------------------------------------- reads
 
@@ -121,16 +125,19 @@ class Sealer:
 
     # ------------------------------------------------------------------------------------------------------- the tick
 
-    def tick(self, ndim=True):
-        """Close what is due, repeat unlanded or not-yet-final notary calls, sync n-dim (unless ndim=False: the n-dim thread
-        does that). Returns the ids of the batches closed."""
+    def tick(self, ndim=True, tlog=True):
+        """Close what is due, repeat unlanded or not-yet-final notary calls, then (outside the sealer lock) sync n-dim and run
+        a log round, unless ndim=False / tlog=False: in start() their own threads do that. The sealer lock never covers a
+        Rekor call (trilix's #81 gate: a log that accepts and never answers held every close for (batches + 20) x 30 s).
+        Returns the ids of the batches closed."""
         with self.lock:
             closed = self._close_due()
             self._retry_notary()
-            self._retry_tlog(skip=set(closed))  # a batch closed this tick was just submitted
             self._charge_sweep()
         if ndim:
             self.ndim_tick()
+        if tlog:
+            self.tlog_tick()
         return closed
 
     def ndim_tick(self):
@@ -192,18 +199,42 @@ class Sealer:
                                for i, r in enumerate(rows)])
         if client is not None:
             self._notarize(batch["id"], full, client)
-        if tier == "public":
-            self._tlog(batch["id"], full)
+        if tier == "public" and getattr(cfg, "tlog", None) is not None:
+            st.update_batch(batch["id"], tlog={"state": "pending"})  # the log round (tlog_tick) submits it
         return batch["id"], signed["log_seq"]
 
     # ------------------------------------------------------------------------------------------------------- the log entry
 
-    def _tlog(self, batch_id, signed_header, attempts=0):
-        """Decision 273: log the signed header in Rekor v2 (cfg.tlog), best-effort. Never raises and never touches the anchor:
-        any failure, the signer's included, is kept as {state: failed, reason, attempts} for a later tick."""
+    def tlog_tick(self):
+        """One log round, under its own lock (never the sealer's): each public batch marked pending at close, or failed under
+        TLOG_MAX_ATTEMPTS, newest first, at most TLOG_RETRY_ROWS. The round stops at the first `unreachable` answer (a refused
+        connection or a timeout): the log is down, and the rest would each wait the full timeout and spend an attempt. A batch
+        closed with no log client has no mark and is never submitted."""
         client = getattr(self.w.cfg, "tlog", None)
         if client is None:
             return
+        with self.tlog_lock:
+            try:
+                due = self.w.storage.batches_tlog_due(TLOG_MAX_ATTEMPTS, TLOG_RETRY_ROWS)
+            except Exception as e:  # noqa: BLE001 - the next round reads again
+                print(f"sealer: tlog batches not read ({type(e).__name__})", file=sys.stderr, flush=True)
+                return
+            for b in due:
+                if anchoring_of(b["header"]) != "public":
+                    continue
+                t = b.get("tlog") or {}
+                res = self._tlog(b["id"], b["header"], attempts=int(t.get("attempts") or 0) if t.get("state") == "failed"
+                                 else 0)
+                if res is not None and str(res.get("reason") or "").startswith("unreachable"):
+                    break
+
+    def _tlog(self, batch_id, signed_header, attempts=0):
+        """Decision 273: log the signed header in Rekor v2 (cfg.tlog), best-effort. Never raises and never touches the anchor:
+        any failure, the signer's included, is kept as {state: failed, reason, attempts} for a later round. Returns the result
+        kept (None without a client)."""
+        client = getattr(self.w.cfg, "tlog", None)
+        if client is None:
+            return None
         try:
             s = self.w.signer.tlog_sign(signed_header)
             res = client.submit(s["digest"], s["signature"], s["public"])
@@ -214,15 +245,9 @@ class Sealer:
             res = {"state": "failed", "reason": str(res.get("reason"))[:400], "attempts": attempts + 1}
         try:
             self.w.storage.update_batch(batch_id, tlog=res)
-        except Exception as e:  # noqa: BLE001 - the entry is tried again next tick
+        except Exception as e:  # noqa: BLE001 - the entry is tried again next round
             print(f"sealer: tlog result not stored ({type(e).__name__})", file=sys.stderr, flush=True)
-
-    def _retry_tlog(self, skip=()):
-        if getattr(self.w.cfg, "tlog", None) is None:
-            return
-        for b in self.w.storage.batches_tlog_failed(TLOG_MAX_ATTEMPTS, TLOG_RETRY_ROWS):
-            if anchoring_of(b["header"]) == "public" and b["id"] not in skip:
-                self._tlog(b["id"], b["header"], attempts=int((b.get("tlog") or {}).get("attempts") or 0))
+        return res
 
     def _notarize(self, batch_id, signed_header, client):
         tier = anchoring_of(signed_header)
@@ -314,7 +339,7 @@ class Sealer:
         def loop():
             while not self._stop.wait(poll):
                 try:
-                    self.tick(ndim=False)
+                    self.tick(ndim=False, tlog=False)
                 except Exception as e:  # noqa: BLE001 - the loop keeps going; the next tick retries
                     print(f"sealer: tick failed ({type(e).__name__})", file=sys.stderr, flush=True)
 
@@ -322,15 +347,25 @@ class Sealer:
             while not self._stop.wait(poll):
                 self.ndim_tick()
 
+        def tlog_loop():
+            while not self._stop.wait(poll):
+                try:
+                    self.tlog_tick()
+                except Exception as e:  # noqa: BLE001 - the next round retries
+                    print(f"sealer: tlog round failed ({type(e).__name__})", file=sys.stderr, flush=True)
+
         self.thread = threading.Thread(target=loop, daemon=True, name="sealer")
         self.thread.start()
         if self.w.cfg.armarium is not None:
             self.ndim_thread = threading.Thread(target=ndim_loop, daemon=True, name="ndim")
             self.ndim_thread.start()
+        if getattr(self.w.cfg, "tlog", None) is not None:
+            self.tlog_thread = threading.Thread(target=tlog_loop, daemon=True, name="tlog")
+            self.tlog_thread.start()
         return self.thread
 
     def stop(self):
         self._stop.set()
-        for t in (self.thread, self.ndim_thread):
+        for t in (self.thread, self.ndim_thread, self.tlog_thread):
             if t is not None:
                 t.join(timeout=10)

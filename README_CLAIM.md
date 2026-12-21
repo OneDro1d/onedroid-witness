@@ -3229,16 +3229,26 @@ Secret) is loom-armarium's.
      **Sealing.** After the notary, the sealer submits one entry per PUBLIC batch (`tlog.RekorClient`, `WITNESS_REKOR_URL`,
      `WITNESS_REKOR_ORIGIN`, `WITNESS_REKOR_LOG_KEY` from Sigstore's LIVE trusted root, `WITNESS_REKOR_TIMEOUT_S` 20-120,
      default 30; a URL without the rest stops the process). The answer is kept only after it verifies offline against the
-     pinned log key, the batch's own digest and the listed log key. Nothing waits for it: a failure (unreachable, an HTTP
-     error, an unverified answer, the signer refusing) is kept as {state: failed, reason, attempts} and tried again on later
-     ticks, newest first, 20 a tick, at most 48 times in all; the anchor, the seal state and the seal charge are untouched.
-     Own batches are never logged. Storage: `batches.tlog` (migration 013). (4) **The seal view** always carries `tlog`:
-     {state: logged, url, entry}, {state: failed, reason, attempts}, or {state: off} when no submission was made. (5)
+     pinned log key, the batch's own digest and the listed log key. Nothing waits for it. The sealer tick never calls Rekor:
+     closing a public batch (with a client configured) only marks it {state: pending}, and the log round (`tlog_tick`) runs
+     in its own thread ("tlog", beside "ndim") under its own lock (trilix's #81 gate: a log that accepts connections and
+     never answers had held every close and notary call for (batches + 20) x timeout). Each round submits the pending and
+     failed batches, newest first, 20 a round; it stops at the first `unreachable` answer (a refused connection or a
+     timeout), so a down log costs one timeout and one attempt per round. The pending mark is in storage, so a restart
+     submits it; a batch closed with no client (or before this decision) has no mark and is never submitted. A failure
+     (unreachable, an HTTP error, an unverified answer, the signer refusing) is kept as {state: failed, reason, attempts} and
+     tried again at most 48 times in all; the anchor, the seal state and the seal charge are untouched. Own batches are never
+     logged. Storage: `batches.tlog` (migration 013), `batches_tlog_due`. (4) **The seal view** always carries `tlog`:
+     {state: logged, url, entry}, {state: pending} (closed, not yet submitted), {state: failed, reason, attempts}, or
+     {state: off} when no submission is due. (5)
      **witness-verify step 4b** checks a logged entry offline (`verify.tlog_verify_entry`, standard library only): the RFC
      9162 path of sha256(0x00 || canonicalized body) gives the root; the checkpoint is a C2SP signed note signed by the log
      key pinned for its origin (`--tlog-key ORIGIN=SPKI_B64`, else the key list's `log_keys`); the checkpoint's size and root
-     are the proof's; the body's digest is the batch's `over` and its verifier key the listed log key. PASS or FAIL; a failed
-     submission is a NOTE line; a seal without a log result adds no line, so older seals verify as before. Not in the methods
+     are the proof's; the body's digest is the batch's `over` and its verifier key the listed log key. `verify_entry` does
+     NOT check the hashedrekord ECDSA signature in the body against the digest: it relies on Rekor having checked it before
+     logging the entry (Rekor refuses an entry whose signature does not verify), and on the checkpoint signature binding the
+     body. Anyone who wants that check too can run it with the body's signature, digest and the listed key. PASS or FAIL; a
+     failed or pending submission is a NOTE line; a seal without a log result adds no line, so older seals verify as before. Not in the methods
      tarball: no library change. (6) **Turning it on.** Off by default (no manifest sets `WITNESS_REKOR_URL`). Dev logs to
      Sigstore's STAGING Rekor v2 (sigstage) first; production logs to the production Rekor v2 named in the live trusted root,
      after trilix's gate, and the first production entry is announced before it is written (an entry is a permanent public
@@ -3246,4 +3256,7 @@ Secret) is loom-armarium's.
      Michal's D164 a and is not built. Tests (RED first): `tests_claim/test_tlog.py` (a REAL staging Rekor v2 entry from
      sigstore-python's fixtures, Apache-2.0: it verifies; a changed checkpoint, signature, proof or body fails),
      `tests_claim/test_tlog_sealer.py` (the purpose line, tlog_sign, a batch that seals normally while Rekor is unreachable,
-     retries, an unverified answer not kept, settings, verify PASS / FAIL on a tampered checkpoint / NOTE).
+     retries, an unverified answer not kept, settings, verify PASS / FAIL on a tampered checkpoint / NOTE; the log thread: a
+     silent log that accepts and never answers does not hold the next batch's close and notary, a pending mark submitted by
+     the round, one attempt per round on a down log, no submission for a batch closed without a client, the tick never waits
+     on the log lock), `tests_claim/test_tlog_storage_pg.py` (`batches_tlog_due` on memory and Postgres).
