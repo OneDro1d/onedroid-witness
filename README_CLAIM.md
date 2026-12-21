@@ -3232,6 +3232,61 @@ Secret) is loom-armarium's.
      taken: a data-pipeline framework does not belong in the pinned methods tarball. Tests (RED first):
      `tests_claim/test_compute_figure_change.py`.
 
+273. **Each public batch is also logged in Sigstore's Rekor v2, beside the Base anchor, best-effort (trilix's option A of 21
+     Dec 2026, under Michal's word of 21 Dec in C0C2V4LADEK 1797850059.884249).** Base keeps the time; the Rekor entry shows
+     the signed batch header sits in an independent public append-only log that anyone can check with standard tools. Facts
+     it rests on (checked word for word): Rekor v2 takes only `hashedrekord` entries, Ed25519 only pre-hashed
+     (`PKIX_ED25519_PH`), and returns no signed entry timestamp (sigstore/rekor-tiles CLIENTS.md); its checkpoints are signed
+     with Ed25519 (Sigstore's trusted_root.json). (1) **The key.** A dedicated ECDSA P-256 key signs the entries, held by the
+     signer sidecar only (`WITNESS_TLOG_KEY_FILE`, PEM; `signer.read_tlog_key` refuses any other key). It is listed in the
+     key list's new `log_keys` (`signer.check_log_keys`, like W-9's `sealers`; added only when given, carried over by a
+     rotation, replaced by `signer rotate --log-keys-file`): exactly {purpose `rekor-entries`, alg `ecdsa-p256`, public
+     (SPKI), log {url, origin, key (the log's Ed25519 SPKI)}, valid_from, valid_to}. (2) **Signing.** The signer's
+     `tlog_sign` signs sha256(canonical signed batch header) (the notary's `over`) only for a header carrying a valid
+     batch-header signature by a key of the key list, and only while its log key is listed with that purpose now. (3)
+     **Sealing.** After the notary, the sealer submits one entry per PUBLIC batch (`tlog.RekorClient`, `WITNESS_REKOR_URL`,
+     `WITNESS_REKOR_ORIGIN`, `WITNESS_REKOR_LOG_KEY` from Sigstore's LIVE trusted root, `WITNESS_REKOR_TIMEOUT_S` 20-120,
+     default 30; a URL without the rest stops the process). The answer is kept only after it verifies offline against the
+     pinned log key, the batch's own digest and the listed log key. Nothing waits for it. The sealer loop never calls Rekor
+     (it runs `tick(ndim=False, tlog=False)`; a bare `tick()`, which the tests and tools/e2e_*.py call, still ends with a log
+     round after it has released the sealer lock):
+     closing a public batch (with a client configured) only marks it {state: pending}, and the log round (`tlog_tick`) runs
+     in its own thread ("tlog", beside "ndim") under its own lock (trilix's #81 gate: a log that accepts connections and
+     never answers had held every close and notary call for (batches + 20) x timeout). Each round submits the pending and
+     failed batches, newest first, 20 a round; it stops at the first `unreachable` answer (a refused connection or a
+     timeout), so a down log costs one timeout and one attempt per round. The timeout is ONE deadline for the whole submit,
+     not per read (trilix's #81 re-gate F1: a log trickling a byte every 0.3 s held a submit with timeout 1 s for over 6 s):
+     the default transport uses http.client with a watchdog that shuts the socket down at the deadline, and the submit then
+     answers unreachable (TimeoutError). The lookup and the TCP connect run before the socket exists, so the transport
+     connects first and gives up at once when the deadline passed meanwhile (trilix's H7: a lookup slower than the timeout
+     had left the trickle after it with no deadline). Tests: `SubmitDeadline` in tests_claim/test_tlog_sealer.py, a
+     real-TLS log that trickles its answer (RED ac7363d) and the same behind a 1.3 s lookup (RED bba9efa). The pending mark is in storage, so a restart
+     submits it; a batch closed with no client (or before this decision) has no mark and is never submitted. A failure
+     (unreachable, an HTTP error, an unverified answer, the signer refusing) is kept as {state: failed, reason, attempts} and
+     tried again at most 48 times in all; the anchor, the seal state and the seal charge are untouched. Own batches are never
+     logged. Storage: `batches.tlog` (migration 013), `batches_tlog_due`. (4) **The seal view** always carries `tlog`:
+     {state: logged, url, entry}, {state: pending} (closed, not yet submitted), {state: failed, reason, attempts}, or
+     {state: off} when no submission is due. (5)
+     **witness-verify step 4b** checks a logged entry offline (`verify.tlog_verify_entry`, standard library only): the RFC
+     9162 path of sha256(0x00 || canonicalized body) gives the root; the checkpoint is a C2SP signed note signed by the log
+     key pinned for its origin (`--tlog-key ORIGIN=SPKI_B64`, else the key list's `log_keys`); the checkpoint's size and root
+     are the proof's; the body's digest is the batch's `over` and its verifier key the listed log key. `verify_entry` does
+     NOT check the hashedrekord ECDSA signature in the body against the digest: it relies on Rekor having checked it before
+     logging the entry (Rekor refuses an entry whose signature does not verify), and on the checkpoint signature binding the
+     body. Anyone who wants that check too can run it with the body's signature, digest and the listed key. PASS or FAIL; a
+     failed or pending submission is a NOTE line; a seal without a log result adds no line, so older seals verify as before. Not in the methods
+     tarball: no library change. (6) **Turning it on.** Off by default (no manifest sets `WITNESS_REKOR_URL`). Dev logs to
+     Sigstore's STAGING Rekor v2 (sigstage) first; production logs to the production Rekor v2 named in the live trusted root,
+     after trilix's gate, and the first production entry is announced before it is written (an entry is a permanent public
+     record holding only the header's hash and the log key). The Rekor-only tier (no Base anchor, no seal charge) waits for
+     Michal's D164 a and is not built. Tests (RED first): `tests_claim/test_tlog.py` (a REAL staging Rekor v2 entry from
+     sigstore-python's fixtures, Apache-2.0: it verifies; a changed checkpoint, signature, proof or body fails),
+     `tests_claim/test_tlog_sealer.py` (the purpose line, tlog_sign, a batch that seals normally while Rekor is unreachable,
+     retries, an unverified answer not kept, settings, verify PASS / FAIL on a tampered checkpoint / NOTE; the log thread: a
+     silent log that accepts and never answers does not hold the next batch's close and notary, a pending mark submitted by
+     the round, one attempt per round on a down log, no submission for a batch closed without a client, the tick never waits
+     on the log lock), `tests_claim/test_tlog_storage_pg.py` (`batches_tlog_due` on memory and Postgres).
+
 274. **claim.matches-quote 1.0.0: does the claim keep what its quote says? By code, no model (library 1.33.0; D13 W1,
      Michal's "D13 A", Slack C0CDYK0D6KW/1797816709.669759; the Xyntherium lessons page, W1).** A quote.in-source record
      says only that the source holds the passage, and readers take it as "the claim is true". The new method takes params

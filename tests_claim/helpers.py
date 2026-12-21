@@ -92,7 +92,8 @@ class Stack:
 
     DEV_KEYS = {"dev-key-a-0123456789abcdef": "acct_a", "dev-key-b-0123456789abcdef": "acct_b"}
 
-    def __init__(self, storage=None, clock=None, redact_bin=None, config_overrides=None, caller_keys=None, serve=True):
+    def __init__(self, storage=None, clock=None, redact_bin=None, config_overrides=None, caller_keys=None, serve=True,
+                 log_keys=None, tlog_key=None):
         from claim_witness import service, signer, storage as storage_mod, api
         self.clock = clock or Clock()
         self.tmp = tempfile.mkdtemp(prefix="cw-test-")
@@ -100,8 +101,9 @@ class Stack:
         self.seed = seed(1)
         self.key_id = "witness:test:2026a"
         self.witness_id = "witness:test"
-        signer.keylist_init(self.storage, self.seed, self.key_id, self.witness_id, clock=self.clock)
-        self.core = signer.SignerCore(self.seed, self.key_id, self.witness_id, self.storage, clock=self.clock)
+        signer.keylist_init(self.storage, self.seed, self.key_id, self.witness_id, clock=self.clock, log_keys=log_keys)
+        self.core = signer.SignerCore(self.seed, self.key_id, self.witness_id, self.storage, clock=self.clock,
+                                      tlog_key=tlog_key)
         self.signer = signer.LocalSignerClient(self.core)
         if redact_bin is None:
             redact_bin = fake_redact_bin()

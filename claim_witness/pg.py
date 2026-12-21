@@ -520,10 +520,10 @@ class PostgresStorage(Storage):
     def update_batch(self, batch_id, **fields):
         cols, args = [], []
         for k, v in fields.items():
-            if k not in ("notary", "state"):
+            if k not in ("notary", "state", "tlog"):
                 raise KeyError(k)
             cols.append(f"{k} = %s")
-            args.append(json.dumps(v) if k == "notary" and v is not None else v)
+            args.append(json.dumps(v) if k in ("notary", "tlog") and v is not None else v)
         self._q(f"UPDATE batches SET {', '.join(cols)} WHERE id = %s", (*args, batch_id))
 
     @staticmethod
@@ -533,6 +533,7 @@ class PostgresStorage(Storage):
         b = dict(zip(BATCH_FIELDS, r))
         b["header"] = json.loads(b["header"])
         b["notary"] = json.loads(b["notary"]) if b["notary"] is not None else None
+        b["tlog"] = json.loads(b["tlog"]) if b["tlog"] is not None else None
         return b
 
     def get_batch(self, batch_id):
@@ -543,6 +544,13 @@ class PostgresStorage(Storage):
             rows = self._q(f"SELECT {', '.join(BATCH_FIELDS)} FROM batches ORDER BY first_seq", fetch="all")
         else:
             rows = self._q(f"SELECT {', '.join(BATCH_FIELDS)} FROM batches WHERE state = %s ORDER BY first_seq", (state,), fetch="all")
+        return [self._batch(r) for r in rows]
+
+    def batches_tlog_due(self, max_attempts, limit):
+        rows = self._q(f"SELECT {', '.join(BATCH_FIELDS)} FROM batches WHERE tlog IS NOT NULL "
+                       "AND (tlog::jsonb->>'state' = 'pending' OR (tlog::jsonb->>'state' = 'failed' "
+                       "AND COALESCE((tlog::jsonb->>'attempts')::int, 0) < %s)) "
+                       "ORDER BY first_seq DESC LIMIT %s", (int(max_attempts), int(limit)), fetch="all")
         return [self._batch(r) for r in rows]
 
     def get_seal(self, payload_id):

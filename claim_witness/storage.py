@@ -17,7 +17,7 @@ JOB_FIELDS = ("id", "account", "state", "created_at", "idem_key", "request_sha25
               "record_id")
 OBS_FIELDS = ("id", "account", "visibility", "lookup_tag", "fetched_at", "created_at", "envelope", "body_box", "signer", "kept")
 # B3: batches and proofs (SPEC §7.2), kept records with the BD1 custody, the owner index, share tokens
-BATCH_FIELDS = ("id", "first_seq", "last_seq", "size", "root", "header", "notary", "state", "created_at")
+BATCH_FIELDS = ("id", "first_seq", "last_seq", "size", "root", "header", "notary", "state", "created_at", "tlog")
 KEPT_FIELDS = ("record_id", "account", "visibility", "method", "outcome", "witnessed_at", "envelope", "wrapped_key", "body_box",
                "evidence_key_box", "evidence_expires_at", "evidence_deleted_at", "kept_at", "deleted_at", "taken_down_at",
                "takedown_by", "ndim")
@@ -223,6 +223,7 @@ class Storage:
     def update_batch(self, batch_id, **fields): raise NotImplementedError
     def get_batch(self, batch_id): raise NotImplementedError
     def batches(self, state=None): raise NotImplementedError
+    def batches_tlog_due(self, max_attempts, limit): raise NotImplementedError  # decision 273: pending + failed under the cap, newest first
     def get_seal(self, payload_id): raise NotImplementedError
     # B3, kept records (BD1): ciphertext and wrapped keys only, the owner index as keyed tokens, share tokens as hashes
     def put_kept(self, row): raise NotImplementedError
@@ -631,6 +632,13 @@ class MemoryStorage(Storage):
     def batches(self, state=None):
         with self.lock:
             return [copy.deepcopy(b) for b in self.batch_rows.values() if state is None or b["state"] == state]
+
+    def batches_tlog_due(self, max_attempts, limit):
+        with self.lock:
+            rows = [b for b in self.batch_rows.values() if (b.get("tlog") or {}).get("state") == "pending"
+                    or ((b.get("tlog") or {}).get("state") == "failed" and int(b["tlog"].get("attempts") or 0) < max_attempts)]
+            rows.sort(key=lambda b: b["first_seq"], reverse=True)
+            return [copy.deepcopy(b) for b in rows[:limit]]
 
     def get_seal(self, payload_id):
         with self.lock:
