@@ -159,6 +159,18 @@ class SettleOnPublicChain(k.Base, unittest.TestCase):
         asked = set(first) | set(self.fake.calls[n + len(first):])
         self.assertEqual(len(asked), len(batches))  # the next round asks the ones left out first
 
+    def test_a_second_tick_inside_the_window_asks_no_settled_batch(self):
+        # trilix's gate of #86 at 365f1b8 (F1): the round gate keeps the cap of SETTLED_RETRY_BATCHES asks per window; without
+        # it a tick 30 s later asked the batches the first round left out (5 vs up to every settled batch per 10 minutes)
+        for _ in range(sealer.SETTLED_RETRY_BATCHES + 3):
+            self.sealed()
+        self.clock.advance(sealer.SETTLED_RETRY_S + 1)
+        self.s.witness.sealer.tick()
+        n = len(self.fake.calls)
+        self.clock.advance(30)
+        self.s.witness.sealer.tick()
+        self.assertEqual(self.fake.calls[n:], [])
+
     def test_a_settled_batch_is_no_longer_asked_after_retry_days(self):
         rid = self.sealed()
         old = self.seal_of(rid)["notary"]["key"]

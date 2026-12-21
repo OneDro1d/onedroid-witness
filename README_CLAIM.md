@@ -3312,11 +3312,14 @@ Secret) is loom-armarium's.
      last gave it (in_doubt, no transaction) and `pending_chains: ["lab-qbft"]`; witness-verify passes it (status landed, a
      landed public anchor with its block_time, every public-chain anchor landed) and adds `NOTE seal-pending: lab-qbft has
      not landed yet; the seal stands on <chains> ...`. When lab-qbft lands later, the seal's time (the public chain's, P5)
-     and the verifier's result do not change. The seal charge (decision 258) is taken once, at the Base settle, from the
+     and the verifier's result do not change. This ASSUMES the notary answers a repeat ask of a batch with the same
+     public-chain anchor it gave before (not checked here in the notary's code): a full answer replaces the whole stored
+     result, so a different Base transaction would move the seal's time (trilix's nit N1 on #86). The seal charge (decision 258) is taken once, at the Base settle, from the
      Base anchor (it skipped pending batches only, and each log row is charged once): nothing is charged when lab-qbft lands,
      and nothing for one that never lands. No method, tarball or vector changes. Tests (RED first):
      `tests_claim/test_settle_public_chain.py` (settles on a final base-sepolia anchor and verifies offline; not final, no
-     transaction, nothing landed stay pending; asked again only after SETTLED_RETRY_S and replaced by a full landing, then
+     transaction, nothing landed stay pending; a second tick inside the window asks no settled batch (trilix's F1 on
+     #86); asked again only after SETTLED_RETRY_S and replaced by a full landing, then
      never asked again; never goes back; the verifier's NOTE and the same anchored time before and after lab-qbft lands;
      at most SETTLED_RETRY_BATCHES per round, one attempt each, the left-out ones next; not asked after SETTLED_RETRY_DAYS;
      a Base batch charged once and never again; prod base mainnet settles; own and no-public results unchanged; all_final
