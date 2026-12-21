@@ -22,6 +22,7 @@ import io
 import json
 import pathlib
 import tempfile
+import time
 import unittest
 
 from claim_witness import crypto, dsse, jcs, judge, notary, signer as signer_mod, verify
@@ -243,6 +244,28 @@ class OwnKeyRejected(JudgeBase):
         job = wait_job(self.s, out["job_id"])
         self.assertEqual((job["state"], job["http_status"], job["error"]["error"]), ("failed", 422, "model-key-rejected"))
         self.assertEqual([r for r in self.s.storage.signing_log() if r["predicate_type"] == CLAIM_TYPE], [])
+
+    def test_a_job_refused_before_its_answer_is_built_is_still_refused(self):
+        """The full suite on 21 Dec (W1 head 6366526) got 422 here instead of 202: with wait=0, _respond still answers a job
+        that has already finished, and a 401 can fail the job before the response is built. Force that order."""
+        self.fake.key_answers[OWN_KEY] = (401, b"{}")
+        respond = self.s.witness._respond
+
+        def after_the_job(jid, wait):
+            deadline = time.time() + 20
+            while time.time() < deadline:
+                job = self.s.storage.get_job(jid)
+                if job is not None and job["state"] in ("done", "failed"):
+                    break
+                time.sleep(0.02)
+            return respond(jid, wait)
+
+        self.s.witness._respond = after_the_job
+        code, out, _ = self.s.witness_call(judge_request(wait=0), headers=HDR)
+        self.assertEqual(code, 202, out)
+        from tests_claim.fakefetch import wait_job
+        job = wait_job(self.s, out["job_id"])
+        self.assertEqual((job["state"], job["http_status"], job["error"]["error"]), ("failed", 422, "model-key-rejected"))
 
     def test_the_witness_own_key_being_refused_is_not_model_key_rejected(self):
         self.fake.key_answers[self.fake.api_key] = (401, b"{}")
