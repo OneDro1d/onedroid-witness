@@ -378,6 +378,40 @@ class SubmitDeadline(unittest.TestCase):
         self.assertEqual(out.get("state"), "failed")
         self.assertTrue(out.get("reason", "").startswith("unreachable"), out)
 
+    def test_a_slow_lookup_does_not_lose_the_deadline(self):
+        """trilix's #81 H7: the watchdog fired while getaddrinfo was still running (conn.sock None), shut nothing and never
+        fired again, so the trickle after it had no deadline (still blocked after 6 s). The deadline must hold anyway."""
+        import os
+        import pathlib
+        import tempfile
+        from unittest import mock
+        log = TricklingLog(pathlib.Path(tempfile.mkdtemp(prefix="cw-trickle-")))
+        self.addCleanup(log.close)
+        old = os.environ.get("SSL_CERT_FILE")
+        os.environ["SSL_CERT_FILE"] = str(log.cert)
+        self.addCleanup(lambda: os.environ.pop("SSL_CERT_FILE") if old is None else os.environ.update(SSL_CERT_FILE=old))
+        real = socket.getaddrinfo
+
+        def slow(*a, **k):
+            time.sleep(1.3)
+            return real(*a, **k)
+
+        client = tlog.RekorClient(log.url, tlog.log_key_from_spki(ORIGIN, spki(Ed25519PrivateKey.generate().public_key())),
+                                  timeout_s=1.0)
+        out, t0 = {}, time.monotonic()
+
+        def go():
+            with mock.patch("socket.getaddrinfo", slow):
+                out.update(client.submit("ab" * 32, "c2ln", "cGs="))
+
+        th = threading.Thread(target=go, daemon=True)
+        th.start()
+        th.join(5.0)
+        self.assertFalse(th.is_alive(), "the submit was still blocked after 5 s: the deadline was lost in the lookup")
+        self.assertLess(time.monotonic() - t0, 3.5)
+        self.assertEqual(out.get("state"), "failed")
+        self.assertTrue(out.get("reason", "").startswith("unreachable"), out)
+
     def test_a_silent_log_still_costs_one_timeout(self):
         log = SilentLog()
         self.addCleanup(log.close)
