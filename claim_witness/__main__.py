@@ -77,7 +77,7 @@ def observation_price_from_env(env):
 def run_api(env, signer_client, storage, attempt_key, master_key):
     import shutil
 
-    from . import api, apify, blobs, browse, dns, fetcher, judge, ndim, notary, receipts, search, service, transcribe
+    from . import api, apify, blobs, browse, dns, fetcher, judge, ndim, notary, receipts, search, service, tlog, transcribe
     log = lambda line: print(line, flush=True)  # noqa: E731
     armarium, case = ndim.from_env(env)
     cfg = service.Config(witness_id=env.get("WITNESS_ID") or "witness:onedroid", attempt_key=attempt_key, master_key=master_key,
@@ -102,7 +102,9 @@ def run_api(env, signer_client, storage, attempt_key, master_key):
                          blob_recovery_days=int(env.get("WITNESS_BLOB_RECOVERY_DAYS") or 7),
                          blob_keep_db_copy=blobs.keep_db_copy_from_env(env), receipts=receipts.from_env(env),
                          seal_charge=(env.get("WITNESS_SEAL_CHARGE") or "0").strip() == "1",
-                         apify=apify.ApifyYouTube.from_env(env))
+                         apify=apify.ApifyYouTube.from_env(env), tlog=tlog.from_env(env))
+    print(f"claim-witness: transparency log {('Rekor v2 ' + cfg.tlog.origin + ', best-effort') if cfg.tlog else 'off (no WITNESS_REKOR_URL)'}",
+          flush=True)
     print(f"claim-witness: YouTube video {'through Apify, ' + repr(cfg.apify) if cfg.apify else 'method-not-applicable (no WITNESS_APIFY_TOKEN_FILE)'}",
           flush=True)
     print(f"claim-witness: fetcher {'configured' if cfg.fetcher else 'not configured (url evidence answers 503)'}; "
