@@ -10,12 +10,14 @@ Evidence slot `table`: an object (CSV, UTF-8, the first row is the header) or an
 
 The cells are taken row by row, then by column in the order given. difference, ratio, percentage and percent-change take
 exactly two cells a, b: a - b, a / b, a / b * 100, (b - a) / a * 100 (the change from a to b as a percentage of a; a = 0 is a
-division by zero); sum and average add the cells; count counts them (they need not be numbers). Rounding is
+division by zero; a < 0 gives no finding, detail {"base": "negative"}, as writers differ on its sign: the signed formula or
+|a|); sum and average add the cells; count counts them (they need not be numbers). Rounding is
 `decimals`, else `significant` figures of `stated`, else the decimals of `stated` as written. The figure matches when the
 recomputed value is within half a unit of that last place (round-half-up and round-half-even writers both match). detail:
 operation, cells, decimals (negative for significant figures above the units place), computed_scaled and stated_scaled
 (the values times 10^decimals, rounded half-even). A cell that is not a number or is empty, an unknown column, a row out of
-range, a two-cell operation over another number of cells, a division by zero or a table that is not UTF-8 CSV: no finding,
+range, a two-cell operation over another number of cells, a division by zero, a negative percent-change base or a table
+that is not UTF-8 CSV: no finding,
 reason unreadable."""
 import csv
 import decimal
@@ -103,6 +105,8 @@ def _compute(op, nums):
     if op == "percent-change":
         if a == 0:
             return None, {"division": "by-zero"}
+        if a < 0:  # writers differ: signed (b - a) / a or (b - a) / |a|; the witness picks neither (decision 272)
+            return None, {"base": "negative"}
         return (b - a) / a * 100, None
     if b == 0:
         return None, {"division": "by-zero"}

@@ -3220,7 +3220,13 @@ Secret) is loom-armarium's.
      row, then by column as given, so columns [old, new] on one row, or one column with rows [old, new]) and computes
      (b - a) / a x 100 with exact decimals. `stated` may carry a sign and a trailing % (`+24.2%`, `-1.8%`), as
      `percentage`'s may (`compute_figure.PERCENT`); a trailing % is still refused for every other operation. a = 0 is a
-     division by zero: no finding, reason unreadable. The rounding rule, the statement template, the limits text, the
+     division by zero: no finding, reason unreadable. a < 0 gives no finding either, reason unreadable, detail
+     {"base": "negative"} (trilix's gate of this change, 21 Dec 2026): from -10 to -5 the signed formula gives -50% while
+     a writer taking |a| ("the loss narrowed by half") writes +50%, and both conventions are in use (Wikipedia "Relative
+     change", read 21 Dec 2026: with a negative reference value the signed formula "gives negative values for positive
+     increases", and "it is common to take the absolute value"). Picking one would turn the other's correct figure into a signed computed-differs, which is
+     worse than no finding, so the witness picks neither. A positive a with a negative b is unambiguous and is computed
+     (10 -> -5 is -150%). The rounding rule, the statement template, the limits text, the
      findings and the price (one check line, 1 credit) are unchanged, and so are the other five operations. It is what a
      figure such as "Arm +24.2% (157.04 -> 195.04)" states. Great Expectations was weighed for figures in tables and not
      taken: a data-pipeline framework does not belong in the pinned methods tarball. Tests (RED first):

@@ -46,7 +46,8 @@ from .result import Result
 # statement) and only when the agree model keeps the same passage for the same words (exception_agreement, agree_output)
 # 1.31.0: judge.supports 1.17.0, the contradicted check (1.15.0) runs only when turned on (WITNESS_JUDGE_CONTRADICTED_CHECK,
 # decide(contradicted_check_on=True)); off by default, so an unquoted judged-contradicted stands as until 1.14.0
-# 1.32.0: compute.figure 1.1.0, operation percent-change: (b - a) / a * 100, a trailing % allowed (verification-tools scan)
+# 1.32.0: compute.figure 1.1.0, operation percent-change: (b - a) / a * 100, a trailing % allowed (verification-tools scan);
+#         a negative base a is unreadable (trilix's gate of #79)
 LIBRARY_VERSION = "1.32.0"
 POSITIVE, NEGATIVE, NEUTRAL = "positive", "negative", "neutral"
 HEX_COMMIT = re.compile(r"^[0-9a-f]{7,40}$")
