@@ -3342,6 +3342,8 @@ Secret) is loom-armarium's.
      carries `judgment.condition_check` {dropped, unbacked, derived} (judgment is a free object, no new record version); the
      replay (`decide`) gives the same. The prompt bytes are unchanged (the seven files renamed 1.17.0 -> 1.18.0 byte for
      byte). Limits: a context with many numbers (years, prices) can back a claim number by chance arithmetic, so the check
-     catches a figure the page cannot give, never proves a figure right; only two-number operations are tried; names,
+     catches a figure the page cannot give, never proves a figure right; a percent change is read both ways (from a to b
+     and from b to a), so 200 and 250 back 25% and 20% alike and the claim's direction (rose, fell) is not checked; only
+     two-number operations are tried; names,
      negation and dates are decision 274's method, not this check. Tests (RED first, 0046416):
      `tests_claim/test_judge_w3_conditions.py`.

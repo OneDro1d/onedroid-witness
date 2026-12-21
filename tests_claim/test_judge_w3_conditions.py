@@ -74,6 +74,13 @@ class Conditions(unittest.TestCase):
         self.assertEqual(out["condition_check"]["dropped"], ["could"])
 
 
+    def test_another_hedge_keeps_a_hedge(self):
+        out = decide("The update could reach 2 million users.", "The update may reach 2 million users.",
+                     "could reach 2 million users")
+        self.assertEqual(out["finding"], "judged-supports")
+        self.assertEqual(out["condition_check"]["dropped"], [])
+
+
 class Numbers(unittest.TestCase):
     def test_number_in_quote_stands(self):
         out = decide("Revenue was 422 million in 2025.", "In 2025 the company earned 422 million in revenue.",
