@@ -3312,8 +3312,17 @@ Secret) is loom-armarium's.
      (`schemas._detail`: never evidence text): the counts numbers_missing, numbers_rounded, names_missing,
      conditions_dropped; offsets of the first missing number and name into the claim (after canon/1's character step, as
      compared); the first dropped condition in the closed list's words; the two negation booleans; the quote's and the
-     context's offsets in the source. (7) Exact decimals, never floats. Limits, stated on every record: common words are not
-     compared ("molecular biology" against "biology" matches, a test says so), and whether the claim is true was not judged.
+     context's offsets in the source. (7) Exact decimals, never floats. (8) trilix's gate of 968be41 (FAIL, four ways a
+     finding misstated the claim; RED cd3c252): F1 a sign before the digits is part of the value, so -12.5% (U+2212 reads
+     as -) is neither 12.5% nor +12.5%, and a hyphen after a word or a digit is no sign ("5-10%", "COVID-19"); F2 a currency
+     sign or code before the number (or a code after it: $ € £ ¥, US$ C$ A$, USD EUR GBP JPY CHF PLN CAD AUD; $ is read as
+     USD) is part of its unit, two numbers that both carry one must agree, and a number with none matches either; currency
+     codes are no names; F3 a range in the context (a-b, a to b, between a and b; never inside an ISO date) is the condition
+     "range", kept only when the claim has both ends; a sentence-opening bound word (Between, About, Over ...) is no name;
+     F4 a quote found more than once is compared at each occurrence and the most favourable finding is kept
+     (detail.occurrences counts them); "3 times" is 3x. Limits, stated on every record: common words are not compared
+     ("molecular biology" against "biology" matches, a test says so), a decimal comma ("52,5%") is not read as a decimal
+     point, and whether the claim is true was not judged.
      W3 (conditions and arithmetic inside judge.supports) is separate; a computed figure such as "30 points" from 86.8% and
      58.5% is number-absent here, and compute.figure is the method for it. Mechanical and pure: priced as one check
      (1 credit), in the methods tarball, re-run offline by witness-verify. Decision 273 is #81's (Rekor), so this is 274.
