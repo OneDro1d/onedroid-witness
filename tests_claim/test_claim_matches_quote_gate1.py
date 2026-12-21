@@ -102,6 +102,30 @@ class F3Range(unittest.TestCase):
         r = run("On 2026-12-21 version 2 shipped", "version 2 shipped", "On 2026-12-21 version 2 shipped.")
         self.assertEqual(r.finding, "claim-matches")
 
+    # F3b (found carrying W1 into W3, 21 Dec): "from a to b" is a change, and two numbers that merely meet at "to" are no range
+    def test_from_to_is_a_change_not_a_range(self):
+        r = run("Throughput rose to 300 requests per second", "300 requests per second",
+                "Throughput rose from 100 to 300 requests per second.")
+        self.assertEqual(r.finding, "claim-matches")
+
+    def test_a_fall_from_to_is_no_range(self):
+        r = run("Margin fell to 9% this year", "to 9% this year", "Margin fell from 12% to 9% this year.")
+        self.assertEqual(r.finding, "claim-matches")
+
+    def test_numbers_meeting_at_to_are_no_range(self):
+        r = run("Sales reached 250 units in 2025", "250 units in 2025",
+                "Sales rose from 200 units in 2024 to 250 units in 2025.")
+        self.assertEqual(r.finding, "claim-matches")
+
+    def test_range_from_to_is_a_range(self):
+        r = run("Prices are 12 dollars", "12 dollars", "Prices range from 10 to 12 dollars.")
+        self.assertEqual(r.finding, "condition-dropped")
+        self.assertEqual(dropped(r), (1, "range"))
+
+    def test_varies_from_to_is_a_range(self):
+        r = run("Delivery takes 5 days", "5 days", "Delivery varies from 2 to 5 days.")
+        self.assertEqual(r.finding, "condition-dropped")
+
 
 class F4Twice(unittest.TestCase):
     def test_the_second_occurrence_backs_the_claim(self):
