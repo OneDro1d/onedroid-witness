@@ -1515,6 +1515,11 @@
    },
    {
     "assertion": true,
+    "condition_check": {
+     "derived": [],
+     "dropped": [],
+     "unbacked": []
+    },
     "detail": {
      "agreeing": 1,
      "evidence_items": 1,
@@ -1595,6 +1600,11 @@
    },
    {
     "assertion": true,
+    "condition_check": {
+     "derived": [],
+     "dropped": [],
+     "unbacked": []
+    },
     "detail": {
      "agreeing": 1,
      "evidence_items": 1,
@@ -1682,6 +1692,11 @@
    },
    {
     "assertion": true,
+    "condition_check": {
+     "derived": [],
+     "dropped": [],
+     "unbacked": []
+    },
     "detail": {
      "agreeing": 1,
      "evidence_items": 1,
@@ -1762,6 +1777,11 @@
    },
    {
     "assertion": true,
+    "condition_check": {
+     "derived": [],
+     "dropped": [],
+     "unbacked": []
+    },
     "detail": {
      "agreeing": 1,
      "evidence_items": 1,
@@ -1889,6 +1909,150 @@
     ],
     "second_question": true,
     "statement": "The Model X widget has a two-year warranty, costs 40 EUR and ships in 3 days.",
+    "uncovered": []
+   },
+   {
+    "assertion": true,
+    "condition_check": {
+     "derived": [],
+     "dropped": [
+      "up to"
+     ],
+     "unbacked": []
+    },
+    "detail": {
+     "agreeing": 1,
+     "evidence_items": 1,
+     "injection_hard": 0,
+     "injection_soft": 0,
+     "input_tokens_est": 1024,
+     "models": 1,
+     "models_run": 1,
+     "reliance_requests": 0,
+     "require": 1,
+     "visible_chars": 36
+    },
+    "finding": "judged-partly-supported",
+    "injection_flags": [],
+    "input_sha256": "a9ebcf4969867045b8b1c53f79a928b9922b1d9609fd7d0faa7696fcaaeef49a",
+    "items": [
+     {
+      "hidden": [],
+      "visible": "The Pro plan includes up to 5 seats."
+     }
+    ],
+    "outcome": "NOT_SUPPORTED",
+    "outputs": [
+     "{\"facts\": [{\"fact\": \"The Pro plan includes 5 seats.\", \"quotes\": [{\"end\": 35, \"source\": 0, \"start\": 13, \"text\": \"includes up to 5 seats\"}]}], \"finding\": \"judged-supports\", \"quotes\": [{\"end\": 35, \"source\": 0, \"start\": 13, \"text\": \"includes up to 5 seats\"}]}"
+    ],
+    "reason": "judged-partly-supported",
+    "require": 1,
+    "runs": [
+     {
+      "facts": [
+       {
+        "end": 30,
+        "quotes": [
+         {
+          "end": 35,
+          "source": 0,
+          "start": 13
+         }
+        ],
+        "start": 0
+       }
+      ],
+      "facts_rejected": 0,
+      "finding": "judged-supports",
+      "note": "ok",
+      "quotes": [
+       {
+        "end": 35,
+        "source": 0,
+        "start": 13
+       }
+      ],
+      "raw_output_sha256": "1d9b6d914139ac70aac23e13a96f5d1aac32dd7b56ef5b227501aabb94097e8d",
+      "rejected": 0
+     }
+    ],
+    "second_question": true,
+    "statement": "The Pro plan includes 5 seats.",
+    "uncovered": []
+   },
+   {
+    "assertion": true,
+    "condition_check": {
+     "derived": [
+      {
+       "number": "30",
+       "op": "difference"
+      }
+     ],
+     "dropped": [],
+     "unbacked": []
+    },
+    "detail": {
+     "agreeing": 1,
+     "evidence_items": 1,
+     "injection_hard": 0,
+     "injection_soft": 0,
+     "input_tokens_est": 1030,
+     "models": 1,
+     "models_run": 1,
+     "reliance_requests": 0,
+     "require": 1,
+     "visible_chars": 46
+    },
+    "exception_check": {
+     "state": "not-configured"
+    },
+    "finding": "judged-supports",
+    "injection_flags": [],
+    "input_sha256": "68b2b98e3761fe35e80bc1b4e13002ff18897e495d4b5b0252af13f453c5f45a",
+    "items": [
+     {
+      "hidden": [],
+      "visible": "Model A scores 86.8% and Model B scores 58.5%."
+     }
+    ],
+    "outcome": "SUPPORTED",
+    "outputs": [
+     "{\"facts\": [{\"fact\": \"Model A beats Model B by nearly 30 points.\", \"quotes\": [{\"end\": 45, \"source\": 0, \"start\": 0, \"text\": \"Model A scores 86.8% and Model B scores 58.5%\"}]}], \"finding\": \"judged-supports\", \"quotes\": [{\"end\": 45, \"source\": 0, \"start\": 0, \"text\": \"Model A scores 86.8% and Model B scores 58.5%\"}]}"
+    ],
+    "reason": "judged-supports",
+    "require": 1,
+    "runs": [
+     {
+      "facts": [
+       {
+        "end": 42,
+        "quotes": [
+         {
+          "end": 45,
+          "source": 0,
+          "start": 0
+         }
+        ],
+        "start": 0
+       }
+      ],
+      "facts_rejected": 0,
+      "finding": "judged-supports",
+      "note": "ok",
+      "quotes": [
+       {
+        "end": 45,
+        "source": 0,
+        "start": 0
+       }
+      ],
+      "raw_output_sha256": "96cb7dc24f6f3769aa84ed39df80acabc4ccc734688fa2aac4122abdd66fa34d",
+      "rejected": 0
+     }
+    ],
+    "second_question": true,
+    "statement": "Model A beats Model B by nearly 30 points.",
     "uncovered": []
    },
    {
