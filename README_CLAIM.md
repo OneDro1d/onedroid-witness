@@ -3286,3 +3286,27 @@ Secret) is loom-armarium's.
      silent log that accepts and never answers does not hold the next batch's close and notary, a pending mark submitted by
      the round, one attempt per round on a down log, no submission for a batch closed without a client, the tick never waits
      on the log lock), `tests_claim/test_tlog_storage_pg.py` (`batches_tlog_due` on memory and Postgres).
+276. **A public batch settles on its public chain; lab-qbft is asked again behind it (trilix, 21 Dec 2026, after the
+     lab-qbft outage).** At ~17:03Z the homelab restarted and one of the three lab-qbft nodes lost its peers; the notary's
+     connection sat on it 17:19-19:22Z, so 8 lab-qbft transactions went to a pool no other node sees, and the notary answered
+     202 (lab-qbft in_doubt) for each, forever by its design. Every batch notarized in that window stayed pending: 3 on prod
+     (71 records, Base MAINNET landed and final) and 5 on dev, although witness-verify checks the public chains only and
+     SKIPs lab-qbft ("the operator's own chain, not claimed as checked"), so holding a public batch for it added no proof a
+     reader can check. (1) **The rule** (`sealer.settle_public`): a PUBLIC batch whose notary answer is not every chain
+     landed, but which names at least one public chain (verify.PUBLIC_CHAINS: base, base-sepolia) and one other, and whose
+     every public-chain anchor is landed with a transaction and a block and `final: true`, is settled: the stored result
+     gets status `landed`, reason null and `pending_chains` (the other chains not landed with a transaction), and the batch is
+     `anchored`. A public anchor not final, without a transaction or missing keeps it pending as before; an OWN batch
+     (lab-qbft only, decision 236) is never settled this way. `notary.all_final` does not count the anchors of the chains in
+     `pending_chains`. (2) **Behind it.** A settled batch is asked again at most every `SETTLED_RETRY_S` (600 s; on the
+     first tick after a start), with the same key and bytes; only an answer with every chain landed replaces its result
+     (`pending_chains` gone), and any other answer leaves it as it is: a settled batch never goes back to pending. (3)
+     **What a reader sees.** The seal view and the bundle's seal.json carry the stored result, so a settled seal shows the
+     lab-qbft anchor as the notary last gave it (in_doubt, no transaction) and `pending_chains: ["lab-qbft"]`;
+     witness-verify passes it (status landed, a landed public anchor with its block_time, every public-chain anchor
+     landed). The record's time was already the public chain's (P5), the seal charge reads the Base receipt as before
+     (it skipped pending batches only), and no method, tarball or vector changes. Tests (RED first):
+     `tests_claim/test_settle_public_chain.py` (settles on a final base-sepolia anchor and verifies offline; not final, no
+     transaction, nothing landed stay pending; asked again only after SETTLED_RETRY_S and replaced by a full landing, then
+     never asked again; never goes back; prod base mainnet settles; own and no-public results unchanged; all_final skips only
+     the pending chains).

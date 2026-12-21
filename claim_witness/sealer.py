@@ -8,7 +8,11 @@ Each tick:
      interval_s, key_id} signed by the signer sidecar (predicateType batch-header/v1, PAE over the canonical header), the
      proofs written, then the notary: over = "sha256:" + H(canonical signed header), key = that hex (NotaryClient);
   3. repeats the notary for batches whose seal has not landed or is not final on every chain (the same key and bytes, so the
-     same request; B3W: the real notary answers final:false on base-sepolia at write time);
+     same request; B3W: the real notary answers final:false on base-sepolia at write time). A PUBLIC batch whose public-chain
+     anchors (verify.PUBLIC_CHAINS) are all landed and final settles on them although another chain (lab-qbft) has not landed
+     (settle_public; trilix, 21 Dec 2026: witness-verify SKIPs lab-qbft, so holding the batch for it adds no proof a reader
+     can check). The chains still out are named in the result's `pending_chains`; such a settled batch is asked again at
+     most every SETTLED_RETRY_S, and only an answer with every chain landed replaces its result (it never goes back);
   4. brings each kept record's n-dim object up to date (records.Records.ndim_sync_all). In start() this runs in its own
      thread ("ndim"), because the first create of an owner's claimant chain can take minutes and must not hold up sealing;
   5. decision 273: logs each public batch marked pending at close in Rekor v2 (tlog_tick). In start() this too runs in its
@@ -26,11 +30,31 @@ import sys
 import threading
 import time
 
-from . import ids, jcs, merkle, notary as notary_mod, schemas, seal_charge
+from . import ids, jcs, merkle, notary as notary_mod, schemas, seal_charge, verify
 from .schemas import BATCH_TYPE, CLAIM_TYPE
 from .storage import TIERS
 
 CHARGE_SWEEP_ROWS = 500  # decision 258: log rows a tick reads for the seal charge
+SETTLED_RETRY_S = 600  # a batch settled on its public chain asks the notary again at most this often for the chains still out
+
+
+def settle_public(res, tier):
+    """The notary result, settled on its public chain when it can be (see the module text, step 3), else unchanged. Settled:
+    status "landed", reason null, and `pending_chains` = the other chains not landed with a transaction. Only for a public
+    batch, only when it names at least one public chain and one other, and only when EVERY public-chain anchor is landed with a
+    transaction and a block and final: true."""
+    if tier == "own" or not isinstance(res, dict) or res.get("status") == "landed":
+        return res
+    anchors = [a for a in res.get("anchors") or [] if isinstance(a, dict)]
+    public = [a for a in anchors if a.get("chain") in verify.PUBLIC_CHAINS]
+    out_chains = sorted({a.get("chain") for a in anchors if a.get("chain") not in verify.PUBLIC_CHAINS
+                         and not (a.get("state") == "landed" and a.get("tx_hash"))})
+    if not public or not out_chains:
+        return res
+    if not all(a.get("state") == "landed" and a.get("tx_hash") and a.get("block") is not None and a.get("final") is True
+               for a in public):
+        return res
+    return dict(res, status="landed", reason=None, pending_chains=out_chains)
 
 
 def iso(t):
@@ -103,6 +127,7 @@ class Sealer:
         self.thread = None
         self.ndim_thread = None
         self.tlog_thread = None
+        self._settled_asked_at = float("-inf")  # the last time settled batches asked again (SETTLED_RETRY_S); a restart asks
 
     # ------------------------------------------------------------------------------------------------------- reads
 
@@ -249,7 +274,9 @@ class Sealer:
             print(f"sealer: tlog result not stored ({type(e).__name__})", file=sys.stderr, flush=True)
         return res
 
-    def _notarize(self, batch_id, signed_header, client):
+    def _notarize(self, batch_id, signed_header, client, settled=False):
+        """Ask the notary and store its result. `settled`: the batch is already anchored on its public chain with chains
+        still out; only an answer with every chain landed replaces its result, anything else leaves it as it is."""
         tier = anchoring_of(signed_header)
         try:
             res = client.seal(over_of(signed_header))
@@ -259,6 +286,9 @@ class Sealer:
                    "reason": f"error: {type(e).__name__}"}
         if tier == "own":
             res = own_seal_guard(res, signed_header, self.public_profile())
+        res = settle_public(res, tier)
+        if settled and not (notary_mod.all_final(res) and not res.get("pending_chains")):
+            return  # a settled batch never goes back, and keeps its result until every chain has landed
         res = self._add_receipts(batch_id, res)
         self.w.storage.update_batch(batch_id, notary=res, state="anchored" if notary_mod.all_final(res) else "pending")
 
@@ -327,6 +357,15 @@ class Sealer:
             client = self.notary_for(anchoring_of(b["header"]))
             if client is not None:
                 self._notarize(b["id"], b["header"], client)
+        now = self.w.now()
+        if now - self._settled_asked_at < SETTLED_RETRY_S:
+            return
+        self._settled_asked_at = now
+        for b in self.w.storage.batches("anchored"):
+            if (b.get("notary") or {}).get("pending_chains"):
+                client = self.notary_for(anchoring_of(b["header"]))
+                if client is not None:
+                    self._notarize(b["id"], b["header"], client, settled=True)
 
     # ------------------------------------------------------------------------------------------------------- the loop
 

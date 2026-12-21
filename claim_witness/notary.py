@@ -176,10 +176,12 @@ def own_from_env(env):
 
 
 def all_final(result):
-    """True when `result` landed and no anchor says final:false (an anchor without the field is not held back)."""
+    """True when `result` landed and no anchor says final:false (an anchor without the field is not held back). An anchor on a
+    chain the result names in `pending_chains` (a batch settled on its public chain, sealer.settle_public) is not counted."""
     if not isinstance(result, dict) or result.get("status") != "landed":
         return False
-    anchors = result.get("anchors") or []
+    out = set(result.get("pending_chains") or [])
+    anchors = [a for a in result.get("anchors") or [] if a.get("chain") not in out]
     return bool(anchors) and all(a.get("final") is not False for a in anchors)
 
 
