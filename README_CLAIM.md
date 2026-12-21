@@ -3321,7 +3321,18 @@ Secret) is loom-armarium's.
      "range", kept only when the claim has both ends; a range is written low to high, and "from a to b" is a change
      ("rose from 100 to 300"), a range only after a range word (range, ranging, vary, varies ...); a sentence-opening bound word (Between, About, Over ...) is no name;
      F4 a quote found more than once is compared at each occurrence and the most favourable finding is kept
-     (detail.occurrences counts them); "3 times" is 3x. Limits, stated on every record: common words are not compared
+     (detail.occurrences counts them); "3 times" is 3x. (9) trilix's gate of 68e7c14 (FAIL; RED 4e6396f): F6 number
+     words are numbers, in the claim and in the context alike: zero to nineteen, the tens and their compounds (twenty-five,
+     twenty five), hundred and dozen, thousand/million/billion/trillion after a number word or "a" ("a million" is
+     1,000,000, rounded to the nearest half million as "1 million" is), "and" only after a multiplier ("three hundred and
+     twenty"); "percent"/"per cent" after one is %, "times" is x; twice and double are 2x, triple and thrice 3x, half is 0.5
+     (not after first or second; "double-digit" is no number); a lone "one" before of/another/by or after no/any/each/the
+     is no number; a number word never starts a name ("Ten users" is 10). Floor: a quantity word with no value (dozens,
+     hundreds, thousands, millions, billions, trillions, several, a few, a couple, a handful, tens of) is number-absent
+     unless the context has the same word, never kept by a number. F5 in a pair written a-b, a to b or between a and b,
+     the second number's unit carries to a first one written without one ("5-10%" holds 5%), so "5%" against "5-10%" is
+     condition-dropped "range", not number-absent; a change ("rose from 5 to 10%", F3b) carries it too but drops no range.
+     Limits, stated on every record: common words are not compared
      ("molecular biology" against "biology" matches, a test says so), a decimal comma ("52,5%") is not read as a decimal
      point, and whether the claim is true was not judged.
      W3 (conditions and arithmetic inside judge.supports) is separate; a computed figure such as "30 points" from 86.8% and

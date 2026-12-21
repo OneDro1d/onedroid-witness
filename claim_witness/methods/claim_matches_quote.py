@@ -17,6 +17,9 @@ or at . ! ? followed by a space or the end of the text.
   a word or a digit is no sign); a currency sign or code (CODES, CURRENCY_SIGNS) is part of the unit, and a number with none
   matches either; "times" is x; a range in the context (a-b, a to b, between a and b; never inside an ISO date) is a
   condition "range", kept only when the claim has both ends; currency codes and sentence-opening bound words are no names.
+- trilix's gate of 68e7c14: F6 number words are numbers on both sides (SMALL, TENS, MULTIPLIERS, dozen, TIMES_WORDS, half;
+  "percent" after one is %, "times" x); a quantity word with no value (VAGUE) is kept only by the same word; F5 a range's or
+  change's second unit carries to a first number written without one ("5-10%" holds 5%).
 Finding, the first that applies: quote-absent, number-absent, negation-differs, condition-dropped, subject-missing,
 claim-rounded, claim-matches. A quote found more than once is compared at each occurrence and the most favourable finding
 is kept (FAVOUR; ties: the earliest), with detail.occurrences. detail is scalars only, as the signer requires (schemas._detail): counts, offsets into the source
@@ -73,6 +76,143 @@ HEDGE = re.compile(r"\b(" + "|".join(HEDGES) + r")\b|\b(may)\b", re.IGNORECASE)
 EXACT = ("if", "unless", "except", "excluding", "provided that", "as long as", "subject to", "only", "beta", "preview", "pilot")
 EXACT_RE = re.compile(r"\b(" + "|".join(re.escape(p) for p in EXACT) + r")\b", re.IGNORECASE)
 SENTENCE_END = re.compile(r"[.!?](?=\s|$)")
+# trilix's gate of 68e7c14: F6 number words are numbers, read in the claim and in the context alike.
+SMALL = {w: i for i, w in enumerate((
+    "zero one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen seventeen "
+    "eighteen nineteen").split())}
+TENS = {w: 10 * (i + 2) for i, w in enumerate("twenty thirty forty fifty sixty seventy eighty ninety".split())}
+MULTIPLIERS = {"hundred": 2, "thousand": 3, "million": 6, "billion": 9, "trillion": 12}
+TIMES_WORDS = {"twice": 2, "double": 2, "triple": 3, "thrice": 3}  # 2x, 3x
+NUMBER_WORDS = frozenset(SMALL) | frozenset(TENS) | frozenset(MULTIPLIERS) | frozenset(TIMES_WORDS) | {"dozen", "half"}
+# F6 floor: a quantity word with no value is kept only by the same word in the context, never by a number
+VAGUE = ("dozens", "hundreds", "thousands", "millions", "billions", "trillions", "several", "a few", "a couple",
+         "a handful", "tens of")
+VAGUE_RE = re.compile(r"(?<![\w-])(" + "|".join(re.escape(p) for p in VAGUE) + r")(?![\w-])", re.IGNORECASE)
+VAGUE_WORDS = frozenset(w for p in VAGUE for w in p.split() if w not in ("a", "of"))
+LETTERS = re.compile(r"[A-Za-z]+")
+WORD_UNIT = re.compile(r"\s?(percent|per cent)\b|\s(times)\b", re.IGNORECASE)
+ONE_NOT_A_NUMBER_AFTER = frozenset(("no", "any", "each", "every", "which", "this", "that", "the", "someone"))
+ONE_NOT_A_NUMBER_BEFORE = frozenset(("of", "another", "by"))
+
+
+def _word_value(words):
+    """The value of a run of number words (each lower case, "and" already left out), or None when it is no number: a run may
+    not open with a multiplier or dozen unless "a"/"an" comes before it (the caller passes "a" as one)."""
+    total, current, seen, largest = 0, 0, False, 0
+    for w in words:
+        if w in ("a", "an"):
+            if seen:
+                return None
+            current, seen = 1, True
+        elif w in SMALL:
+            current, seen = current + SMALL[w], True
+        elif w in TENS:
+            current, seen = current + TENS[w], True
+        elif w == "dozen":
+            if not seen:
+                return None
+            current *= 12
+        elif w == "hundred":
+            if not seen:
+                return None
+            current *= 100
+        elif w in MULTIPLIERS:
+            if not seen:
+                return None
+            total, current = total + current * 10 ** MULTIPLIERS[w], 0
+            largest = max(largest, MULTIPLIERS[w])
+        else:
+            return None
+    return Decimal(total + current), largest
+
+
+def _word_numbers(text, skip=()):
+    """[(start, as written, value, half unit, unit)] for each number written in words outside the skip spans (F6)."""
+    out, toks = [], list(LETTERS.finditer(text))
+    i = 0
+    while i < len(toks):
+        t = toks[i]
+        w = t.group(0).lower()
+        if any(a <= t.start() < b for a, b in skip) or (t.start() and (text[t.start() - 1].isalnum()
+                                                                       or text[t.start() - 1] in ".-")):
+            i += 1
+            continue
+        prev = toks[i - 1].group(0).lower() if i else ""
+        if w in TIMES_WORDS or w == "half":
+            after = text[t.end():t.end() + 7].lower()
+            if w == "half" and prev in ("first", "second"):
+                i += 1
+                continue
+            if w == "double" and re.match(r"[\s-]digit", after):
+                i += 1
+                continue
+            value = Decimal(TIMES_WORDS[w]) if w in TIMES_WORDS else Decimal("0.5")
+            out.append((t.start(), t.group(0), value, Decimal("0.5"), "x" if w in TIMES_WORDS else ""))
+            i += 1
+            continue
+        nxt = toks[i + 1] if i + 1 < len(toks) else None
+        joined = nxt is not None and text[t.end():nxt.start()].isspace()
+        opens = w in SMALL or w in TENS or (w in ("a", "an") and joined
+                                             and nxt.group(0).lower() in ("dozen", "hundred", *MULTIPLIERS))
+        if not opens:
+            i += 1
+            continue
+        words, j, end = [w], i + 1, t.end()
+        while j < len(toks):
+            gap, n = text[end:toks[j].start()], toks[j].group(0).lower()
+            if not (gap.isspace() or gap == "-"):
+                break
+            if n == "and" and words[-1] in MULTIPLIERS and j + 1 < len(toks) \
+                    and text[toks[j].end():toks[j + 1].start()].isspace() \
+                    and toks[j + 1].group(0).lower() in (*SMALL, *TENS):
+                end = toks[j].end()  # the number word after "and" is always taken next
+                j += 1
+                continue
+            if n not in SMALL and n not in TENS and n not in MULTIPLIERS and n != "dozen":
+                break
+            words.append(n)
+            end = toks[j].end()
+            j += 1
+        parsed = _word_value(words)
+        if parsed is None:
+            i = j
+            continue
+        value, largest = parsed
+        nxt_word = toks[j].group(0).lower() if j < len(toks) else ""
+        if words == ["one"] and (prev in ONE_NOT_A_NUMBER_AFTER or nxt_word in ONE_NOT_A_NUMBER_BEFORE):
+            i = j
+            continue
+        unit = ""
+        m = WORD_UNIT.match(text, end)
+        if m:
+            unit, end = ("%" if m.group(1) else "x"), m.end()
+        half = Decimal("0.5") * Decimal(10) ** (largest if largest >= 3 else 0)
+        out.append((t.start(), text[t.start():end], value, half, unit))
+        i = j
+    return out
+
+
+def _vague(text, skip=()):
+    """[(start, as written)] for each quantity word with no value outside the skip spans (F6 floor)."""
+    return [(m.start(), m.group(1)) for m in VAGUE_RE.finditer(text) if not any(a <= m.start() < b for a, b in skip)]
+
+
+def _all_numbers(text, skip=()):
+    """Digits and words together, in the order they appear (F6)."""
+    return sorted(_numbers(text, skip) + _word_numbers(text, skip))
+
+
+def _carry_range_units(text, have):
+    """F5: in a pair written a-b, a to b or between a and b, the second number's unit carries to a first one written without
+    one ("5-10%" holds 5%). The carried reading is added; the first number keeps its own reading too."""
+    at = {start: (written, value, half, unit) for start, written, value, half, unit in have}
+    extra = []
+    for m in RANGE.finditer(text):
+        lo_at, hi_at = (m.start(1), m.start(2)) if m.group(1) else (m.start(3), m.start(4))
+        lo, hi = at.get(lo_at), at.get(hi_at)
+        if lo and hi and lo[3] == "" and hi[3] != "":
+            extra.append((lo_at, lo[0], lo[1], lo[2], hi[3]))
+    return have + extra
 
 
 def _numbers(text, skip=()):
@@ -130,6 +270,7 @@ def _names(claim):
         w = words[i]
         t = w.group(0)
         starts = (t[0].isupper() and t not in MONTHS and t != "I" and t not in CODES
+                  and t.lower() not in NUMBER_WORDS and t.lower() not in VAGUE_WORDS  # F6: "Ten users" is a number
                   and not (_sentence_start(claim, w.start()) and t.lower() in OPENERS))
         if not starts:
             i += 1
@@ -182,8 +323,8 @@ def _compare(text, flat, quote, claim_text, i):
 
     names = _names(claim_text)
     spans = [(a, b) for a, b, _ in names]
-    have = _numbers(ctx)
-    claim_numbers = _numbers(claim_text, spans)
+    have = _carry_range_units(ctx, _all_numbers(ctx))  # F6 words, F5 carried units
+    claim_numbers = _all_numbers(claim_text, spans)
     missing, rounded = [], []
     for pos, written, value, half, unit in claim_numbers:
         same = [v for _, _, v, _, u in have if units_agree(unit, u)]
@@ -194,6 +335,7 @@ def _compare(text, flat, quote, claim_text, i):
         else:
             missing.append((pos, written))
     missing += [(m.start(), m.group(1)) for m in MONTH.finditer(claim_text) if not _has(ctx, m.group(1))]
+    missing += [(pos, written) for pos, written in _vague(claim_text, spans) if not _has(ctx, written)]  # F6 floor
     names_missing = [(a, b) for a, b, t in names if not _has(ctx, t)]
 
     window = " ".join(ctx[:i - cs].split()[-3:] + [quote])
