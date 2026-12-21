@@ -5,6 +5,8 @@ percentage of a: (b - a) / a * 100 (trilix's verification-tools scan, 21 Dec 202
   columns [old, new] on one row, or one column with rows [old_row, new_row], give a = old and b = new.
 - `stated` may carry a sign and a trailing %: "+24.2%", "-1.8%", "24.2". Rounding as for every operation.
 - a = 0 is a division by zero: no finding, reason unreadable.
+- a < 0 gives no finding either, reason unreadable, detail {"base": "negative"}: writers differ on the sign of a change from
+  a negative base (signed formula or |a|), so the witness picks neither (trilix's gate of #79, 21 Dec 2026).
 - The other operations are unchanged (tests_claim/test_compute_figure.py)."""
 import io
 import json
@@ -97,6 +99,17 @@ class Compute(unittest.TestCase):
     def test_from_zero_is_unreadable(self):
         r = run(change("+5%", 3), MOVES)
         self.assertEqual((r.finding, r.reason, r.detail), (None, "unreadable", {"division": "by-zero"}))
+
+    def test_from_a_negative_base_is_unreadable_whichever_sign_is_stated(self):
+        # trilix's gate of #79 (21 Dec 2026): from -10 to -5 a writer may say +50% (taking |a|, "the loss narrowed by
+        # half") or -50% (the signed formula); the convention varies, so the witness picks neither (decision 272).
+        losses = b"k,old,new\nloss,-10,-5\nflip,-10,5\nfall,10,-5\n"
+        p = {"operation": "percent-change", "columns": ["old", "new"]}
+        for stated, row in (("+50%", 1), ("-50%", 1), ("+150%", 2), ("-150%", 2)):
+            r = run(dict(p, stated=stated, rows=[row]), losses)
+            self.assertEqual((r.finding, r.reason, r.detail), (None, "unreadable", {"base": "negative"}), (stated, row))
+        # a positive base with a negative new value is unambiguous: 10 -> -5 is -150%
+        self.assertEqual(run(dict(p, stated="-150%", rows=[3]), losses).finding, "computed-matches")
 
     def test_two_cells_exactly(self):
         r = run({"operation": "percent-change", "stated": "1%", "columns": ["perp_close_11dec_21z"]}, MOVES)
