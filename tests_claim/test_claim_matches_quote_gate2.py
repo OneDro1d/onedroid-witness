@@ -84,6 +84,17 @@ class F6NumberWordsKept(unittest.TestCase):
     def test_a_word_is_not_a_percent(self):
         self.assertEqual(run("It scores five", "scores 5%", "It scores 5%.").finding, "number-absent")
 
+    def test_a_million_rounds_as_1_million_does(self):
+        self.assertEqual(run("It has a million users", "1.2 million users", "It has 1.2 million users.").finding,
+                         "claim-rounded")
+
+    def test_the_first_half_is_a_period_not_a_number(self):
+        self.assertEqual(run("Sales rose 3% in the first half", "rose 3%", "Sales rose 3% in the first six months.").finding,
+                         "claim-matches")
+
+    def test_double_digit_is_no_number(self):
+        self.assertEqual(run("Sales grew double-digit", "grew 12%", "Sales grew 12%.").finding, "claim-matches")
+
     def test_one_of_is_no_number(self):
         self.assertEqual(run("It is one of the 3 best tools", "3 best tools", "It is among the 3 best tools.").finding,
                          "claim-matches")
