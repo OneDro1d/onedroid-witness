@@ -131,6 +131,18 @@ class F6Floor(unittest.TestCase):
     def test_a_few_is_not_two(self):
         self.assertEqual(run("It has a few users", "2 users", "It has 2 users.").finding, "number-absent")
 
+    def test_a_fraction_is_not_a_percent(self):
+        c = "A third of users churn"
+        r = run(c, "50% of users churn", "50% of users churn.")
+        self.assertEqual(r.finding, "number-absent")
+        self.assertEqual(missing(r, c), (1, "A third"))
+        self.assertEqual(run("Two thirds of users stay", "of users stay", "60% of users stay.").finding, "number-absent")
+        self.assertEqual(run("It took one and a half years", "took 3 years", "It took 3 years.").finding, "number-absent")
+
+    def test_a_fraction_is_kept_by_itself(self):
+        self.assertEqual(run("A third of users churn", "of users churn", "A third of users churn.").finding,
+                         "claim-matches")
+
 
 class F5RangeUnit(unittest.TestCase):
     def test_the_low_end_of_a_hyphen_range(self):
@@ -145,6 +157,11 @@ class F5RangeUnit(unittest.TestCase):
 
     def test_the_low_end_of_ranges_from_to(self):
         r = run("Churn is 5% of users", "10% of users", "Churn ranges from 5 to 10% of users.")
+        self.assertEqual(r.finding, "condition-dropped")
+        self.assertEqual(dropped(r), (1, "range"))
+
+    def test_the_low_end_of_varies_from_to(self):  # trilix's probe
+        r = run("Churn is 5%", "10%", "Churn varies from 5 to 10%.")
         self.assertEqual(r.finding, "condition-dropped")
         self.assertEqual(dropped(r), (1, "range"))
 
