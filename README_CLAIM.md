@@ -3339,12 +3339,16 @@ Secret) is loom-armarium's.
      Decisions: (1) Opt-in through the second question only (`options.second_question`), which already turns a support with
      a part not shown into judged-partly-supported with `uncovered`; no new option, so the service, the BFF and the MCP pass
      nothing new. Without the second question nothing changes and no `condition_check` is given. (2) Conditions: decision
-     274's closed list and keep rule, read over every context; each dropped one is named in the list's own words in
-     `condition_check.dropped` (never source text). (3) Numbers: each number of the statement (outside names, and outside a
-     fact not shown, which is uncovered already) is backed when a context has it with the same unit, equal or within half a
-     unit of its last written place (274's rule), or when it is DERIVED from two numbers of the contexts: difference
-     (|a - b|, same unit; a difference of two percentages may be written without a unit, as points), percent change
-     (|b - a| / a x 100, the claim written with %), ratio (b / a, written with x) or sum (a + b, same unit). A number after an
+     274's closed list and keep rule, read over every context, the "range" condition (274 F3, F3b) included; each dropped
+     one is named in the list's own words in `condition_check.dropped` (never source text). (3) Numbers, read as 274 reads
+     them (a sign is part of the value, a currency part of the unit, and units agree when equal or when one side is a bare
+     number and the other one currency; every two of a derivation's units must agree, so EUR 30 and $20 make no $50): each
+     number of the statement (outside names, and outside a fact not shown, which is uncovered already) is backed when a
+     context has it with an agreeing unit, equal or within half a unit of its last written place (274's rule), or when it is
+     DERIVED from two numbers of the contexts: difference (|a - b|; a difference of two percentages may be written without a
+     unit, as points), percent change (|b - a| / a x 100, the claim written with %), ratio (b / a, written with x) or sum
+     (a + b). A difference and a percent change are sizes, so a signed claim number (-3 points, -20%) is compared by its
+     absolute value. A number after an
      approximate bound (about, nearly, roughly, ~ ...) may be within 10% of the derived value; any other within half a unit.
      `condition_check.derived` lists [{number, op}]. A number neither found nor derived is unbacked: it joins
      `condition_check.unbacked` and `uncovered`, as the statement writes it. (4) Any dropped condition or unbacked number

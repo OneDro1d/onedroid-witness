@@ -161,7 +161,9 @@ class W1GateCarry(unittest.TestCase):
         self.assertEqual(out["condition_check"]["derived"], [{"number": "-20%", "op": "percent-change"}])
 
     def test_bare_number_agrees_with_a_currency(self):
-        out = decide("The plan costs $49 a month.", "The plan costs 49 a month.", "The plan costs $49 a month")
+        # reworded so the self-reference guard (a claim copied from its evidence) does not mask it
+        out = decide("The plan costs $49 a month.", "Each month, subscribers pay 49 for this plan.",
+                     "The plan costs $49 a month")
         self.assertEqual(out["finding"], "judged-supports")
         self.assertEqual(out["condition_check"]["unbacked"], [])
 
