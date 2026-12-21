@@ -285,6 +285,111 @@ class SilentLog:
             c.close()
 
 
+def self_signed_for_localhost(tmp):
+    """A throwaway certificate for 127.0.0.1 (its own CA), written as cert.pem and key.pem in tmp: the client trusts it through
+    SSL_CERT_FILE, as trilix's H1 did, so the default transport runs with TLS verified."""
+    import datetime
+    import ipaddress
+    from cryptography import x509
+    from cryptography.x509.oid import NameOID
+    key = ec.generate_private_key(ec.SECP256R1())
+    name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "127.0.0.1")])
+    now = datetime.datetime.now(datetime.timezone.utc)
+    cert = (x509.CertificateBuilder().subject_name(name).issuer_name(name).public_key(key.public_key())
+            .serial_number(x509.random_serial_number()).not_valid_before(now - datetime.timedelta(minutes=5))
+            .not_valid_after(now + datetime.timedelta(hours=1))
+            .add_extension(x509.SubjectAlternativeName([x509.IPAddress(ipaddress.ip_address("127.0.0.1"))]), critical=False)
+            .add_extension(x509.BasicConstraints(ca=True, path_length=None), critical=True)
+            .sign(key, hashes.SHA256()))
+    (tmp / "cert.pem").write_bytes(cert.public_bytes(serialization.Encoding.PEM))
+    (tmp / "key.pem").write_bytes(key.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8,
+                                                    serialization.NoEncryption()))
+    return tmp / "cert.pem", tmp / "key.pem"
+
+
+class TricklingLog:
+    """trilix's #81 re-gate F1: a log over real TLS that answers a request one byte every 0.3 s never trips a per-read
+    timeout. CPython already bounds the TLS handshake as a whole, so the trickle is in the HTTP answer after it."""
+
+    def __init__(self, tmp, every_s=0.3):
+        import ssl
+        cert, key = self_signed_for_localhost(tmp)
+        self.cert = cert
+        self.ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        self.ctx.load_cert_chain(cert, key)
+        self.sock = socket.socket()
+        self.sock.bind(("127.0.0.1", 0))
+        self.sock.listen(16)
+        self.every_s, self.stopped, self.conns = every_s, False, []
+        self.url = f"https://127.0.0.1:{self.sock.getsockname()[1]}"
+        threading.Thread(target=self._accept, daemon=True).start()
+
+    def _accept(self):
+        while not self.stopped:
+            try:
+                c, _ = self.sock.accept()
+            except OSError:
+                return
+            self.conns.append(c)
+            threading.Thread(target=self._trickle, args=(c,), daemon=True).start()
+
+    def _trickle(self, c):
+        try:
+            s = self.ctx.wrap_socket(c, server_side=True)
+            self.conns.append(s)
+            s.recv(65536)  # the request
+            for b in b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n" * 1000:
+                if self.stopped:
+                    return
+                time.sleep(self.every_s)
+                s.sendall(bytes([b]))
+        except OSError:
+            return
+
+    def close(self):
+        self.stopped = True
+        self.sock.close()
+        for c in self.conns:
+            c.close()
+
+
+class SubmitDeadline(unittest.TestCase):
+    """trilix's #81 re-gate F1: urllib's timeout is per socket read, so a trickling log held one submit with no end (still
+    blocked after 6 s with timeout_s=1). The default transport now has ONE deadline per submit: at timeout_s the socket is
+    closed and the submit answers failed, unreachable, so the log round stops there (decision 273)."""
+
+    def test_a_trickling_log_costs_one_timeout(self):
+        import os
+        import pathlib
+        import tempfile
+        log = TricklingLog(pathlib.Path(tempfile.mkdtemp(prefix="cw-trickle-")))
+        self.addCleanup(log.close)
+        old = os.environ.get("SSL_CERT_FILE")
+        os.environ["SSL_CERT_FILE"] = str(log.cert)
+        self.addCleanup(lambda: os.environ.pop("SSL_CERT_FILE") if old is None else os.environ.update(SSL_CERT_FILE=old))
+        client = tlog.RekorClient(log.url, tlog.log_key_from_spki(ORIGIN, spki(Ed25519PrivateKey.generate().public_key())),
+                                  timeout_s=1.0)
+        out, t0 = {}, time.monotonic()
+        th = threading.Thread(target=lambda: out.update(client.submit("ab" * 32, "c2ln", "cGs=")), daemon=True)
+        th.start()
+        th.join(4.0)
+        self.assertFalse(th.is_alive(), "the submit was still blocked after 4 s with timeout_s=1")
+        self.assertLess(time.monotonic() - t0, 3.0)
+        self.assertEqual(out.get("state"), "failed")
+        self.assertTrue(out.get("reason", "").startswith("unreachable"), out)
+
+    def test_a_silent_log_still_costs_one_timeout(self):
+        log = SilentLog()
+        self.addCleanup(log.close)
+        client = tlog.RekorClient(log.url, tlog.log_key_from_spki(ORIGIN, spki(Ed25519PrivateKey.generate().public_key())),
+                                  timeout_s=1.0)
+        t0 = time.monotonic()
+        out = client.submit("ab" * 32, "c2ln", "cGs=")
+        self.assertLess(time.monotonic() - t0, 3.0)
+        self.assertEqual(out["state"], "failed")
+        self.assertTrue(out["reason"].startswith("unreachable"), out)
+
+
 def wait_for(fn, within_s):
     end = time.monotonic() + within_s
     while time.monotonic() < end:
