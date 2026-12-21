@@ -195,6 +195,38 @@ class W1GateCarry(unittest.TestCase):
         self.assertEqual(out["condition_check"]["dropped"], [])
 
 
+class W1GateF6F5Carry(unittest.TestCase):
+    """W1's second gate (trilix FAIL 4ebe673a on 68e7c14, fixed 5f32e38 and ce4c371) read the same way here: a number written
+    in words is a number in the statement and in the quoted contexts (F6); a quantity word or fraction with no value is backed
+    only by the same words in a context (the floor); in a pair a-b the second number's unit carries to the first (F5)."""
+
+    def test_a_word_number_in_the_statement_is_read(self):
+        out = decide("The team has 3 engineers.", "Ten engineers work on the team.", "The team has 3 engineers")
+        self.assertEqual(out["finding"], js.PARTLY)
+        self.assertEqual(out["condition_check"]["unbacked"], ["Ten"])
+
+    def test_a_word_number_in_the_source_backs_a_digit(self):
+        out = decide("The team has three engineers.", "Its engineering staff numbers 3.", "The team has three engineers")
+        self.assertEqual(out["finding"], "judged-supports")
+        self.assertEqual(out["condition_check"]["unbacked"], [])
+
+    def test_twice_is_not_3x(self):
+        out = decide("The new engine is 3x faster.", "The engine now runs twice as fast.", "The new engine is 3x faster")
+        self.assertEqual(out["finding"], js.PARTLY)
+        self.assertEqual(out["condition_check"]["unbacked"], ["twice"])
+
+    def test_a_quantity_word_is_not_a_number(self):
+        out = decide("The tool has 2 users.", "Several people use this tool.", "The tool has 2 users")
+        self.assertEqual(out["finding"], js.PARTLY)
+        self.assertEqual(out["condition_check"]["unbacked"], ["Several"])
+
+    def test_the_low_end_of_a_range_keeps_the_high_end_unit(self):
+        out = decide("Churn is 5-10% of users.", "Users churn at a 5% rate.", "Churn is 5-10% of users")
+        self.assertEqual(out["finding"], js.PARTLY)
+        self.assertEqual(out["condition_check"]["dropped"], ["range"])
+        self.assertEqual(out["condition_check"]["unbacked"], [])
+
+
 class Scope(unittest.TestCase):
     def test_without_second_question_nothing_changes(self):
         out = decide("The Pro plan includes up to 5 seats.", "The Pro plan includes 5 seats.", "includes up to 5 seats",
