@@ -42,7 +42,10 @@ class ThrowawayPostgres:
             s.bind(("127.0.0.1", 0))
             self.port = s.getsockname()[1]
         run = lambda *a: subprocess.run([str(bindir / a[0]), *a[1:]], capture_output=True, text=True, timeout=120, check=True)
-        run("initdb", "-D", str(self.data), "-U", "witness", "--auth=trust", "-E", "UTF8", "--locale=C")
+        # mmap: dynamic shared memory lives in the data folder, so a server whose stop signal is refused leaks no /dev/shm
+        # (ThrowawayPostgresSharedMemory). initdb -c (Postgres 16+) sets it for the bootstrap and in postgresql.conf.
+        run("initdb", "-D", str(self.data), "-U", "witness", "--auth=trust", "-E", "UTF8", "--locale=C",
+            "-c", "dynamic_shared_memory_type=mmap")
         run("pg_ctl", "-D", str(self.data), "-l", str(self.dir / "log"), "-w", "-o",
             f"-p {self.port} -k {self.sock} -c listen_addresses=''", "start")
         self.dsn = f"host={self.sock} port={self.port} user=witness dbname=postgres"
@@ -177,6 +180,22 @@ class Contract:
 class MemoryContract(Contract, unittest.TestCase):
     def make(self):
         return storage_mod.MemoryStorage()
+
+
+@unittest.skipIf(pg_bin_dir() is None, "no initdb/pg_ctl and no pgserver wheel: Postgres tests cannot run here")
+class ThrowawayPostgresSharedMemory(unittest.TestCase):
+    """A throwaway cluster keeps its dynamic shared memory under its own data folder, not in /dev/shm. Where a host refuses
+    pg_ctl's stop signal (seen 21 Dec 2026), the server outlives its test; with posix segments each orphan kept 1-3 MB of a
+    /dev/shm shared by every process on the host, and once it was full no new cluster could start."""
+
+    def test_dynamic_shared_memory_is_mmap(self):
+        import psycopg
+        pg = ThrowawayPostgres(pg_bin_dir())
+        try:
+            with psycopg.connect(pg.dsn) as c:
+                self.assertEqual(c.execute("show dynamic_shared_memory_type").fetchone()[0], "mmap")
+        finally:
+            pg.stop()
 
 
 @unittest.skipIf(pg_bin_dir() is None, "no initdb/pg_ctl and no pgserver wheel: Postgres tests cannot run here")
