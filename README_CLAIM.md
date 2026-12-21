@@ -3318,7 +3318,8 @@ Secret) is loom-armarium's.
      sign or code before the number (or a code after it: $ € £ ¥, US$ C$ A$, USD EUR GBP JPY CHF PLN CAD AUD; $ is read as
      USD) is part of its unit, two numbers that both carry one must agree, and a number with none matches either; currency
      codes are no names; F3 a range in the context (a-b, a to b, between a and b; never inside an ISO date) is the condition
-     "range", kept only when the claim has both ends; a sentence-opening bound word (Between, About, Over ...) is no name;
+     "range", kept only when the claim has both ends; a range is written low to high, and "from a to b" is a change
+     ("rose from 100 to 300"), a range only after a range word (range, ranging, vary, varies ...); a sentence-opening bound word (Between, About, Over ...) is no name;
      F4 a quote found more than once is compared at each occurrence and the most favourable finding is kept
      (detail.occurrences counts them); "3 times" is 3x. Limits, stated on every record: common words are not compared
      ("molecular biology" against "biology" matches, a test says so), a decimal comma ("52,5%") is not read as a decimal

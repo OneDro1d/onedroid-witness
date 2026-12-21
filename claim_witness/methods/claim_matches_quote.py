@@ -54,6 +54,7 @@ NUMBER = re.compile(r"(?<![\w.])([-\u2212+])?(?:(US\$|C\$|A\$|[$\u20ac\u00a3\u00
 # or "between a and b"; never inside an ISO date (2026-12-21) or a longer hyphenated run.
 RANGE = re.compile(r"(?<![\w.\-])(\d+(?:\.\d+)?)%?\s?(?:-|to)\s?(\d+(?:\.\d+)?)(?![\d.]|-\d)"
                    r"|\bbetween\s(\d+(?:\.\d+)?)%?\s(?:and|-|to)\s(\d+(?:\.\d+)?)(?![\d.])", re.IGNORECASE)
+RANGE_WORDS = frozenset(("range", "ranges", "ranged", "ranging", "vary", "varies", "varied", "varying"))
 FAVOUR = ("claim-matches", "claim-rounded", "subject-missing", "condition-dropped", "negation-differs", "number-absent")
 MONTH = re.compile(r"\b(" + "|".join(MONTHS) + r")\b")
 WORD = re.compile(r"(?<![\w.])(?:[A-Za-z][A-Za-z0-9&'-]*|\d+(?:\.\d+)*)")  # 422B is one number, never the name "B"
@@ -100,11 +101,19 @@ def units_agree(a, b):
 
 
 def _ranges(text):
-    """[(start, low, high)] of the ranges in text (F3), as Decimals."""
+    """[(start, low, high)] of the ranges in text (F3), as Decimals. F3b: a range is written low to high, and "from a to b"
+    is a change ("rose from 100 to 300"), a range only after a range word ("range from 10 to 12", "varies from 2 to 5")."""
     out = []
     for m in RANGE.finditer(text):
         a, b = (m.group(1), m.group(2)) if m.group(1) else (m.group(3), m.group(4))
-        out.append((m.start(), Decimal(a), Decimal(b)))
+        lo, hi = Decimal(a), Decimal(b)
+        if not lo < hi:
+            continue
+        before = text[:m.start()].split()[-2:]
+        if (m.group(1) and "to" in m.group(0).lower() and before and before[-1].lower() == "from"
+                and not (len(before) == 2 and before[0].lower().strip(",;:") in RANGE_WORDS)):
+            continue
+        out.append((m.start(), lo, hi))
     return out
 
 
