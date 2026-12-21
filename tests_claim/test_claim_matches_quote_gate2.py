@@ -136,7 +136,10 @@ class F6Floor(unittest.TestCase):
         r = run(c, "50% of users churn", "50% of users churn.")
         self.assertEqual(r.finding, "number-absent")
         self.assertEqual(missing(r, c), (1, "A third"))
-        self.assertEqual(run("Two thirds of users stay", "of users stay", "60% of users stay.").finding, "number-absent")
+        c = "Two thirds of users stay"
+        r = run(c, "of users stay", "60% of users stay.")
+        self.assertEqual(r.finding, "number-absent")
+        self.assertEqual(missing(r, c), (1, "Two thirds"))  # the numerator is no number of its own
         self.assertEqual(run("It took one and a half years", "took 3 years", "It took 3 years.").finding, "number-absent")
 
     def test_a_fraction_is_kept_by_itself(self):
