@@ -1117,23 +1117,31 @@ def _close(value, target, half, approx):
     return abs(value - target) <= (abs(target) * APPROX_TOLERANCE if approx else half)
 
 
+def _agree(*units):
+    """Every two of the units agree (claim_matches_quote.units_agree, W1 gate F2): "49" and "$49" do, "$49" and "EUR 49"
+    never, so a bare number between two currencies does not join them."""
+    return all(cmq.units_agree(a, b) for i, a in enumerate(units) for b in units[i + 1:])
+
+
 def _derived(value, half, unit, approx, have):
     """The first operation over two numbers of the contexts (difference, percent-change, ratio, sum) whose result is the
-    claim's number, or None. `have` is [(value, unit)]."""
+    claim's number, or None. `have` is [(value, unit)]. A difference and a percent change are sizes: a signed claim
+    number (W1 gate F1) is compared by its absolute value."""
     pairs = [(a, b) for i, a in enumerate(have) for j, b in enumerate(have) if i != j]
+    size = abs(value)
     for (a, ua), (b, ub) in pairs:  # difference: same unit; a difference of percentages may be written as points
-        if ua == ub and (unit == ua or (ua == "%" and unit == "")) and _close(value, abs(a - b), half, approx):
+        if ((_agree(unit, ua, ub) or (ua == ub == "%" and unit == "")) and _close(size, abs(a - b), half, approx)):
             return "difference"
     if unit == "%":
         for (a, ua), (b, ub) in pairs:
-            if ua == ub and a != 0 and _close(value, abs((b - a) / a * 100), half, approx):
+            if _agree(ua, ub) and a != 0 and _close(size, abs((b - a) / a * 100), half, approx):
                 return "percent-change"
     if unit == "x":
         for (a, ua), (b, ub) in pairs:
-            if ua == ub and a != 0 and _close(value, b / a, half, approx):
+            if _agree(ua, ub) and a != 0 and _close(value, b / a, half, approx):
                 return "ratio"
     for (a, ua), (b, ub) in pairs:
-        if ua == ub == unit and _close(value, a + b, half, approx):
+        if _agree(unit, ua, ub) and _close(value, a + b, half, approx):
             return "sum"
     return None
 
@@ -1150,19 +1158,23 @@ def condition_check(statement, runs, items):
     claim_conditions = cmq._conditions(st)
     claim_bounds = {cmq.BOUND_CLASS[p] for _, p, k in claim_conditions if k == "bound"}
     claim_hedged = any(k == "hedge" for _, _, k in claim_conditions)
+    claim_values = {v for _, _, v, _, _ in cmq._numbers(st)}
     dropped = []
     for _, _, _, ctx in contexts:
-        for _, phrase, kind in cmq._conditions(ctx):
-            kept = (cmq.BOUND_CLASS[phrase] in claim_bounds if kind == "bound" else claim_hedged if kind == "hedge"
-                    else cmq._has(st, phrase))
-            if not kept and phrase not in dropped:
+        drops = [(pos, phrase) for pos, phrase, kind in cmq._conditions(ctx)
+                 if not (cmq.BOUND_CLASS[phrase] in claim_bounds if kind == "bound" else claim_hedged if kind == "hedge"
+                         else cmq._has(st, phrase))]
+        # W1 gate F3: a range of the context is a condition, kept only when the claim keeps both ends
+        drops += [(pos, "range") for pos, lo, hi in cmq._ranges(ctx) if not (lo in claim_values and hi in claim_values)]
+        for _, phrase in sorted(drops):
+            if phrase not in dropped:
                 dropped.append(phrase)
     have = [(v, u) for _, _, _, ctx in contexts for _, _, v, _, u in cmq._numbers(ctx)]
     unbacked, derived = [], []
     # a number inside a name is the name's, and one inside a fact already not shown is uncovered already
     spans = [(a, b) for a, b, _ in cmq._names(st)] + uncovered_spans(runs)
     for pos, written, value, half, unit in cmq._numbers(st, spans):
-        same = [v for v, u in have if u == unit]
+        same = [v for v, u in have if cmq.units_agree(unit, u)]
         if value in same or any(abs(v - value) <= half for v in same):
             continue
         op = _derived(value, half, unit, _approx_before(st, pos), have)
