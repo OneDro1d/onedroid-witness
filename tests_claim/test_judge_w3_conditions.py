@@ -142,6 +142,57 @@ class Numbers(unittest.TestCase):
         self.assertEqual(out["condition_check"]["unbacked"], ["25"])
 
 
+class W1GateCarry(unittest.TestCase):
+    """W1's gate fixes (trilix FAIL 006ed116, fixed c9297d8) read numbers as W3 must: a sign is part of the value (F1), a
+    currency is part of the unit and a bare number agrees with any one currency (F2, units_agree), and a range is a
+    condition kept only with both ends (F3). A difference or a percent change is a size, so a signed claim number is
+    compared by its absolute value."""
+
+    def test_signed_difference(self):
+        out = decide("Margin fell from 12% to 9% this year.", "Margin changed by -3 points this year.",
+                     "Margin fell from 12% to 9%")
+        self.assertEqual(out["finding"], "judged-supports")
+        self.assertEqual(out["condition_check"]["derived"], [{"number": "-3", "op": "difference"}])
+
+    def test_signed_percent_change(self):
+        out = decide("Sales fell from 250 units to 200 units.", "Sales changed by -20%.",
+                     "Sales fell from 250 units to 200 units")
+        self.assertEqual(out["finding"], "judged-supports")
+        self.assertEqual(out["condition_check"]["derived"], [{"number": "-20%", "op": "percent-change"}])
+
+    def test_bare_number_agrees_with_a_currency(self):
+        out = decide("The plan costs $49 a month.", "The plan costs 49 a month.", "The plan costs $49 a month")
+        self.assertEqual(out["finding"], "judged-supports")
+        self.assertEqual(out["condition_check"]["unbacked"], [])
+
+    def test_other_currency_is_unbacked(self):
+        out = decide("The plan costs EUR 49 a month.", "The plan costs $49 a month.", "The plan costs EUR 49 a month")
+        self.assertEqual(out["finding"], js.PARTLY)
+        self.assertEqual(out["condition_check"]["unbacked"], ["$49"])
+
+    def test_currency_difference_written_bare(self):
+        out = decide("The price went from $59 to $49.", "The price dropped by 10.", "The price went from $59 to $49")
+        self.assertEqual(out["finding"], "judged-supports")
+        self.assertEqual(out["condition_check"]["derived"], [{"number": "10", "op": "difference"}])
+
+    def test_sum_of_two_currencies_is_unbacked(self):
+        out = decide("The kit costs EUR 30 and the case $20.", "The bundle costs $50.",
+                     "The kit costs EUR 30 and the case $20")
+        self.assertEqual(out["finding"], js.PARTLY)
+        self.assertEqual(out["condition_check"]["unbacked"], ["$50"])
+
+    def test_dropped_range_is_partly(self):
+        out = decide("The battery lasts 10-12 hours.", "The battery lasts 12 hours.", "The battery lasts 10-12 hours")
+        self.assertEqual(out["finding"], js.PARTLY)
+        self.assertEqual(out["condition_check"]["dropped"], ["range"])
+
+    def test_kept_range_stands(self):
+        out = decide("The battery lasts 10-12 hours.", "The battery lasts 10 to 12 hours.",
+                     "The battery lasts 10-12 hours")
+        self.assertEqual(out["finding"], "judged-supports")
+        self.assertEqual(out["condition_check"]["dropped"], [])
+
+
 class Scope(unittest.TestCase):
     def test_without_second_question_nothing_changes(self):
         out = decide("The Pro plan includes up to 5 seats.", "The Pro plan includes 5 seats.", "includes up to 5 seats",
