@@ -64,8 +64,9 @@ No embedder by default, so catalogue search is keyword only.
   - `claim-witness`, built from this repo's `Dockerfile.claim`.
   - `claim-fetcher`, built from this repo's `Dockerfile.fetcher` (the fetcher's code is `claim_fetcher/`; README_FETCHER.md
     describes it).
-  - `onedroid-claims-mcp`, built from the claims MCP repo's `Dockerfile` (main, which has direct mode). ⚠️ That repo is
-    private today: ask OneDroid for access or for a built image.
+  - `onedroid-claims-mcp`, built from the claims MCP repo's `Dockerfile` (main, which has direct mode). That repo is
+    private: OneDroid gives each team read access on request, and publishes no built image, so you build it yourself.
+    Its own `docs/PRIVATE_INSTANCE.md` says how (build, digest, settings, the check after install).
   - Postgres: `pgvector/pgvector:pg16`, pinned by default to the digest in `tools/private_render.py` (`PG_IMAGE`). Pass
     `--pg-image REGISTRY/NAME:TAG@sha256:...` to use your own mirror; a tag alone is refused here too. The restore pod
     (`deploy/private/pg-restore-pod.json`) names the same digest.
