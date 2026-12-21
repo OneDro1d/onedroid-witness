@@ -17,6 +17,7 @@
 import argparse
 import base64
 import calendar
+import hashlib
 import json
 import os
 import socketserver
@@ -135,8 +136,9 @@ def _predicate_of(env):
     return json.loads(dsse.payload_bytes(env))["predicate"]
 
 
-def keylist_init(storage, seed, key_id, witness_id, clock=time.time, batch_interval_s=3600):
-    """Key list 1, signed by its one key. Refused (SystemExit) when a key list exists."""
+def keylist_init(storage, seed, key_id, witness_id, clock=time.time, batch_interval_s=3600, log_keys=None):
+    """Key list 1, signed by its one key. Refused (SystemExit) when a key list exists. `log_keys` (decision 273) is added only
+    when given, so a key list without a transparency-log key is byte for byte what it was."""
     if storage.latest_key_list() is not None:
         raise SystemExit("a key list exists already: use `keylist rotate`")
     now = int(clock())
@@ -144,6 +146,11 @@ def keylist_init(storage, seed, key_id, witness_id, clock=time.time, batch_inter
             "keys": [{"key_id": key_id, "alg": "ed25519", "public": base64.b64encode(crypto.ed25519_public(seed)).decode(),
                       "valid_from": iso(now), "valid_to": None, "revoked_at": None, "revoke_reason": None}],
             "sealers": [], "batch_interval_s": int(batch_interval_s)}
+    if log_keys is not None:
+        try:
+            pred["log_keys"] = check_log_keys(log_keys)
+        except Refused as e:
+            raise SystemExit(str(e)) from None
     return _keylist_envelope(storage, pred, [(key_id, seed)], now)
 
 
@@ -185,8 +192,73 @@ def check_sealers(sealers):
     return out
 
 
+LOG_KEY_FIELDS = {"purpose", "alg", "public", "log", "valid_from", "valid_to"}
+LOG_FIELDS = {"url", "origin", "key"}
+LOG_PURPOSE = "rekor-entries"
+MAX_LOG_KEYS = 16
+P256_SPKI_PREFIX = bytes.fromhex("3059301306072a8648ce3d020106082a8648ce3d030107034200")
+
+
+def _b64(v, n=None):
+    try:
+        raw = base64.b64decode(v, validate=True) if isinstance(v, str) else None
+    except ValueError:
+        return None
+    return raw if raw is not None and (n is None or len(raw) == n) else None
+
+
+def check_log_keys(log_keys):
+    """README decision 273 (trilix's option A): the key list's `log_keys`, the keys that sign this witness's transparency-log
+    entries. A list (at most 16) of exactly {purpose, alg, public, log, valid_from, valid_to}: purpose rekor-entries, alg
+    ecdsa-p256, public a P-256 SubjectPublicKeyInfo (standard base64, 91 bytes), log exactly {url (https://), origin (one
+    line), key (the log's Ed25519 SubjectPublicKeyInfo, base64)}, valid_from a UTC time, valid_to null or a UTC time not
+    before valid_from. Answers a copy; Refused otherwise."""
+    if not isinstance(log_keys, list) or len(log_keys) > MAX_LOG_KEYS:
+        raise Refused(f"log_keys: a list of at most {MAX_LOG_KEYS} entries")
+    out = []
+    for i, k in enumerate(log_keys):
+        where = f"log_keys[{i}]"
+        if not isinstance(k, dict) or set(k) != LOG_KEY_FIELDS:
+            raise Refused(f"{where}: exactly {{purpose, alg, public, log, valid_from, valid_to}}")
+        if k["purpose"] != LOG_PURPOSE:
+            raise Refused(f"{where}.purpose: {LOG_PURPOSE}")
+        if k["alg"] != "ecdsa-p256":
+            raise Refused(f"{where}.alg: ecdsa-p256 (Rekor v2 takes Ed25519 only pre-hashed)")
+        pub = _b64(k["public"], 91)
+        if pub is None or not pub.startswith(P256_SPKI_PREFIX):
+            raise Refused(f"{where}.public: a P-256 SubjectPublicKeyInfo in standard base64")
+        log = k["log"]
+        if not isinstance(log, dict) or set(log) != LOG_FIELDS:
+            raise Refused(f"{where}.log: exactly {{url, origin, key}}")
+        if not (isinstance(log["url"], str) and log["url"].startswith("https://") and len(log["url"]) <= 512
+                and not any(c.isspace() for c in log["url"])):
+            raise Refused(f"{where}.log.url: an https:// URL")
+        if not (isinstance(log["origin"], str) and 0 < len(log["origin"]) <= 253 and "\n" not in log["origin"]):
+            raise Refused(f"{where}.log.origin: the log's checkpoint origin, one line")
+        lk = _b64(log["key"], 44)
+        if lk is None or lk[:12] != bytes.fromhex("302a300506032b6570032100"):
+            raise Refused(f"{where}.log.key: the log's Ed25519 SubjectPublicKeyInfo in standard base64")
+        if not _utc_text(k["valid_from"]):
+            raise Refused(f"{where}.valid_from: a UTC time YYYY-MM-DDTHH:MM:SSZ")
+        if k["valid_to"] is not None and (not _utc_text(k["valid_to"]) or k["valid_to"] < k["valid_from"]):
+            raise Refused(f"{where}.valid_to: null, or a UTC time YYYY-MM-DDTHH:MM:SSZ not before valid_from")
+        out.append({"purpose": LOG_PURPOSE, "alg": "ecdsa-p256", "public": k["public"],
+                    "log": {"url": log["url"], "origin": log["origin"], "key": log["key"]},
+                    "valid_from": k["valid_from"], "valid_to": k["valid_to"]})
+    return out
+
+
+def listed_log_key(pred, public_b64, at):
+    """The key list's log_keys entry for this public key, valid at `at` (epoch seconds), or None."""
+    for k in (pred or {}).get("log_keys") or []:
+        if k.get("public") == public_b64 and k.get("purpose") == LOG_PURPOSE and parse_iso(k["valid_from"]) <= at \
+                and (k.get("valid_to") is None or at <= parse_iso(k["valid_to"])):
+            return k
+    return None
+
+
 def keylist_rotate(storage, out_seed, out_key_id, in_seed, in_key_id, witness_id, clock=time.time, revoke_reason=None,
-                   sealers=None):
+                   sealers=None, log_keys=None):
     """Key list n+1: the outgoing key ends (valid_to now; revoked_at now with a reason when revoking), the incoming key
     starts. Signed by both (SPEC §7.4)."""
     latest = storage.latest_key_list()
@@ -215,6 +287,11 @@ def keylist_rotate(storage, out_seed, out_key_id, in_seed, in_key_id, witness_id
             pred["sealers"] = check_sealers(sealers)
         except Refused as e:
             raise SystemExit(str(e)) from None
+    if log_keys is not None:  # decision 273: replaces the list; absent = carried over (dict(prev) copied it)
+        try:
+            pred["log_keys"] = check_log_keys(log_keys)
+        except Refused as e:
+            raise SystemExit(str(e)) from None
     return _keylist_envelope(storage, pred, [(out_key_id, out_seed), (in_key_id, in_seed)], now)
 
 
@@ -222,9 +299,10 @@ def keylist_rotate(storage, out_seed, out_key_id, in_seed, in_key_id, witness_id
 
 
 class SignerCore:
-    def __init__(self, seed, key_id, witness_id, storage, clock=time.time, wrap_key=None):
+    def __init__(self, seed, key_id, witness_id, storage, clock=time.time, wrap_key=None, tlog_key=None):
         self.seed, self.key_id, self.witness_id, self.storage, self.clock = seed, key_id, witness_id, storage, clock
         self.wrap_key = wrap_key  # C2: None = rotation is not configured
+        self.tlog_key = tlog_key  # decision 273: the ECDSA P-256 transparency-log key (cryptography), or None
         self.public = crypto.ed25519_public(seed)
         self.lock = threading.Lock()
         self.seq = self._current_seq()
@@ -326,6 +404,40 @@ class SignerCore:
             seq = self.storage.append_signing_log(pid, predicate_type, now, leaf=ids.leaf_hash(raw), tier=tier)
             return {"envelope": env, "payload_id": pid, "log_seq": seq, "tier": tier}
 
+    def tlog_sign(self, header):
+        """Decision 273: the transparency-log signature of a signed batch header: ECDSA P-256 over sha256(canonical header,
+        `sig` included), the digest Rekor's hashedrekord entry names. Only for a header carrying a valid batch-header signature
+        by a key of this witness's key list, and only while the log key is in the key list's log_keys with purpose
+        rekor-entries. Answers {digest (hex), signature (DER, base64), public (SPKI, base64)}; Refused otherwise."""
+        if self.tlog_key is None:
+            raise Refused("no transparency-log key (WITNESS_TLOG_KEY_FILE is not set on the signer)")
+        if not isinstance(header, dict) or not isinstance(header.get("sig"), str) or not isinstance(header.get("key_id"), str):
+            raise Refused("a signed batch header {…, key_id, sig}")
+        from cryptography.hazmat.primitives import hashes, serialization
+        from cryptography.hazmat.primitives.asymmetric import ec, utils
+        with self.lock:
+            latest = self.storage.latest_key_list()
+            pred = _predicate_of(latest["envelope"]) if latest else {}
+            if pred.get("witness") != self.witness_id or header.get("witness") != self.witness_id:
+                raise Refused("the header is not this witness's")
+            key = {k["key_id"]: k for k in pred.get("keys", [])}.get(header["key_id"])
+            unsigned = {k: v for k, v in header.items() if k != "sig"}
+            try:
+                sig = base64.b64decode(header["sig"], validate=True)
+                ok = key is not None and crypto.ed25519_verify(base64.b64decode(key["public"]), sig,
+                                                               dsse.pae(BATCH_PAYLOAD_TYPE, jcs.canonical(unsigned)))
+            except (ValueError, TypeError):
+                ok = False
+            if not ok:
+                raise Refused("the header's signature is not a batch-header signature of this witness's key list")
+            public = base64.b64encode(self.tlog_key.public_key().public_bytes(
+                serialization.Encoding.DER, serialization.PublicFormat.SubjectPublicKeyInfo)).decode()
+            if listed_log_key(pred, public, int(self.clock())) is None:
+                raise Refused("the transparency-log key is not in the key list's log_keys (purpose rekor-entries) now")
+            digest = hashlib.sha256(jcs.canonical(header)).digest()
+            der = self.tlog_key.sign(digest, ec.ECDSA(utils.Prehashed(hashes.SHA256())))
+            return {"digest": digest.hex(), "signature": base64.b64encode(der).decode(), "public": public}
+
     def handle(self, req):
         """One request object to one answer object (the socket protocol)."""
         if not isinstance(req, dict):
@@ -333,6 +445,13 @@ class SignerCore:
         op = req.get("op", "sign")
         if op == "info":
             return self.info()
+        if op == "tlog_sign":
+            if set(req) != {"op", "header"}:
+                return {"error": "bad-request", "detail": "tlog_sign: {header}"}
+            try:
+                return self.tlog_sign(req["header"])
+            except Refused as e:
+                return {"error": "refused", "detail": str(e)}
         if op == "rotate":
             if set(req) - {"op", "reason", "revoke", "sealers"} or not isinstance(req.get("revoke", False), bool) \
                     or not (req.get("reason") is None or isinstance(req.get("reason"), str)):
@@ -367,6 +486,10 @@ class LocalSignerClient:
 
     def info(self):
         return self._call({"op": "info"})
+
+    def tlog_sign(self, header):
+        """Decision 273: the transparency-log signature of a signed batch header (SignerCore.tlog_sign)."""
+        return self._call({"op": "tlog_sign", "header": header})
 
     def rotate(self, reason=None, revoke=False, sealers=None):
         """C2: the signer makes, seals and switches to a new key; the answer names it (never a seed). W-9: `sealers` replaces

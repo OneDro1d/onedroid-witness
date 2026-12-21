@@ -80,9 +80,15 @@ def own_seal_guard(res, signed_header, public_profile=notary_mod.PROFILE):
 
 
 def seal_of(batch, proof):
-    """The seal object of SPEC §2.5 for one leaf of a stored batch."""
+    """The seal object of SPEC §2.5 for one leaf of a stored batch. Decision 273: `tlog` is always there, the batch's Rekor v2
+    result ({state: logged, url, entry} or {state: failed, reason, attempts}) or {state: off} when none was made."""
     return {"state": "anchored" if batch["state"] == "anchored" else "pending", "leaf_index": proof["leaf_index"],
-            "path": list(proof["path"]), "batch_header": batch["header"], "notary": batch["notary"]}
+            "path": list(proof["path"]), "batch_header": batch["header"], "notary": batch["notary"],
+            "tlog": batch.get("tlog") or {"state": "off"}}
+
+
+TLOG_MAX_ATTEMPTS = 48  # a failed submission is tried again on later ticks, at most this many times in all
+TLOG_RETRY_ROWS = 20  # failed batches a tick tries again, newest first
 
 
 class Sealer:
@@ -121,6 +127,7 @@ class Sealer:
         with self.lock:
             closed = self._close_due()
             self._retry_notary()
+            self._retry_tlog(skip=set(closed))  # a batch closed this tick was just submitted
             self._charge_sweep()
         if ndim:
             self.ndim_tick()
@@ -185,7 +192,37 @@ class Sealer:
                                for i, r in enumerate(rows)])
         if client is not None:
             self._notarize(batch["id"], full, client)
+        if tier == "public":
+            self._tlog(batch["id"], full)
         return batch["id"], signed["log_seq"]
+
+    # ------------------------------------------------------------------------------------------------------- the log entry
+
+    def _tlog(self, batch_id, signed_header, attempts=0):
+        """Decision 273: log the signed header in Rekor v2 (cfg.tlog), best-effort. Never raises and never touches the anchor:
+        any failure, the signer's included, is kept as {state: failed, reason, attempts} for a later tick."""
+        client = getattr(self.w.cfg, "tlog", None)
+        if client is None:
+            return
+        try:
+            s = self.w.signer.tlog_sign(signed_header)
+            res = client.submit(s["digest"], s["signature"], s["public"])
+        except Exception as e:  # noqa: BLE001 - a Refused names its rule; anything else names its type only
+            detail = str(e) if type(e).__name__ == "Refused" else type(e).__name__
+            res = {"state": "failed", "reason": f"signer: {detail}"[:400]}
+        if res.get("state") != "logged":
+            res = {"state": "failed", "reason": str(res.get("reason"))[:400], "attempts": attempts + 1}
+        try:
+            self.w.storage.update_batch(batch_id, tlog=res)
+        except Exception as e:  # noqa: BLE001 - the entry is tried again next tick
+            print(f"sealer: tlog result not stored ({type(e).__name__})", file=sys.stderr, flush=True)
+
+    def _retry_tlog(self, skip=()):
+        if getattr(self.w.cfg, "tlog", None) is None:
+            return
+        for b in self.w.storage.batches_tlog_failed(TLOG_MAX_ATTEMPTS, TLOG_RETRY_ROWS):
+            if anchoring_of(b["header"]) == "public" and b["id"] not in skip:
+                self._tlog(b["id"], b["header"], attempts=int((b.get("tlog") or {}).get("attempts") or 0))
 
     def _notarize(self, batch_id, signed_header, client):
         tier = anchoring_of(signed_header)

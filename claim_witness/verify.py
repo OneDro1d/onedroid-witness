@@ -664,6 +664,46 @@ def check_chain(r, rpcs, landed, over, kl, flags=()):
     return min(passed) if passed else None
 
 
+def check_tlog(r, seal, kl):
+    """Step 4b (decision 273): the batch's Rekor v2 entry, offline. A logged entry is checked (tlog_verify_entry) against the
+    log key pinned for its origin, from --tlog-key ORIGIN=SPKI or else the key list's log_keys, with the digest sha256 of the
+    canonical signed header and the listed log key as its verifier: PASS or FAIL. A failed submission is a NOTE (the anchor
+    does not depend on it); a seal without a log result (off, or from before decision 273) adds no line."""
+    t = seal.get("tlog") if isinstance(seal, dict) else None
+    if not isinstance(t, dict) or t.get("state") in (None, "off"):
+        return
+    if t.get("state") != "logged":
+        r.line(f"NOTE tlog: no transparency-log entry for this batch ({t.get('state')}: {str(t.get('reason'))[:200]}); the "
+               "seal does not depend on it")
+        return
+    entry = t.get("entry") if isinstance(t.get("entry"), dict) else {}
+    origin = entry.get("origin")
+    listed = [k for k in ((kl or {}).get("log_keys") or []) if isinstance(k, dict)
+              and isinstance(k.get("log"), dict) and k["log"].get("origin") == origin]
+    flag = (getattr(r, "tlog_keys", None) or {}).get(origin)
+    try:
+        if flag is not None:
+            key = tlog_log_key_from_spki(origin, flag)
+        elif listed:
+            key = tlog_log_key_from_spki(origin, base64.b64decode(listed[0]["log"]["key"], validate=True))
+        else:
+            r.skip("tlog", f"no log key pinned for {origin!r}: give --tlog-key ORIGIN=BASE64_SPKI (the log's key from Sigstore's "
+                           "trusted_root.json)")
+            return
+        expect_key = base64.b64decode(listed[0]["public"], validate=True) if listed else None
+    except (KeyError, TypeError, ValueError) as e:
+        r.fail("tlog", f"the pinned log key is not readable ({type(e).__name__})")
+        return
+    ok, reasons, info = tlog_verify_entry(entry, key, expect_digest_hex=sha256_hex(canonical(seal["batch_header"])),
+                                          expect_key_der=expect_key)
+    if ok:
+        r.ok("tlog", f"Rekor v2 entry {info.get('log_index')} of {origin} (tree size {info.get('tree_size')}) holds the signed "
+                     "batch header; its checkpoint is signed by the pinned log key"
+                     + ("" if expect_key is not None else "; its verifier key was not compared (no key list log_keys)"))
+    else:
+        r.fail("tlog", "the transparency-log entry does not verify: " + ", ".join(reasons))
+
+
 def check_seal(r, seal, raw, keys, kl, skip_text):
     """Step 4. Returns (failed, anchor): failed is True when the seal fails for a structural reason (path, header key or
     signature, witness, over, notary result, block time); anchor is the earliest landed block_time on a public chain
@@ -741,11 +781,13 @@ def check_seal(r, seal, raw, keys, kl, skip_text):
     if not anchored:
         r.skip("seal", f"batched (leaf {seal['leaf_index']} of {hdr['size']}: the path and the header verify) but not anchored: "
                        "the time is not proven")
+        check_tlog(r, seal, kl)
         return False, None
     chains = ", ".join(sorted({a.get("chain") or "?" for a in landed}))
     r.ok("seal", f"leaf {seal['leaf_index']} of batch {hdr['batch_id'][:16]}... (size {hdr['size']}) gives its root; header "
                  f"signed by {hdr['key_id']}; notary over matches; anchored on {chains} at {anchor}"
                  + (" (OneDroid's own chain time)" if getattr(r, "own_time", False) else ""))
+    check_tlog(r, seal, kl)
     if getattr(r, "own_time", False):
         r.line(NO_PUBLIC_TIME_INFO)
     rpcs = getattr(r, "rpc", None) or {}
@@ -1512,6 +1554,9 @@ def main(argv=None, out=None):
                     help="[CHAIN=]ADDRESS (0x + 40 hex; a bare address is base-sepolia) that may have sent that chain's anchor "
                          "transaction; repeatable; replaces the key list's sealers for that chain. With neither, the sender is "
                          "reported, not checked")
+    ap.add_argument("--tlog-key", action="append", default=[],
+                    help="ORIGIN=BASE64, a transparency log's Ed25519 SubjectPublicKeyInfo (Sigstore's trusted_root.json tlogs[]."
+                         "publicKey.rawBytes) for checkpoints of that origin; replaces the key list's log key for it (step 4b)")
     try:
         a = ap.parse_args(argv)
     except SystemExit as e:  # --help is 0, a usage error 2: argparse's own code
@@ -1521,6 +1566,16 @@ def main(argv=None, out=None):
     except ValueError as e:
         print(f"witness-verify: {e}", file=sys.stderr)
         return 2
+    tlog_keys = {}
+    for s in a.tlog_key:
+        origin, _, b64 = s.partition("=")
+        try:
+            spki = base64.b64decode(b64, validate=True)
+            tlog_log_key_from_spki(origin, spki)  # refuses a key that is not an Ed25519 SPKI, or an empty origin
+            tlog_keys[origin] = spki
+        except ValueError:
+            print(f"witness-verify: --tlog-key {s[:60]!r} is not ORIGIN=BASE64 of an Ed25519 SubjectPublicKeyInfo", file=sys.stderr)
+            return 2
     for s in a.sealer:
         chain, addr = _flag_pair(s)
         if chain not in PUBLIC_CHAINS or not _ADDRESS.match(addr):
@@ -1597,6 +1652,7 @@ def main(argv=None, out=None):
         return 2
     r = Report(out)
     r.rpc, r.sealer_flags = rpcs, tuple(a.sealer)
+    r.tlog_keys = tlog_keys
     run_checks(r, env, keys_env, trusted, disclosure, agent_key, files, tar_bytes, a.record_id, seal, records, observations,
                actions=actions, agent_keys=agent_keys)
     r.line("RESULT: " + ("FAIL" if r.failed else "PASS"))

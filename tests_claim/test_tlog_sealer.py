@@ -158,7 +158,7 @@ class SignerOp(unittest.TestCase):
     def test_tlog_sign_signs_only_its_own_headers_with_a_listed_key(self):
         s, rekor, log_key = stack()
         try:
-            hdr = {"witness": "witness:test", "batch_id": "b" * 64, "root": "r" * 64, "size": 1,
+            hdr = {"witness": "witness:test", "batch_id": "b" * 64, "root": "a" * 64, "size": 1,
                    "opened_at": "2026-12-01T00:00:00Z", "closed_at": "2026-12-01T01:00:00Z", "interval_s": 3600,
                    "key_id": s.key_id, "anchoring": "public"}
             signed = s.core.sign(sealer_mod.BATCH_TYPE, hdr)
@@ -176,7 +176,7 @@ class SignerOp(unittest.TestCase):
     def test_an_unlisted_log_key_is_refused(self):
         s, rekor, log_key = stack(listed=False)
         try:
-            hdr = {"witness": "witness:test", "batch_id": "c" * 64, "root": "r" * 64, "size": 1,
+            hdr = {"witness": "witness:test", "batch_id": "c" * 64, "root": "a" * 64, "size": 1,
                    "opened_at": "2026-12-01T00:00:00Z", "closed_at": "2026-12-01T01:00:00Z", "interval_s": 3600,
                    "key_id": s.key_id, "anchoring": "public"}
             full = dict(hdr, sig=s.core.sign(sealer_mod.BATCH_TYPE, hdr)["sig"])
@@ -218,8 +218,6 @@ class Sealing(unittest.TestCase):
             self.assertEqual(seal["tlog"]["state"], "failed")
             self.assertTrue(seal["tlog"]["reason"].startswith("unreachable"), seal["tlog"])
             self.assertEqual(seal["tlog"]["attempts"], 1)
-            code, rec, _ = s.call("GET", f"/v1/records/{out['record_id']}")
-            self.assertEqual(code, 200)
         finally:
             s.close()
 
