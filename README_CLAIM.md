@@ -3333,6 +3333,16 @@ Secret) is loom-armarium's.
      the same words, never kept by a number. F5 in a pair written a-b, a to b or between a and b,
      the second number's unit carries to a first one written without one ("5-10%" holds 5%), so "5%" against "5-10%" is
      condition-dropped "range", not number-absent; a change ("rose from 5 to 10%", F3b) carries it too but drops no range.
+     (10) trilix's gate of 781af29 (FAIL; RED 9475c3e): F7 a quantity word with no value is the whole phrase, the vague
+     word with every multiplier attached to it ("hundreds of thousands", "a few hundred", "several thousand", "a couple
+     hundred", "tens of millions"); claim and context agree only on the same phrase, "of" and a multiplier's plural aside
+     ("a couple of hundred" is "a couple hundred"), so "hundreds" is not kept by "hundreds of thousands" nor "several
+     thousand" by "several hundred". "half a dozen" is 6 and "half a million" 500,000 (rounded to a quarter million), numbers,
+     not halves. F8 a range with a scale after its high end ("5-10 million", "between 5 and 10 million", "$5-10 billion") is
+     read at that scale, in the context and in the claim, so the claim restating it is claim-matches, and "5-10%" in the
+     claim holds 5% as it does in the context. F9 the high end's scale carries to a bare low end as its unit does: "5
+     million" against "5-10 million" is condition-dropped "range"; a carried scale replaces the low end's bare reading, so
+     "5 users" against it is number-absent.
      Limits, stated on every record: common words are not compared
      ("molecular biology" against "biology" matches, a test says so), a decimal comma ("52,5%") is not read as a decimal
      point, and whether the claim is true was not judged.

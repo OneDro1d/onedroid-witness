@@ -20,6 +20,10 @@ or at . ! ? followed by a space or the end of the text.
 - trilix's gate of 68e7c14: F6 number words are numbers on both sides (SMALL, TENS, MULTIPLIERS, dozen, TIMES_WORDS, half;
   "percent" after one is %, "times" x); a quantity word with no value (VAGUE) is kept only by the same word; F5 a range's or
   change's second unit carries to a first number written without one ("5-10%" holds 5%).
+- trilix's gate of 781af29: F7 a quantity word with no value is the whole phrase, with every multiplier attached to it
+  ("hundreds of thousands", "several thousand"), compared whole (_vague_key); "half a dozen" is 6, "half a million" 500,000.
+  F8 a range's scale after its high end scales the range ("5-10 million"), in the context and in the claim (whose ranges'
+  carries replace the low end's reading). F9 that scale carries to a bare low end and replaces its reading.
 Finding, the first that applies: quote-absent, number-absent, negation-differs, condition-dropped, subject-missing,
 claim-rounded, claim-matches. A quote found more than once is compared at each occurrence and the most favourable finding
 is kept (FAVOUR; ties: the earliest), with detail.occurrences. detail is scalars only, as the signer requires (schemas._detail): counts, offsets into the source
@@ -90,8 +94,13 @@ VAGUE = ("dozens", "hundreds", "thousands", "millions", "billions", "trillions",
 # a fraction is not valued either: "a third", "two-thirds", "one and a half" (its numerator is no number of its own)
 FRACTION = (r"(?:a|an|one|two|three|four|five|six|seven|eight|nine|ten)[\s-](?:thirds?|quarters?|fifths?|sixths?|sevenths?"
             r"|eighths?|ninths?|tenths?)|(?:(?:zero|one|two|three|four|five|six|seven|eight|nine|ten)\s)?and a half")
-VAGUE_RE = re.compile(r"(?<![\w-])(" + FRACTION + "|" + "|".join(re.escape(p) for p in VAGUE) + r")(?![\w-])",
+# trilix's gate of 781af29: F7 a vague quantity is the whole phrase, the vague word with every multiplier attached to it
+# ("hundreds of thousands", "a few hundred", "several thousand"); claim and context agree only on the same phrase (_vague_key)
+VAGUE_MULT = r"(?:hundreds?|thousands?|millions?|billions?|trillions?|dozens?)"
+VAGUE_CORE = "|".join(re.escape(p) for p in VAGUE if p != "tens of") + r"|tens(?=\sof\s)"
+VAGUE_RE = re.compile(r"(?<![\w-])(" + FRACTION + "|(?:" + VAGUE_CORE + r")(?:\s(?:of\s)?" + VAGUE_MULT + r")*)(?![\w-])",
                       re.IGNORECASE)
+SINGULAR = {w + "s": w for w in ("hundred", "thousand", "million", "billion", "trillion", "dozen")}
 VAGUE_WORDS = frozenset(w for p in VAGUE for w in p.split() if w not in ("a", "of"))
 LETTERS = re.compile(r"[A-Za-z]+")
 WORD_UNIT = re.compile(r"\s?(percent|per cent)\b|\s(times)\b", re.IGNORECASE)
@@ -150,6 +159,18 @@ def _word_numbers(text, skip=()):
             if w == "double" and re.match(r"[\s-]digit", after):
                 i += 1
                 continue
+            # F7: "half a dozen" is 6, "half a million" 500,000: a number, half a unit of its last written place either way
+            if w == "half" and i + 2 < len(toks) and toks[i + 1].group(0).lower() in ("a", "an") \
+                    and toks[i + 2].group(0).lower() in ("dozen", "hundred", *MULTIPLIERS) \
+                    and text[t.end():toks[i + 1].start()].isspace() \
+                    and text[toks[i + 1].end():toks[i + 2].start()].isspace():
+                m = toks[i + 2].group(0).lower()
+                k = 0 if m == "dozen" else MULTIPLIERS.get(m, 2)
+                value = Decimal(6) if m == "dozen" else Decimal("0.5") * Decimal(10) ** k
+                half = Decimal("0.25") * Decimal(10) ** k if k >= 3 else Decimal("0.5")
+                out.append((t.start(), text[t.start():toks[i + 2].end()], value, half, ""))
+                i += 3
+                continue
             value = Decimal(TIMES_WORDS[w]) if w in TIMES_WORDS else Decimal("0.5")
             out.append((t.start(), t.group(0), value, Decimal("0.5"), "x" if w in TIMES_WORDS else ""))
             i += 1
@@ -201,23 +222,51 @@ def _vague(text, skip=()):
     return [(m.start(), m.group(1)) for m in VAGUE_RE.finditer(text) if not any(a <= m.start() < b for a, b in skip)]
 
 
+def _vague_key(phrase):
+    """F7: what a vague phrase says, compared whole: case, hyphens, "of" and a multiplier's plural left out ("a couple of
+    hundred" is "a couple hundred", "several thousands" is "several thousand"), every other word kept in order."""
+    return tuple(SINGULAR.get(w, w) for w in phrase.lower().replace("-", " ").split() if w != "of")
+
+
 def _all_numbers(text, skip=()):
     """Digits and words together, in the order they appear (F6); the words of a fraction or quantity word are not read."""
     vague = [(a, a + len(w)) for a, w in _vague(text, skip)]
     return sorted(_numbers(text, skip) + _word_numbers(text, list(skip) + vague))
 
 
-def _carry_range_units(text, have):
+def _scale_at(text, pos):
+    """The power of ten of the scale written after the number whose digits start at pos (6 for "10 million"), else 0."""
+    m = NUMBER.match(text, pos)
+    return SCALES.get((m.group(6) or m.group(7) or "") if m else "", 0)
+
+
+def _carry_range_units(text, have, replace=False):
     """F5: in a pair written a-b, a to b or between a and b, the second number's unit carries to a first one written without
-    one ("5-10%" holds 5%). The carried reading is added; the first number keeps its own reading too."""
-    at = {start: (written, value, half, unit) for start, written, value, half, unit in have}
-    extra = []
+    one ("5-10%" holds 5%). F9: so does its scale ("5-10 million" holds 5 million, "$5-10 billion" $5 billion). A carried
+    unit alone is added and the first number keeps its own reading too; a carried scale changes the first number's value,
+    so it replaces that reading, and so does any carry when replace is set (the claim's own ranges: F8)."""
+    at = {}
+    for entry in have:
+        digit = re.search(r"\d", entry[1])
+        if digit:
+            at[entry[0] + digit.start()] = entry  # keyed by where the digits start: "$5" is found at the 5
+    out = list(have)
     for m in RANGE.finditer(text):
         lo_at, hi_at = (m.start(1), m.start(2)) if m.group(1) else (m.start(3), m.start(4))
         lo, hi = at.get(lo_at), at.get(hi_at)
-        if lo and hi and lo[3] == "" and hi[3] != "":
-            extra.append((lo_at, lo[0], lo[1], lo[2], hi[3]))
-    return have + extra
+        if not (lo and hi):
+            continue
+        unit = hi[4] if lo[4] == "" and hi[4] != "" else lo[4]
+        scale = _scale_at(text, hi_at) if not _scale_at(text, lo_at) else 0
+        if unit == lo[4] and not scale:
+            continue
+        f = Decimal(10) ** scale
+        carried = (lo[0], lo[1], lo[2] * f, lo[3] * f, unit)
+        if replace or scale:
+            out[out.index(lo)] = carried
+        else:
+            out.append(carried)
+    return out
 
 
 def _numbers(text, skip=()):
@@ -251,7 +300,9 @@ def _ranges(text):
     out = []
     for m in RANGE.finditer(text):
         a, b = (m.group(1), m.group(2)) if m.group(1) else (m.group(3), m.group(4))
-        lo, hi = Decimal(a), Decimal(b)
+        lo_at, hi_at = (m.start(1), m.start(2)) if m.group(1) else (m.start(3), m.start(4))
+        hi_scale = _scale_at(text, hi_at)  # F8: "5-10 million" is a range from 5 million to 10 million
+        lo, hi = Decimal(a) * Decimal(10) ** (_scale_at(text, lo_at) or hi_scale), Decimal(b) * Decimal(10) ** hi_scale
         if not lo < hi:
             continue
         before = text[:m.start()].split()[-2:]
@@ -329,7 +380,7 @@ def _compare(text, flat, quote, claim_text, i):
     names = _names(claim_text)
     spans = [(a, b) for a, b, _ in names]
     have = _carry_range_units(ctx, _all_numbers(ctx))  # F6 words, F5 carried units
-    claim_numbers = _all_numbers(claim_text, spans)
+    claim_numbers = _carry_range_units(claim_text, _all_numbers(claim_text, spans), replace=True)  # F8
     missing, rounded = [], []
     for pos, written, value, half, unit in claim_numbers:
         same = [v for _, _, v, _, u in have if units_agree(unit, u)]
@@ -340,7 +391,8 @@ def _compare(text, flat, quote, claim_text, i):
         else:
             missing.append((pos, written))
     missing += [(m.start(), m.group(1)) for m in MONTH.finditer(claim_text) if not _has(ctx, m.group(1))]
-    missing += [(pos, written) for pos, written in _vague(claim_text, spans) if not _has(ctx, written)]  # F6 floor
+    ctx_vague = {_vague_key(written) for _, written in _vague(ctx)}  # F6 floor, F7 the whole phrase
+    missing += [(pos, written) for pos, written in _vague(claim_text, spans) if _vague_key(written) not in ctx_vague]
     names_missing = [(a, b) for a, b, t in names if not _has(ctx, t)]
 
     window = " ".join(ctx[:i - cs].split()[-3:] + [quote])
