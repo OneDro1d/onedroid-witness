@@ -3229,12 +3229,18 @@ Secret) is loom-armarium's.
      **Sealing.** After the notary, the sealer submits one entry per PUBLIC batch (`tlog.RekorClient`, `WITNESS_REKOR_URL`,
      `WITNESS_REKOR_ORIGIN`, `WITNESS_REKOR_LOG_KEY` from Sigstore's LIVE trusted root, `WITNESS_REKOR_TIMEOUT_S` 20-120,
      default 30; a URL without the rest stops the process). The answer is kept only after it verifies offline against the
-     pinned log key, the batch's own digest and the listed log key. Nothing waits for it. The sealer tick never calls Rekor:
+     pinned log key, the batch's own digest and the listed log key. Nothing waits for it. The sealer loop never calls Rekor
+     (it runs `tick(ndim=False, tlog=False)`; a bare `tick()`, which the tests and tools/e2e_*.py call, still ends with a log
+     round after it has released the sealer lock):
      closing a public batch (with a client configured) only marks it {state: pending}, and the log round (`tlog_tick`) runs
      in its own thread ("tlog", beside "ndim") under its own lock (trilix's #81 gate: a log that accepts connections and
      never answers had held every close and notary call for (batches + 20) x timeout). Each round submits the pending and
      failed batches, newest first, 20 a round; it stops at the first `unreachable` answer (a refused connection or a
-     timeout), so a down log costs one timeout and one attempt per round. The pending mark is in storage, so a restart
+     timeout), so a down log costs one timeout and one attempt per round. The timeout is ONE deadline for the whole submit,
+     not per read (trilix's #81 re-gate F1: a log trickling a byte every 0.3 s held a submit with timeout 1 s for over 6 s):
+     the default transport uses http.client with a watchdog that shuts the socket down at the deadline, and the submit then
+     answers unreachable (TimeoutError). Test: `SubmitDeadline` in tests_claim/test_tlog_sealer.py, a real-TLS log that
+     trickles its answer (RED ac7363d). The pending mark is in storage, so a restart
      submits it; a batch closed with no client (or before this decision) has no mark and is never submitted. A failure
      (unreachable, an HTTP error, an unverified answer, the signer refusing) is kept as {state: failed, reason, attempts} and
      tried again at most 48 times in all; the anchor, the seal state and the seal charge are untouched. Own batches are never

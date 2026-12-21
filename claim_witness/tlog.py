@@ -9,10 +9,13 @@ RekorClient.submit never raises: it answers {"state": "logged", "url", "entry"} 
 against the pinned log key, the batch's own digest and the witness's log key, else {"state": "failed", "reason"}. Rekor v2
 asks clients to wait at least 20 s for a write (rekor-tiles CLIENTS.md); the default timeout is 30 s."""
 import base64
+import http.client
 import json
+import socket
 import ssl
+import threading
 import urllib.error
-import urllib.request
+import urllib.parse
 
 from .verify import TLOG_FIELDS  # noqa: F401
 from .verify import tlog_from_log_entry as from_log_entry
@@ -26,13 +29,49 @@ KEY_DETAILS = "PKIX_ECDSA_P256_SHA_256"
 
 
 def _post_json(url, request_json, timeout):
-    """The default transport: POST the JSON with TLS verified; the parsed answer (a dict), or an exception."""
+    """The default transport: POST the JSON with TLS verified; the parsed answer (a dict), or an exception.
+
+    ONE deadline for the whole submit (trilix's #81 re-gate F1): a socket timeout only bounds each read, so a log that trickles
+    a byte at a time would hold the log round forever. A watchdog shuts the socket down at `timeout` seconds, and the submit
+    then raises TimeoutError, which RekorClient.submit answers as unreachable. A non-2xx answer raises urllib's HTTPError, as
+    urlopen did."""
     data = json.dumps(request_json, separators=(",", ":")).encode("ascii")
-    req = urllib.request.Request(url, data=data, method="POST",
-                                 headers={"Content-Type": "application/json", "Accept": "application/json",
-                                          "User-Agent": "onedroid-claim-witness"})
-    with urllib.request.urlopen(req, timeout=timeout, context=ssl.create_default_context()) as resp:
-        out = json.loads(resp.read(ANSWER_MAX))
+    u = urllib.parse.urlsplit(url)
+    if u.scheme != "https" or not u.hostname:
+        raise ValueError("an https URL")
+    conn = http.client.HTTPSConnection(u.hostname, u.port or 443, timeout=timeout, context=ssl.create_default_context())
+    fired = threading.Event()
+
+    def kill():
+        fired.set()
+        sock = conn.sock
+        if sock is not None:
+            try:
+                sock.shutdown(socket.SHUT_RDWR)
+            except OSError:
+                pass
+
+    watchdog = threading.Timer(timeout, kill)
+    watchdog.daemon = True
+    watchdog.start()
+    try:
+        conn.request("POST", (u.path or "/") + (f"?{u.query}" if u.query else ""), body=data,
+                     headers={"Content-Type": "application/json", "Accept": "application/json",
+                              "User-Agent": "onedroid-claim-witness"})
+        resp = conn.getresponse()
+        body = resp.read(ANSWER_MAX)
+        if not 200 <= resp.status < 300:
+            raise urllib.error.HTTPError(url, resp.status, resp.reason, resp.headers, None)
+    except Exception:
+        if fired.is_set():
+            raise TimeoutError(f"no complete answer within {timeout} s") from None
+        raise
+    finally:
+        watchdog.cancel()
+        conn.close()
+    if fired.is_set():
+        raise TimeoutError(f"no complete answer within {timeout} s")
+    out = json.loads(body)
     if not isinstance(out, dict):
         raise ValueError("not a JSON object")
     return out
