@@ -46,6 +46,32 @@ def request_body(digest_hex, signature_b64, public_b64):
                       "verifier": {"publicKey": {"rawBytes": public_b64}, "keyDetails": KEY_DETAILS}}}}
 
 
+def from_env(env):
+    """The RekorClient for WITNESS_REKOR_URL (https), WITNESS_REKOR_ORIGIN (the log's checkpoint origin) and
+    WITNESS_REKOR_LOG_KEY (the log's Ed25519 SubjectPublicKeyInfo, standard base64, from Sigstore's LIVE trusted_root.json),
+    with WITNESS_REKOR_TIMEOUT_S (default 30); None when WITNESS_REKOR_URL is unset or empty. ValueError when the URL is set
+    and the rest is missing or malformed: a half-configured log never runs silently off."""
+    url = (env.get("WITNESS_REKOR_URL") or "").strip()
+    if not url:
+        return None
+    if not url.startswith("https://") or any(c.isspace() for c in url):
+        raise ValueError("WITNESS_REKOR_URL: an https:// URL")
+    origin = (env.get("WITNESS_REKOR_ORIGIN") or "").strip()
+    raw = (env.get("WITNESS_REKOR_LOG_KEY") or "").strip()
+    try:
+        key = log_key_from_spki(origin, base64.b64decode(raw, validate=True))
+    except ValueError as e:
+        raise ValueError(f"WITNESS_REKOR_ORIGIN / WITNESS_REKOR_LOG_KEY: {e}") from None
+    t = (env.get("WITNESS_REKOR_TIMEOUT_S") or "").strip()
+    try:
+        timeout = float(t) if t else DEFAULT_TIMEOUT_S
+    except ValueError:
+        raise ValueError("WITNESS_REKOR_TIMEOUT_S: a number of seconds") from None
+    if not 20 <= timeout <= 120:
+        raise ValueError("WITNESS_REKOR_TIMEOUT_S: 20 to 120 seconds (Rekor v2 asks clients to wait at least 20 s)")
+    return RekorClient(url, key, timeout_s=timeout)
+
+
 class RekorClient:
     def __init__(self, url, log_key, timeout_s=DEFAULT_TIMEOUT_S, transport=None):
         self.url = url.rstrip("/")

@@ -3214,3 +3214,36 @@ Secret) is loom-armarium's.
      byte, renamed. Existing tests of the check (`test_contradicted_check`) run with it on; changed expectation:
      `test_witness_models.DecisionModels.test_a_contradiction_at_high_confidence` (NOT_SUPPORTED on the vote again).
      Tests (RED first): `tests_claim/test_contradicted_check_off.py`.
+273. **Each public batch is also logged in Sigstore's Rekor v2, beside the Base anchor, best-effort (trilix's option A of 21
+     Dec 2026, under Michal's word of 21 Dec in C0C2V4LADEK 1797850059.884249).** Base keeps the time; the Rekor entry shows
+     the signed batch header sits in an independent public append-only log that anyone can check with standard tools. Facts
+     it rests on (checked word for word): Rekor v2 takes only `hashedrekord` entries, Ed25519 only pre-hashed
+     (`PKIX_ED25519_PH`), and returns no signed entry timestamp (sigstore/rekor-tiles CLIENTS.md); its checkpoints are signed
+     with Ed25519 (Sigstore's trusted_root.json). (1) **The key.** A dedicated ECDSA P-256 key signs the entries, held by the
+     signer sidecar only (`WITNESS_TLOG_KEY_FILE`, PEM; `signer.read_tlog_key` refuses any other key). It is listed in the
+     key list's new `log_keys` (`signer.check_log_keys`, like W-9's `sealers`; added only when given, carried over by a
+     rotation, replaced by `signer rotate --log-keys-file`): exactly {purpose `rekor-entries`, alg `ecdsa-p256`, public
+     (SPKI), log {url, origin, key (the log's Ed25519 SPKI)}, valid_from, valid_to}. (2) **Signing.** The signer's
+     `tlog_sign` signs sha256(canonical signed batch header) (the notary's `over`) only for a header carrying a valid
+     batch-header signature by a key of the key list, and only while its log key is listed with that purpose now. (3)
+     **Sealing.** After the notary, the sealer submits one entry per PUBLIC batch (`tlog.RekorClient`, `WITNESS_REKOR_URL`,
+     `WITNESS_REKOR_ORIGIN`, `WITNESS_REKOR_LOG_KEY` from Sigstore's LIVE trusted root, `WITNESS_REKOR_TIMEOUT_S` 20-120,
+     default 30; a URL without the rest stops the process). The answer is kept only after it verifies offline against the
+     pinned log key, the batch's own digest and the listed log key. Nothing waits for it: a failure (unreachable, an HTTP
+     error, an unverified answer, the signer refusing) is kept as {state: failed, reason, attempts} and tried again on later
+     ticks, newest first, 20 a tick, at most 48 times in all; the anchor, the seal state and the seal charge are untouched.
+     Own batches are never logged. Storage: `batches.tlog` (migration 013). (4) **The seal view** always carries `tlog`:
+     {state: logged, url, entry}, {state: failed, reason, attempts}, or {state: off} when no submission was made. (5)
+     **witness-verify step 4b** checks a logged entry offline (`verify.tlog_verify_entry`, standard library only): the RFC
+     9162 path of sha256(0x00 || canonicalized body) gives the root; the checkpoint is a C2SP signed note signed by the log
+     key pinned for its origin (`--tlog-key ORIGIN=SPKI_B64`, else the key list's `log_keys`); the checkpoint's size and root
+     are the proof's; the body's digest is the batch's `over` and its verifier key the listed log key. PASS or FAIL; a failed
+     submission is a NOTE line; a seal without a log result adds no line, so older seals verify as before. Not in the methods
+     tarball: no library change. (6) **Turning it on.** Off by default (no manifest sets `WITNESS_REKOR_URL`). Dev logs to
+     Sigstore's STAGING Rekor v2 (sigstage) first; production logs to the production Rekor v2 named in the live trusted root,
+     after trilix's gate, and the first production entry is announced before it is written (an entry is a permanent public
+     record holding only the header's hash and the log key). The Rekor-only tier (no Base anchor, no seal charge) waits for
+     Michal's D164 a and is not built. Tests (RED first): `tests_claim/test_tlog.py` (a REAL staging Rekor v2 entry from
+     sigstore-python's fixtures, Apache-2.0: it verifies; a changed checkpoint, signature, proof or body fails),
+     `tests_claim/test_tlog_sealer.py` (the purpose line, tlog_sign, a batch that seals normally while Rekor is unreachable,
+     retries, an unverified answer not kept, settings, verify PASS / FAIL on a tampered checkpoint / NOTE).

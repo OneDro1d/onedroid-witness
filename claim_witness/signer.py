@@ -318,7 +318,7 @@ class SignerCore:
             n += 1
         return f"{self.witness_id}:{day}-{n}"
 
-    def rotate(self, reason=None, revoke=False, sealers=None):
+    def rotate(self, reason=None, revoke=False, sealers=None, log_keys=None):
         """C2: a new key made here, sealed and stored, key list n+1 signed by the outgoing and the incoming key, then the switch,
         all under the lock (a second rotation waits and rotates again). A failure before the key list is stored leaves the old
         key current. The answer names the new key and the new list; never a seed. W-9: `sealers` (checked before anything is
@@ -329,6 +329,8 @@ class SignerCore:
             raise Refused("reason: 1 to 500 characters")
         if sealers is not None:
             sealers = check_sealers(sealers)
+        if log_keys is not None:  # decision 273: checked before anything is made
+            log_keys = check_log_keys(log_keys)
         with self.lock:
             try:
                 self.seq = self._current_seq()
@@ -343,7 +345,7 @@ class SignerCore:
             revoke_reason = (reason or "revoked at rotation") if revoke else None
             try:
                 env = keylist_rotate(self.storage, self.seed, self.key_id, new_seed, new_id, self.witness_id, clock=self.clock,
-                                     revoke_reason=revoke_reason, sealers=sealers)
+                                     revoke_reason=revoke_reason, sealers=sealers, log_keys=log_keys)
             except SystemExit as e:  # the old key stays current
                 raise Refused(str(e)) from None
             previous = self.key_id
@@ -453,11 +455,12 @@ class SignerCore:
             except Refused as e:
                 return {"error": "refused", "detail": str(e)}
         if op == "rotate":
-            if set(req) - {"op", "reason", "revoke", "sealers"} or not isinstance(req.get("revoke", False), bool) \
+            if set(req) - {"op", "reason", "revoke", "sealers", "log_keys"} or not isinstance(req.get("revoke", False), bool) \
                     or not (req.get("reason") is None or isinstance(req.get("reason"), str)):
-                return {"error": "bad-request", "detail": "rotate: {reason?: text, revoke?: true|false, sealers?: [...]}"}
+                return {"error": "bad-request",
+                        "detail": "rotate: {reason?: text, revoke?: true|false, sealers?: [...], log_keys?: [...]}"}
             try:
-                return self.rotate(req.get("reason"), req.get("revoke", False), req.get("sealers"))
+                return self.rotate(req.get("reason"), req.get("revoke", False), req.get("sealers"), req.get("log_keys"))
             except Refused as e:
                 return {"error": "refused", "detail": str(e)}
             except Exception as e:  # noqa: BLE001 - storage failed: the old key is still current; name the type only
@@ -491,14 +494,16 @@ class LocalSignerClient:
         """Decision 273: the transparency-log signature of a signed batch header (SignerCore.tlog_sign)."""
         return self._call({"op": "tlog_sign", "header": header})
 
-    def rotate(self, reason=None, revoke=False, sealers=None):
+    def rotate(self, reason=None, revoke=False, sealers=None, log_keys=None):
         """C2: the signer makes, seals and switches to a new key; the answer names it (never a seed). W-9: `sealers` replaces
-        the key list's sealers (None carries them over)."""
+        the key list's sealers (None carries them over); decision 273: `log_keys` likewise."""
         req = {"op": "rotate", "revoke": bool(revoke)}
         if reason is not None:
             req["reason"] = reason
         if sealers is not None:
             req["sealers"] = sealers
+        if log_keys is not None:
+            req["log_keys"] = log_keys
         return self._call(req)
 
     def sign(self, predicate_type, payload, tier="public"):
@@ -590,6 +595,25 @@ def socket_path_from_env(env):
 # --------------------------------------------------------------------------------------------------------------------- CLI
 
 
+def read_tlog_key(path):
+    """Decision 273: the ECDSA P-256 transparency-log key (PEM, unencrypted) from WITNESS_TLOG_KEY_FILE, or None when the
+    variable is empty or the file is absent (an optional Secret that was never made). Any other key is a SystemExit."""
+    path = (path or "").strip()
+    if not path or not os.path.isfile(path):
+        return None
+    from cryptography.hazmat.primitives import serialization
+    from cryptography.hazmat.primitives.asymmetric import ec
+    with open(path, "rb") as f:
+        data = f.read()
+    try:
+        key = serialization.load_pem_private_key(data, password=None)
+    except (ValueError, TypeError):
+        raise SystemExit("WITNESS_TLOG_KEY_FILE: not an unencrypted PEM private key") from None
+    if not isinstance(key, ec.EllipticCurvePrivateKey) or key.curve.name != "secp256r1":
+        raise SystemExit("WITNESS_TLOG_KEY_FILE: an ECDSA P-256 key (Rekor v2 takes Ed25519 only pre-hashed)")
+    return key
+
+
 def start_core(env, st, witness_id, say=lambda env_: None):
     """The core `signer serve` (and `dev`) runs: the bootstrap key list when asked and none exists, then C3's key choice."""
     key_file = (env.get("WITNESS_SIGNING_KEY_FILE") or "").strip()
@@ -601,7 +625,7 @@ def start_core(env, st, witness_id, say=lambda env_: None):
             raise SystemExit("WITNESS_SIGNING_KEY_FILE and WITNESS_KEY_ID are required")
         say(keylist_init(st, file_seed, key_id, witness_id, batch_interval_s=int(env.get("WITNESS_BATCH_INTERVAL_S") or 3600)))
     seed, kid = load_signing_key(st, witness_id, wrap_key, file_seed, key_id)
-    return SignerCore(seed, kid, witness_id, st, wrap_key=wrap_key)
+    return SignerCore(seed, kid, witness_id, st, wrap_key=wrap_key, tlog_key=read_tlog_key(env.get("WITNESS_TLOG_KEY_FILE")))
 
 
 def main(argv, env=None):
@@ -626,18 +650,25 @@ def main(argv, env=None):
     ro = sub.add_parser("rotate", help="operator command, run inside the pod: ask the RUNNING signer (WITNESS_SIGNER_SOCKET) to "
                                        "rotate its key; --sealers-file replaces the key list's sealers (W-9)")
     ro.add_argument("--sealers-file", help="a JSON list of {chain, address, valid_from, valid_to}")
+    ro.add_argument("--log-keys-file", help="decision 273: a JSON list of {purpose, alg, public, log, valid_from, valid_to}; "
+                                            "replaces the key list's log_keys")
     ro.add_argument("--reason")
     a = ap.parse_args(argv)
     witness_id = env.get("WITNESS_ID") or "witness:onedroid"
     if a.cmd == "rotate":
-        sealers = None
+        sealers = log_keys = None
         if a.sealers_file:
             with open(a.sealers_file, encoding="utf-8") as f:
                 sealers = json.load(f)
-        out = SocketSignerClient(socket_path_from_env(env)).rotate(a.reason, False, sealers)
+        if a.log_keys_file:
+            with open(a.log_keys_file, encoding="utf-8") as f:
+                log_keys = json.load(f)
+        out = SocketSignerClient(socket_path_from_env(env)).rotate(a.reason, False, sealers, log_keys)
         pred = _predicate_of(out["key_list"])
         print(f"key list {out['key_list_seq']} of {pred['witness']}: key {out['key_id']} (was {out['previous_key_id']}); "
-              f"sealers {json.dumps(pred.get('sealers', []))}", flush=True)
+              f"sealers {json.dumps(pred.get('sealers', []))}; log_keys "
+              f"{json.dumps([{'purpose': k['purpose'], 'origin': k['log']['origin']} for k in pred.get('log_keys', [])])}",
+              flush=True)
         return 0
     st = storage_mod.from_env(env)
 

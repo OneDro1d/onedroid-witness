@@ -255,6 +255,56 @@ class Sealing(unittest.TestCase):
             s.close()
 
 
+class Settings(unittest.TestCase):
+    def test_the_client_comes_from_the_environment_or_is_off(self):
+        self.assertIsNone(tlog.from_env({}))
+        key = base64.b64encode(FakeRekor().spki).decode()
+        c = tlog.from_env({"WITNESS_REKOR_URL": "https://log2025-1.rekor.sigstore.dev", "WITNESS_REKOR_ORIGIN": ORIGIN,
+                           "WITNESS_REKOR_LOG_KEY": key})
+        self.assertEqual((c.url, c.origin, c.timeout_s), ("https://log2025-1.rekor.sigstore.dev", ORIGIN, 30.0))
+
+    def test_a_half_configured_log_refuses_to_start(self):
+        key = base64.b64encode(FakeRekor().spki).decode()
+        for env in ({"WITNESS_REKOR_URL": "https://x.example"},
+                    {"WITNESS_REKOR_URL": "http://x.example", "WITNESS_REKOR_ORIGIN": ORIGIN, "WITNESS_REKOR_LOG_KEY": key},
+                    {"WITNESS_REKOR_URL": "https://x.example", "WITNESS_REKOR_ORIGIN": ORIGIN, "WITNESS_REKOR_LOG_KEY": "AAAA"},
+                    {"WITNESS_REKOR_URL": "https://x.example", "WITNESS_REKOR_ORIGIN": ORIGIN, "WITNESS_REKOR_LOG_KEY": key,
+                     "WITNESS_REKOR_TIMEOUT_S": "5"}):
+            with self.assertRaises(ValueError, msg=str(env)):
+                tlog.from_env(env)
+
+    def test_the_signer_reads_a_p256_key_and_refuses_another(self):
+        import os
+        import tempfile
+        d = tempfile.mkdtemp(prefix="cw-tlogkey-")
+        good, bad = os.path.join(d, "good.pem"), os.path.join(d, "bad.pem")
+        nopem = serialization.NoEncryption()
+        with open(good, "wb") as f:
+            f.write(ec.generate_private_key(ec.SECP256R1()).private_bytes(serialization.Encoding.PEM,
+                                                                          serialization.PrivateFormat.PKCS8, nopem))
+        with open(bad, "wb") as f:
+            f.write(ec.generate_private_key(ec.SECP384R1()).private_bytes(serialization.Encoding.PEM,
+                                                                          serialization.PrivateFormat.PKCS8, nopem))
+        self.assertEqual(signer.read_tlog_key(good).curve.name, "secp256r1")
+        self.assertIsNone(signer.read_tlog_key(""))
+        self.assertIsNone(signer.read_tlog_key(os.path.join(d, "absent.pem")))
+        with self.assertRaises(SystemExit):
+            signer.read_tlog_key(bad)
+
+    def test_a_running_signer_rotation_sets_the_log_keys(self):
+        st = h.Stack(serve=False)
+        try:
+            core = signer.SignerCore(st.seed, st.key_id, st.witness_id, st.storage, clock=st.clock, wrap_key=b"W" * 32)
+            entry = log_entry(ec.generate_private_key(ec.SECP256R1()), FakeRekor().spki)
+            out = signer.LocalSignerClient(core).rotate("add the log key", False, None, [entry])
+            pred = json.loads(base64.b64decode(out["key_list"]["payload"]))["predicate"]
+            self.assertEqual(pred["log_keys"], [entry])
+            with self.assertRaises(signer.Refused):
+                signer.LocalSignerClient(core).rotate(None, False, None, [dict(entry, purpose="x")])
+        finally:
+            st.close()
+
+
 class WitnessVerify(unittest.TestCase):
     def run_verify(self, s, out, seal):
         import pathlib
