@@ -184,6 +184,13 @@ spec:
             - {name: WITNESS_BLOB_S3_CA_FILE, value: /etc/claim-witness/armarium-ca/ca.crt}
             - {name: WITNESS_BLOB_S3_REGION, value: "us-east-1"}
             - {name: WITNESS_BLOB_KEEP_DB_COPY, value: "1"}
+            # Decision 273 (#81): each public batch is also logged in Sigstore's Rekor v2, best-effort. Dev writes only to the
+            # STAGING log (never the production log); URL, origin and the log's Ed25519 key (SPKI, base64) from Sigstore's live
+            # staging trusted_root.json (root-signing-staging, read 21 Dec 2026). None of these is a secret. The entries are
+            # signed by the signer's P-256 log key (WITNESS_TLOG_KEY_FILE below), listed in the key list's log_keys.
+            - {name: WITNESS_REKOR_URL, value: "https://log2026-1.us-east4.rekor.sigstage.dev"}
+            - {name: WITNESS_REKOR_ORIGIN, value: "log2026-1.us-east4.rekor.sigstage.dev"}
+            - {name: WITNESS_REKOR_LOG_KEY, value: "MCowBQYDK2VwAyEAuAPzR9GRUMkt6Lcg7dcpy7C4Ys++gxQ2FFTPVBUhGfM="}
           volumeMounts:
             - {name: socket, mountPath: /run/claim-witness}
             - {name: attempt-key, mountPath: /etc/claim-witness/attempt, readOnly: true}
@@ -224,6 +231,10 @@ spec:
             # M-20261128-SIGNER-KEYS C2: the wrap key that seals keys made by an admin rotation (Secret claim-witness-signer-wrap,
             # key `key`, 32 bytes base64). Optional: without the Secret the signer runs as before and rotation answers 503.
             - {name: WITNESS_SIGNER_WRAP_KEY_FILE, value: /etc/claim-witness/signer-wrap/key}
+            # Decision 273: the ECDSA P-256 transparency-log key (Secret claim-witness-tlog-key, key `key.pem`, an unencrypted
+            # PEM private key), signer container only. Optional: without the Secret the signer has no log key and refuses
+            # tlog_sign, so log rounds keep batches {state: failed} until it exists and the key list lists it.
+            - {name: WITNESS_TLOG_KEY_FILE, value: /etc/claim-witness/tlog/key.pem}
             - name: WITNESS_DATABASE_URL
               valueFrom: {secretKeyRef: {name: claim-pg-credentials, key: url}}
             # dev only: on the very first start, with no key list in the database, sign key list 1 with this key. Every later
@@ -233,6 +244,7 @@ spec:
             - {name: socket, mountPath: /run/claim-witness}
             - {name: signing-key, mountPath: /etc/claim-witness/signing, readOnly: true}
             - {name: signer-wrap, mountPath: /etc/claim-witness/signer-wrap, readOnly: true}
+            - {name: tlog-key, mountPath: /etc/claim-witness/tlog, readOnly: true}
           securityContext:
             allowPrivilegeEscalation: false
             readOnlyRootFilesystem: true
@@ -253,6 +265,14 @@ spec:
             defaultMode: 0440
             items:
               - {key: key, path: key}
+        # Decision 273: the signer's Rekor log key (signer container only), optional so the pod starts before the Secret exists
+        - name: tlog-key
+          secret:
+            secretName: claim-witness-tlog-key
+            optional: true
+            defaultMode: 0440
+            items:
+              - {key: key.pem, path: key.pem}
         - name: attempt-key
           secret: {secretName: claim-witness-attempt-key, defaultMode: 0440}
         - name: master-key
