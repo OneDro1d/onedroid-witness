@@ -142,6 +142,22 @@ class SettleRule(unittest.TestCase):
         res = self.partial(anchors=[anchor("lab-qbft", "in_doubt", tx=False)])
         self.assertEqual(sealer.settle_public(res, "own"), res)
 
+    def test_an_own_batch_naming_a_public_chain_is_never_settled_either(self):
+        res = self.partial()  # lab-qbft in doubt and base landed and final, but the batch is own (own_seal_guard's case)
+        self.assertEqual(sealer.settle_public(res, "own"), res)
+
+    def test_every_public_anchor_must_be_final(self):
+        res = self.partial(anchors=[anchor("lab-qbft", "in_doubt", tx=False), anchor("base", "landed"),
+                                    anchor("base-sepolia", "landed", final=False)])
+        self.assertEqual(sealer.settle_public(res, "public"), res)
+
+    def test_nothing_out_but_not_landed_is_unchanged(self):
+        # a failed answer whose chains all landed (the notary's 200 was refused, e.g. for another key) is never settled here
+        res = self.partial(anchors=[anchor("lab-qbft", "landed"), anchor("base", "landed")], reason="bad_answer: x")
+        self.assertEqual(sealer.settle_public(res, "public"), res)
+        only = self.partial(anchors=[anchor("base", "landed")], reason="bad_answer: x")
+        self.assertEqual(sealer.settle_public(only, "public"), only)
+
     def test_a_result_with_no_public_chain_is_unchanged(self):
         res = self.partial(anchors=[anchor("lab-qbft", "in_doubt", tx=False)])
         self.assertEqual(sealer.settle_public(res, "public"), res)
