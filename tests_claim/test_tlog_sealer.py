@@ -1,0 +1,311 @@
+"""Rekor v2 beside Base, the sealing side (trilix's option A, 21 Dec 2026). trilix's gate asks for: the log key's purpose line
+in the key list; a batch that seals normally while Rekor is unreachable; and (test_tlog.py) a real v2 entry that verifies and
+a tampered checkpoint that fails.
+
+- The key list's `log_keys` (like W-9's `sealers`): exactly {purpose: "rekor-entries", alg: "ecdsa-p256", public (SPKI
+  b64), log: {url, origin, key (the log's Ed25519 SPKI b64)}, valid_from, valid_to}; carried over by a rotation.
+- The signer's tlog_sign(signed batch header) signs sha256(canonical signed header) with the ECDSA P-256 log key, only for a
+  header this signer signed and only while that key is listed with purpose rekor-entries.
+- The sealer, after the notary, submits one hashedrekord entry per batch (cfg.tlog), best-effort: the anchor and the seal
+  never wait for it; a failure is kept as {state: failed, reason, attempts} and tried again on later ticks; a logged entry is
+  kept only after it verifies offline against the pinned log key, the batch's own digest and the listed log key.
+- The seal view always carries `tlog`: the entry ({state: logged, ...}), {state: failed, ...}, or {state: off}.
+- witness-verify checks a logged entry offline (step 4b); a failed or off entry is a NOTE line, never a FAIL."""
+import base64
+import hashlib
+import io
+import json
+import socket
+import unittest
+
+from cryptography.hazmat.primitives import hashes, serialization
+from cryptography.hazmat.primitives.asymmetric import ec, utils
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+
+from claim_witness import jcs, merkle, sealer as sealer_mod, signer, tlog, verify
+from tests_claim import helpers as h
+from tests_claim.fake_seal import FakeNotary
+from tests_claim.helpers import claim, obj_item, request
+
+ORIGIN = "log-test.rekor.example"
+
+
+def spki(pub):
+    return pub.public_bytes(serialization.Encoding.DER, serialization.PublicFormat.SubjectPublicKeyInfo)
+
+
+class FakeRekor:
+    """Rekor v2's POST /api/v2/log/entries in memory: checks the hashedrekord signature with the verifier key (as Rekor
+    does), appends the leaf sha256(0x00 || canonicalized body), answers a TransparencyLogEntry with an RFC 9162 path and a
+    C2SP checkpoint signed by its own Ed25519 key."""
+
+    def __init__(self):
+        self.key = Ed25519PrivateKey.generate()
+        self.leaves, self.bodies, self.calls, self.down = [], [], 0, False
+
+    @property
+    def spki(self):
+        return spki(self.key.public_key())
+
+    def submit(self, digest_hex, sig_der, pub_der):
+        self.calls += 1
+        if self.down:
+            raise OSError("connection refused")
+        pub = serialization.load_der_public_key(pub_der)
+        pub.verify(sig_der, bytes.fromhex(digest_hex), ec.ECDSA(utils.Prehashed(hashes.SHA256())))
+        body = json.dumps({"apiVersion": "0.0.2", "kind": "hashedrekord", "spec": {"hashedRekordV002": {
+            "data": {"algorithm": "SHA2_256", "digest": base64.b64encode(bytes.fromhex(digest_hex)).decode()},
+            "signature": {"content": base64.b64encode(sig_der).decode(),
+                          "verifier": {"keyDetails": "PKIX_ECDSA_P256_SHA_256",
+                                       "publicKey": {"rawBytes": base64.b64encode(pub_der).decode()}}}}}},
+            separators=(",", ":")).encode()
+        self.bodies.append(body)
+        self.leaves.append(hashlib.sha256(b"\x00" + body).hexdigest())
+        idx, size = len(self.leaves) - 1, len(self.leaves)
+        root = bytes.fromhex(merkle.root(self.leaves))
+        note = f"{ORIGIN}\n{size}\n{base64.b64encode(root).decode()}\n"
+        pubraw = self.key.public_key().public_bytes(serialization.Encoding.Raw, serialization.PublicFormat.Raw)
+        kid = hashlib.sha256(ORIGIN.encode() + b"\n\x01" + pubraw).digest()[:4]
+        sig = base64.b64encode(kid + self.key.sign(note.encode())).decode()
+        return {"logIndex": str(idx), "kindVersion": {"kind": "hashedrekord", "version": "0.0.2"},
+                "inclusionProof": {"logIndex": str(idx), "rootHash": base64.b64encode(root).decode(), "treeSize": str(size),
+                                   "hashes": [base64.b64encode(bytes.fromhex(x)).decode() for x in merkle.path(self.leaves, idx)],
+                                   "checkpoint": {"envelope": note + "\n\u2014 " + ORIGIN + " " + sig + "\n"}},
+                "canonicalizedBody": base64.b64encode(body).decode()}
+
+
+class FakeTransport:
+    """tlog.RekorClient's transport for tests: posts to a FakeRekor instead of the network."""
+
+    def __init__(self, rekor):
+        self.rekor = rekor
+
+    def __call__(self, url, request_json, timeout):
+        req = request_json["hashedRekordRequestV002"]
+        return self.rekor.submit(base64.b64decode(req["digest"]).hex(), base64.b64decode(req["signature"]["content"]),
+                                 base64.b64decode(req["signature"]["verifier"]["publicKey"]["rawBytes"]))
+
+
+def log_entry(log_key, rekor_spki, url="https://log-test.rekor.example"):
+    return {"purpose": "rekor-entries", "alg": "ecdsa-p256", "public": base64.b64encode(spki(log_key.public_key())).decode(),
+            "log": {"url": url, "origin": ORIGIN, "key": base64.b64encode(rekor_spki).decode()},
+            "valid_from": "2026-01-01T00:00:00Z", "valid_to": None}
+
+
+def stack(rekor=None, client=None, listed=True, configured=True):
+    """A witness with a notary, and (unless configured=False) a log key on the signer and a Rekor client on the sealer."""
+    rekor = rekor or FakeRekor()
+    log_key = ec.generate_private_key(ec.SECP256R1())
+    clock = h.Clock()
+    if client is None and configured:
+        client = tlog.RekorClient("https://log-test.rekor.example", tlog.log_key_from_spki(ORIGIN, rekor.spki),
+                                  transport=FakeTransport(rekor))
+    s = h.Stack(clock=clock, config_overrides={"notary": FakeNotary(clock), "batch_interval_s": 3600, "tlog": client},
+                log_keys=[log_entry(log_key, rekor.spki)] if listed else None,
+                tlog_key=log_key if configured else None)
+    return s, rekor, log_key
+
+
+def check(s):
+    src = b"The witness is not a judge of truth."
+    code, out, _ = s.witness_call(request(claim("quote.in-source", {"quote": "not a judge"}),
+                                          [obj_item("source", src, name="s.txt")], "public"))
+    assert code == 200, out
+    return out
+
+
+def seal_after_batch(s, out):
+    s.clock.advance(3601)
+    s.witness.sealer.tick()
+    code, seal, _ = s.call("GET", f"/v1/records/{out['record_id']}/seal")
+    assert code == 200, seal
+    return seal
+
+
+class KeyList(unittest.TestCase):
+    def test_the_log_key_is_listed_with_its_purpose(self):
+        s, rekor, log_key = stack()
+        try:
+            pred = json.loads(base64.b64decode(s.storage.latest_key_list()["envelope"]["payload"]))["predicate"]
+            self.assertEqual(len(pred["log_keys"]), 1)
+            k = pred["log_keys"][0]
+            self.assertEqual((k["purpose"], k["alg"]), ("rekor-entries", "ecdsa-p256"))
+            self.assertEqual(base64.b64decode(k["public"]), spki(log_key.public_key()))
+            self.assertEqual(k["log"]["origin"], ORIGIN)
+        finally:
+            s.close()
+
+    def test_a_bad_log_keys_entry_is_refused(self):
+        good = log_entry(ec.generate_private_key(ec.SECP256R1()), FakeRekor().spki)
+        for bad in ([dict(good, purpose="anything")], [dict(good, alg="ed25519")], [dict(good, extra=1)],
+                    [dict(good, public="not base64!")], [dict(good, log=dict(good["log"], url="http://x"))],
+                    [dict(good, valid_to="2025-01-01T00:00:00Z")], [good] * 17):
+            with self.assertRaises(signer.Refused, msg=str(bad)[:80]):
+                signer.check_log_keys(bad)
+
+    def test_a_rotation_carries_the_log_keys_over(self):
+        st = h.Stack(serve=False, log_keys=[log_entry(ec.generate_private_key(ec.SECP256R1()), FakeRekor().spki)])
+        try:
+            env = signer.keylist_rotate(st.storage, st.seed, st.key_id, h.seed(2), "witness:test:2026b", st.witness_id,
+                                        clock=st.clock)
+            pred = json.loads(base64.b64decode(env["payload"]))["predicate"]
+            self.assertEqual(len(pred["log_keys"]), 1)
+        finally:
+            st.close()
+
+
+class SignerOp(unittest.TestCase):
+    def test_tlog_sign_signs_only_its_own_headers_with_a_listed_key(self):
+        s, rekor, log_key = stack()
+        try:
+            hdr = {"witness": "witness:test", "batch_id": "b" * 64, "root": "r" * 64, "size": 1,
+                   "opened_at": "2026-12-01T00:00:00Z", "closed_at": "2026-12-01T01:00:00Z", "interval_s": 3600,
+                   "key_id": s.key_id, "anchoring": "public"}
+            signed = s.core.sign(sealer_mod.BATCH_TYPE, hdr)
+            full = dict(hdr, sig=signed["sig"])
+            out = s.signer.tlog_sign(full)
+            digest = hashlib.sha256(jcs.canonical(full)).hexdigest()
+            self.assertEqual(out["digest"], digest)
+            log_key.public_key().verify(base64.b64decode(out["signature"]), bytes.fromhex(digest),
+                                        ec.ECDSA(utils.Prehashed(hashes.SHA256())))
+            with self.assertRaises(signer.Refused):
+                s.signer.tlog_sign(dict(full, size=2))  # its signature no longer holds
+        finally:
+            s.close()
+
+    def test_an_unlisted_log_key_is_refused(self):
+        s, rekor, log_key = stack(listed=False)
+        try:
+            hdr = {"witness": "witness:test", "batch_id": "c" * 64, "root": "r" * 64, "size": 1,
+                   "opened_at": "2026-12-01T00:00:00Z", "closed_at": "2026-12-01T01:00:00Z", "interval_s": 3600,
+                   "key_id": s.key_id, "anchoring": "public"}
+            full = dict(hdr, sig=s.core.sign(sealer_mod.BATCH_TYPE, hdr)["sig"])
+            with self.assertRaises(signer.Refused):
+                s.signer.tlog_sign(full)
+        finally:
+            s.close()
+
+
+class Sealing(unittest.TestCase):
+    def test_a_batch_is_logged_and_its_entry_verifies(self):
+        s, rekor, log_key = stack()
+        try:
+            seal = seal_after_batch(s, check(s))
+            self.assertEqual(seal["state"], "anchored")
+            t = seal["tlog"]
+            self.assertEqual(t["state"], "logged")
+            over = hashlib.sha256(jcs.canonical(seal["batch_header"])).hexdigest()
+            ok, reasons, info = tlog.verify_entry(t["entry"], tlog.log_key_from_spki(ORIGIN, rekor.spki),
+                                                  expect_digest_hex=over, expect_key_der=spki(log_key.public_key()))
+            self.assertTrue(ok, reasons)
+            self.assertEqual(rekor.calls, 1)
+        finally:
+            s.close()
+
+    def test_a_batch_seals_normally_while_rekor_is_unreachable(self):
+        port = socket.socket()
+        port.bind(("127.0.0.1", 0))
+        dead = f"https://127.0.0.1:{port.getsockname()[1]}"
+        port.close()  # nothing listens there: every POST is refused
+        rekor = FakeRekor()
+        client = tlog.RekorClient(dead, tlog.log_key_from_spki(ORIGIN, rekor.spki), timeout_s=2)
+        s, _, _ = stack(rekor=rekor, client=client)
+        try:
+            out = check(s)
+            seal = seal_after_batch(s, out)
+            self.assertEqual(seal["state"], "anchored")  # the Base/notary anchor is untouched
+            self.assertEqual(seal["notary"]["status"], "landed")
+            self.assertEqual(seal["tlog"]["state"], "failed")
+            self.assertTrue(seal["tlog"]["reason"].startswith("unreachable"), seal["tlog"])
+            self.assertEqual(seal["tlog"]["attempts"], 1)
+            code, rec, _ = s.call("GET", f"/v1/records/{out['record_id']}")
+            self.assertEqual(code, 200)
+        finally:
+            s.close()
+
+    def test_a_failed_entry_is_tried_again_on_a_later_tick(self):
+        s, rekor, _ = stack()
+        try:
+            rekor.down = True
+            out = check(s)
+            self.assertEqual(seal_after_batch(s, out)["tlog"]["state"], "failed")
+            rekor.down = False
+            s.witness.sealer.tick()
+            code, seal, _ = s.call("GET", f"/v1/records/{out['record_id']}/seal")
+            self.assertEqual(seal["tlog"]["state"], "logged")
+            self.assertEqual(rekor.calls, 2)
+        finally:
+            s.close()
+
+    def test_an_answer_that_does_not_verify_is_not_kept(self):
+        rekor = FakeRekor()
+        other = FakeRekor()  # the client pins another log's key: the answer's checkpoint cannot verify
+        client = tlog.RekorClient("https://x.example", tlog.log_key_from_spki(ORIGIN, other.spki), transport=FakeTransport(rekor))
+        s, _, _ = stack(rekor=rekor, client=client)
+        try:
+            t = seal_after_batch(s, check(s))["tlog"]
+            self.assertEqual(t["state"], "failed")
+            self.assertIn("checkpoint-signature", t["reason"])
+        finally:
+            s.close()
+
+    def test_without_a_client_the_seal_says_off(self):
+        s, _, _ = stack(configured=False)
+        try:
+            self.assertEqual(seal_after_batch(s, check(s))["tlog"], {"state": "off"})
+        finally:
+            s.close()
+
+
+class WitnessVerify(unittest.TestCase):
+    def run_verify(self, s, out, seal):
+        import pathlib
+        import tempfile
+        d = pathlib.Path(tempfile.mkdtemp(prefix="cw-tlog-"))
+        (d / "a.json").write_text(json.dumps(out))
+        (d / "seal.json").write_text(json.dumps(seal))
+        code, wk, _ = s.call("GET", "/.well-known/witness.json", key=None)
+        (d / "keys.json").write_text(json.dumps(wk["key_list"]))
+        buf = io.StringIO()
+        rc = verify.main(["--envelope", str(d / "a.json"), "--keys", str(d / "keys.json"), "--seal", str(d / "seal.json")],
+                         out=buf)
+        return rc, buf.getvalue()
+
+    def test_a_logged_entry_passes_offline(self):
+        s, rekor, _ = stack()
+        try:
+            out = check(s)
+            rc, text = self.run_verify(s, out, seal_after_batch(s, out))
+            self.assertIn("PASS tlog:", text)
+            self.assertNotIn("FAIL", text)
+        finally:
+            s.close()
+
+    def test_a_tampered_checkpoint_fails(self):
+        s, rekor, _ = stack()
+        try:
+            out = check(s)
+            seal = seal_after_batch(s, out)
+            ck = seal["tlog"]["entry"]["checkpoint"]
+            seal["tlog"]["entry"]["checkpoint"] = ck.replace(f"{ORIGIN}\n1\n", f"{ORIGIN}\n2\n", 1)
+            rc, text = self.run_verify(s, out, seal)
+            self.assertNotEqual(rc, 0)
+            self.assertIn("FAIL tlog:", text)
+            self.assertIn("checkpoint-signature", text)
+        finally:
+            s.close()
+
+    def test_a_failed_entry_is_a_note_not_a_failure(self):
+        s, rekor, _ = stack()
+        try:
+            rekor.down = True
+            out = check(s)
+            rc, text = self.run_verify(s, out, seal_after_batch(s, out))
+            self.assertIn("NOTE tlog:", text)
+            self.assertNotIn("FAIL tlog", text)
+        finally:
+            s.close()
+
+
+if __name__ == "__main__":
+    unittest.main()
