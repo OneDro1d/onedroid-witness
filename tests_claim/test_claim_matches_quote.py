@@ -199,6 +199,14 @@ class Findings(unittest.TestCase):
         self.assertEqual(r.finding, "number-absent")
         self.assertEqual((missing(r, c), dropped(r)), ((1, "12"), (2, "about")))
 
+    def test_a_dropped_condition_outranks_a_missing_name(self):
+        """A known problem (negative) outranks an unknown one (neutral): mutant M6 swapped the two and no test saw it."""
+        c = "Gemini 3 Pro users get 50 GB of storage."
+        r = run(c, "get up to 50 GB of storage", "Users get up to 50 GB of storage if they enable sync.")
+        self.assertEqual(r.finding, "condition-dropped")
+        self.assertEqual(missing(r, c, "name"), (1, "Gemini 3 Pro"))
+        self.assertEqual(dropped(r), (2, "up to"))
+
     def test_detail_is_scalars_only_as_the_signer_requires(self):
         from claim_witness import schemas
         r = run("Gemini 3 Pro costs 12 dollars.", "start at about 10 dollars", "Plans start at about 10 dollars if billed yearly.")
