@@ -349,6 +349,107 @@ def merkle_root_from_path(leaf_hex, index, size, path_hex):
     return r.hex() if sn == 0 else None
 
 
+# ---------------------------------------------------------------------------------------------------------------------
+# step 4b: the transparency-log entry beside the anchor (Rekor v2, trilix's option A). Best-effort at sealing; offline here.
+
+ED25519_SPKI_PREFIX = bytes.fromhex("302a300506032b6570032100")  # SubjectPublicKeyInfo of an Ed25519 key, then 32 bytes
+TLOG_FIELDS = ("origin", "log_index", "tree_size", "root_hash", "hashes", "checkpoint", "canonicalized_body")
+
+
+def tlog_log_key_from_spki(origin, spki):
+    """The pinned log key {origin, ed25519: 32 bytes} from the log's DER SubjectPublicKeyInfo (a trusted_root.json tlog's
+    publicKey.rawBytes). Rekor v2 signs its checkpoints with Ed25519; any other key is a ValueError."""
+    if not isinstance(spki, (bytes, bytearray)) or len(spki) != 44 or bytes(spki[:12]) != ED25519_SPKI_PREFIX:
+        raise ValueError("the log key is not an Ed25519 SubjectPublicKeyInfo")
+    if not isinstance(origin, str) or not origin or "\n" in origin:
+        raise ValueError("the log origin is one line of text")
+    return {"origin": origin, "ed25519": bytes(spki[12:])}
+
+
+def tlog_from_log_entry(entry, origin):
+    """The kept entry from a TransparencyLogEntry (Rekor v2's answer to POST /api/v2/log/entries, and a bundle's
+    tlogEntries[i]): the seven TLOG_FIELDS. KeyError / ValueError on a missing or malformed field."""
+    ip = entry["inclusionProof"]
+    return {"origin": origin, "log_index": int(ip["logIndex"]), "tree_size": int(ip["treeSize"]),
+            "root_hash": ip["rootHash"], "hashes": list(ip["hashes"]), "checkpoint": ip["checkpoint"]["envelope"],
+            "canonicalized_body": entry["canonicalizedBody"]}
+
+
+def _tlog_note(text, key):
+    """C2SP signed note: (signed: bool, origin, size, root bytes) of a checkpoint, the signature checked against `key`
+    (key id sha256(name || 0x0A || 0x01 || pub)[:4], Ed25519 over the note body up to and including its last newline)."""
+    head, sep, sigs = text.partition("\n\n")
+    if not sep:
+        raise ValueError("not a signed note")
+    lines = head.split("\n")
+    if len(lines) < 3:
+        raise ValueError("a checkpoint has an origin, a size and a root")
+    size = int(lines[1])
+    root = base64.b64decode(lines[2], validate=True)
+    body = (head + "\n").encode("utf-8")
+    pub, name = key["ed25519"], key["origin"]
+    kid = hashlib.sha256(name.encode("utf-8") + b"\n" + b"\x01" + pub).digest()[:4]
+    signed = False
+    for line in sigs.split("\n"):
+        if not line.startswith("\u2014 "):
+            continue
+        who, _, b64 = line[2:].rpartition(" ")
+        try:
+            raw = base64.b64decode(b64, validate=True)
+        except ValueError:
+            continue
+        if who == name and len(raw) == 68 and raw[:4] == kid and ed25519_verify(pub, raw[4:], body):
+            signed = True
+    return signed, lines[0], size, root
+
+
+def tlog_verify_entry(entry, key, expect_digest_hex=None, expect_key_der=None):
+    """(ok, reasons, info) for a kept entry against a pinned log key. reasons name each failure: malformed, inclusion,
+    origin, checkpoint-signature, checkpoint-mismatch, digest, verifier. info: log_index, tree_size, kind, digest_hex."""
+    reasons, info = [], {}
+    try:
+        if not isinstance(entry, dict) or set(TLOG_FIELDS) - set(entry):
+            raise ValueError("fields")
+        idx, size = entry["log_index"], entry["tree_size"]
+        if isinstance(idx, bool) or isinstance(size, bool) or not isinstance(idx, int) or not isinstance(size, int):
+            raise ValueError("index")
+        if not isinstance(entry["hashes"], list):
+            raise ValueError("hashes")
+        body = base64.b64decode(entry["canonicalized_body"], validate=True)
+        root = base64.b64decode(entry["root_hash"], validate=True)
+        hashes = [base64.b64decode(h, validate=True).hex() for h in entry["hashes"]]
+        signed, origin, ck_size, ck_root = _tlog_note(entry["checkpoint"], key)
+    except (KeyError, TypeError, ValueError):
+        return False, ["malformed"], info
+    info.update(log_index=idx, tree_size=size)
+    leaf = hashlib.sha256(b"\x00" + body).hexdigest()
+    if merkle_root_from_path(leaf, idx, size, hashes) != root.hex():
+        reasons.append("inclusion")
+    if origin != key["origin"] or entry["origin"] != key["origin"]:
+        reasons.append("origin")
+    if not signed:
+        reasons.append("checkpoint-signature")
+    if ck_size != size or ck_root != root:
+        reasons.append("checkpoint-mismatch")
+    try:
+        doc = json.loads(body)
+        spec = doc["spec"]["hashedRekordV002"]
+        info["kind"] = f"{doc['kind']} {doc['apiVersion']}"
+        digest = base64.b64decode(spec["data"]["digest"], validate=True).hex()
+        info["digest_hex"] = digest
+        verifier = spec["signature"]["verifier"]
+        raw_key = base64.b64decode((verifier.get("publicKey") or {}).get("rawBytes") or "", validate=True)
+    except (KeyError, TypeError, ValueError):
+        if expect_digest_hex is not None or expect_key_der is not None:
+            reasons.append("malformed")
+        return not reasons, reasons, info
+    if expect_digest_hex is not None and digest != expect_digest_hex:
+        reasons.append("digest")
+    if expect_key_der is not None and raw_key != bytes(expect_key_der):
+        reasons.append("verifier")
+    return not reasons, reasons, info
+
+
 def _utc(value):
     """An RFC 3339 time as YYYY-MM-DDTHH:MM:SSZ (UTC, seconds), or None."""
     import datetime
