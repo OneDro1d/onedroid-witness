@@ -236,14 +236,24 @@ class OwnKeyRejected(JudgeBase):
         self.assertTrue(out["detail"].startswith("OpenRouter answered 403: "), out)
         self.assertIn("disabled", out["detail"])
 
+    def refused_job(self):
+        """A wait=0 job whose own key OpenRouter refuses: either 202 and then a failed job, or (when the job already failed
+        before the answer was built: _respond answers a finished job at once) 422 itself. Either way model-key-rejected,
+        and nothing signed. Returns the first status."""
+        code, out, _ = self.s.witness_call(judge_request(wait=0), headers=HDR)
+        if code == 202:
+            from tests_claim.fakefetch import wait_job
+            job = wait_job(self.s, out["job_id"])
+            self.assertEqual((job["state"], job["http_status"], job["error"]["error"]),
+                             ("failed", 422, "model-key-rejected"))
+        else:
+            self.assertEqual((code, out.get("error")), (422, "model-key-rejected"), out)
+        self.assertEqual([r for r in self.s.storage.signing_log() if r["predicate_type"] == CLAIM_TYPE], [])
+        return code
+
     def test_a_job_refused_this_way_fails_with_422_and_no_answer(self):
         self.fake.key_answers[OWN_KEY] = (401, b"{}")
-        code, out, _ = self.s.witness_call(judge_request(wait=0), headers=HDR)
-        self.assertEqual(code, 202, out)
-        from tests_claim.fakefetch import wait_job
-        job = wait_job(self.s, out["job_id"])
-        self.assertEqual((job["state"], job["http_status"], job["error"]["error"]), ("failed", 422, "model-key-rejected"))
-        self.assertEqual([r for r in self.s.storage.signing_log() if r["predicate_type"] == CLAIM_TYPE], [])
+        self.assertIn(self.refused_job(), (202, 422))
 
     def test_a_job_refused_before_its_answer_is_built_is_still_refused(self):
         """The full suite on 21 Dec (W1 head 6366526) got 422 here instead of 202: with wait=0, _respond still answers a job
@@ -261,11 +271,7 @@ class OwnKeyRejected(JudgeBase):
             return respond(jid, wait)
 
         self.s.witness._respond = after_the_job
-        code, out, _ = self.s.witness_call(judge_request(wait=0), headers=HDR)
-        self.assertEqual(code, 202, out)
-        from tests_claim.fakefetch import wait_job
-        job = wait_job(self.s, out["job_id"])
-        self.assertEqual((job["state"], job["http_status"], job["error"]["error"]), ("failed", 422, "model-key-rejected"))
+        self.assertEqual(self.refused_job(), 422)
 
     def test_the_witness_own_key_being_refused_is_not_model_key_rejected(self):
         self.fake.key_answers[self.fake.api_key] = (401, b"{}")
