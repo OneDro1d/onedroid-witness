@@ -253,8 +253,9 @@ METHODS = {
                 "names, negation and listed conditions."},
         {"claim-matches": POSITIVE, "claim-rounded": POSITIVE, "quote-absent": NEGATIVE, "number-absent": NEGATIVE,
          "negation-differs": NEGATIVE, "condition-dropped": NEGATIVE, "subject-missing": NEUTRAL},
-        "Compared by code with the sentence that holds the passage: numbers and their units (a rounded number within half a "
-        "unit of its last written place counts), month names, capitalised names, negation words and a fixed list of "
+        "Compared by code with the sentence that holds the passage: numbers and their units, in digits or in words (a rounded "
+        "number within half a unit of its last written place counts; a quantity word with no value, such as hundreds or "
+        "several, counts only when the passage has the same word), month names, capitalised names, negation words and a fixed list of "
         "conditions (bounds before a number, hedges, if, unless, only, beta and others). Common words are not compared, "
         "and whether the claim is true was not judged.",
         claim_matches_quote.run, _claim_quote_params),
