@@ -149,6 +149,19 @@ class Scope(unittest.TestCase):
         self.assertEqual(out["finding"], "judged-silent")
         self.assertNotIn("condition_check", out)
 
+    def test_a_number_in_a_fact_not_shown_is_uncovered_once(self):
+        items = [item("The Model X widget ships with a two-year warranty.")]
+        statement = "The Model X widget has a two-year warranty and ships in 3 days."
+        st = js.statement_text(statement)
+        quote = q(items, "two-year warranty")
+        run = json.dumps({"finding": "judged-supports", "quotes": [quote],
+                          "facts": [{"fact": st[:st.index(" and")], "quotes": [quote]},
+                                    {"fact": "ships in 3 days", "quotes": []}]})
+        out = js.decide(statement, True, items, [run], 1, second_question=True)
+        self.assertEqual(out["finding"], js.PARTLY)
+        self.assertEqual(out["uncovered"], ["ships in 3 days"])
+        self.assertEqual(out["condition_check"]["unbacked"], [])
+
     def test_method_version(self):
         self.assertEqual(js.VERSION, "1.18.0")
 

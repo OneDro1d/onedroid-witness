@@ -69,7 +69,7 @@ class Registered(unittest.TestCase):
         self.assertTrue(m.mechanical)
         self.assertTrue(m.pure)
         self.assertEqual(m.determinism, "pure")
-        self.assertEqual(methods.LIBRARY_VERSION, "1.33.0")
+        self.assertEqual(methods.LIBRARY_VERSION, "1.34.0")
 
     def test_params_are_checked(self):
         methods.get(MID).check_params({"claim": "Revenue grew 20%.", "quote": "Revenue grew 20%"})

@@ -46,7 +46,7 @@ class Versions(unittest.TestCase):
     def test_method_1_1_0_in_library_1_32_0(self):
         m = methods.get(MID)
         self.assertEqual(m.version, "1.1.0")
-        self.assertEqual(methods.LIBRARY_VERSION, "1.33.0")
+        self.assertEqual(methods.LIBRARY_VERSION, "1.34.0")
         self.assertIn("percent-change", m.params_schema["properties"]["operation"]["enum"])
 
 

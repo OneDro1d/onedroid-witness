@@ -3319,3 +3319,29 @@ Secret) is loom-armarium's.
      (1 credit), in the methods tarball, re-run offline by witness-verify. Decision 273 is #81's (Rekor), so this is 274.
      Tests (RED first, a3957d6): `tests_claim/test_claim_matches_quote.py`; the detail assertions moved from lists to
      scalars after the first GREEN run met the signer's schema.
+275. **judge.supports 1.18.0: under the second question, a support also needs the quoted sentences' conditions kept and
+     the claim's numbers backed, checked by code (library 1.34.0; D13 W3, Michal's "D13 A", Slack
+     C0CDYK0D6KW/1797816709.669759; the Xyntherium lessons page, W3).** A model that answers supports can still have read
+     past an "up to", an "only if" or a "could", or accepted a figure the page never gives. After agreement, when the runs
+     agreed on judged-supports and the second question did not leave it undecided, `condition_check` (code, no model, no
+     charge) reads the CONTEXTS: the sentence or sentences that hold each verified quote of every chat run that answered
+     supports with facts (its finding's quotes and its facts' quotes; decision 274's sentence rule, `claim_matches_quote._context`).
+     Decisions: (1) Opt-in through the second question only (`options.second_question`), which already turns a support with
+     a part not shown into judged-partly-supported with `uncovered`; no new option, so the service, the BFF and the MCP pass
+     nothing new. Without the second question nothing changes and no `condition_check` is given. (2) Conditions: decision
+     274's closed list and keep rule, read over every context; each dropped one is named in the list's own words in
+     `condition_check.dropped` (never source text). (3) Numbers: each number of the statement (outside names, and outside a
+     fact not shown, which is uncovered already) is backed when a context has it with the same unit, equal or within half a
+     unit of its last written place (274's rule), or when it is DERIVED from two numbers of the contexts: difference
+     (|a - b|, same unit; a difference of two percentages may be written without a unit, as points), percent change
+     (|b - a| / a x 100, the claim written with %), ratio (b / a, written with x) or sum (a + b, same unit). A number after an
+     approximate bound (about, nearly, roughly, ~ ...) may be within 10% of the derived value; any other within half a unit.
+     `condition_check.derived` lists [{number, op}]. A number neither found nor derived is unbacked: it joins
+     `condition_check.unbacked` and `uncovered`, as the statement writes it. (4) Any dropped condition or unbacked number
+     makes the support judged-partly-supported (NOT_SUPPORTED); nothing ever moves toward judged-supports. (5) The record
+     carries `judgment.condition_check` {dropped, unbacked, derived} (judgment is a free object, no new record version); the
+     replay (`decide`) gives the same. The prompt bytes are unchanged (the seven files renamed 1.17.0 -> 1.18.0 byte for
+     byte). Limits: a context with many numbers (years, prices) can back a claim number by chance arithmetic, so the check
+     catches a figure the page cannot give, never proves a figure right; only two-number operations are tried; names,
+     negation and dates are decision 274's method, not this check. Tests (RED first, 0046416):
+     `tests_claim/test_judge_w3_conditions.py`.

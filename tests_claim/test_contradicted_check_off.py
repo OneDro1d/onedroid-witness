@@ -43,9 +43,9 @@ def words_ans(*entries):
 
 class Versions(unittest.TestCase):
     def test_versions(self):
-        self.assertEqual(js.VERSION, "1.17.0")
-        self.assertEqual(methods.LIBRARY_VERSION, "1.33.0")
-        self.assertEqual(methods.get("judge.supports").version, "1.17.0")
+        self.assertEqual(js.VERSION, "1.18.0")
+        self.assertEqual(methods.LIBRARY_VERSION, "1.34.0")
+        self.assertEqual(methods.get("judge.supports").version, "1.18.0")
 
     def test_the_limits_no_longer_promise_a_quoting_reader(self):
         lim = methods.get("judge.supports").limits
@@ -137,7 +137,7 @@ class LiveOff(_Live, unittest.TestCase):
         self.assertEqual([m.id for m in r["model_runs"]], [DECIDER])  # nothing else priced
         self.assertEqual(judge.claim_lines(r["model_runs"], judge.price_list()),
                          [{"item": "judgment", "credits": 10, "cost_usd": 0.001}, {"item": "run-fee", "credits": 2}])
-        self.assertEqual(r["judgment"]["rubric_version"], "1.17.0")
+        self.assertEqual(r["judgment"]["rubric_version"], "1.18.0")
 
     def test_explicit_off_is_the_same(self):
         self.fake.script(CHECK, fm.content(cc1.reader("silent")))
@@ -240,7 +240,7 @@ class ApiDefaultOff(pr1.ThroughTheApi):
                          ("judged-contradicted", "judged-contradicted", "NOT_SUPPORTED"))
         self.assertNotIn("contradicted_check", p["judgment"])
         self.assertEqual(self.fake.chat_requests(), [])
-        self.assertEqual(p["method"]["version"], "1.17.0")
+        self.assertEqual(p["method"]["version"], "1.18.0")
         self.assertEqual([(x["item"], x["credits"]) for x in out["price"]["lines"]], [("judgment", 10), ("run-fee", 2)])
 
 

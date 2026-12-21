@@ -190,6 +190,15 @@ The witness's model backend (claim_witness/judge.py) calls the models; everythin
      contra_output is not read; on, item 24 is replayed exactly. Item 25 (the exception check, claim words, the agree model
      and the claim-words floor), the cascade and every other rule are 1.16.0's. The published limits again say only what
      holds with the default (1.14.0's text). The seven prompts are 1.16.0's byte for byte, renamed.
+ 27. conditions and numbers, by code (method 1.18.0, library 1.34.0; D13 W3, README decision 275): under the second
+     question only, after agreement on judged-supports that the second question did not leave undecided, condition_check
+     reads the sentences that hold the verified quotes of every chat run that answered supports with facts. A condition of
+     claim.matches-quote's closed list that the statement drops, or a number of the statement (outside names and outside a
+     fact not shown) that is neither in those sentences (equal, or within half a unit) nor derived from two of their numbers
+     (difference, percent change, ratio, sum; within 10% after an approximate bound), makes the support
+     judged-partly-supported; an unbacked number joins `uncovered`. The answer (and the record's judgment) carries
+     condition_check {dropped, unbacked, derived}. No model, no charge; without the second question nothing changes. The
+     seven prompts are 1.17.0's byte for byte, renamed.
 """
 import hashlib
 import html.parser
@@ -199,10 +208,12 @@ import pathlib
 import re
 import struct
 import zlib
+from decimal import Decimal
 
 from . import canon
+from . import claim_matches_quote as cmq
 
-VERSION = "1.17.0"
+VERSION = "1.18.0"
 PROMPT_FILE = pathlib.Path(__file__).resolve().parent / "prompts" / f"judge.supports-{VERSION}.txt"
 SECOND_QUESTION_FILE = pathlib.Path(__file__).resolve().parent / "prompts" / f"judge.supports-{VERSION}-second-question.txt"
 # the cascade's Stage 1 check prompt (the measured D116/D119/D120 EXC text); the plain check asks EXCEPTION_WORDS_PROMPT_FILE
@@ -1064,14 +1075,102 @@ def second_question_finding(statement, finding, runs):
     once). A support no chat run backed with facts is (None, []): nothing showed every fact. Any other finding is unchanged."""
     if finding != "judged-supports":
         return finding, []
-    backed = [r for r in runs if r.get("finding") == "judged-supports" and "facts" in r]
-    if not backed:
+    if not any(r.get("finding") == "judged-supports" and "facts" in r for r in runs):
         return None, []
     st = statement_text(statement)
-    spans = sorted({(f["start"], f["end"]) for r in backed for f in r["facts"] if not f["quotes"]} |
-                   {(u["start"], u["end"]) for r in backed for u in r.get("unlisted", [])})
-    uncovered = [st[a:b] for a, b in spans]
+    uncovered = [st[a:b] for a, b in uncovered_spans(runs)]
     return (PARTLY if uncovered else finding), uncovered
+
+
+def uncovered_spans(runs):
+    """[(start, end)] of the statement, sorted, each once: the facts not shown and the stretches not listed by any chat run
+    that answered supports with facts."""
+    backed = [r for r in runs if r.get("finding") == "judged-supports" and "facts" in r]
+    return sorted({(f["start"], f["end"]) for r in backed for f in r["facts"] if not f["quotes"]} |
+                  {(u["start"], u["end"]) for r in backed for u in r.get("unlisted", [])})
+
+
+# ------------------------------------------------------------------------------------------------------------- D13 W3
+
+APPROX_TOLERANCE = Decimal("0.1")  # a number after an approximate bound may be within 10% of the derived value
+
+
+def _quoted_contexts(runs, items):
+    """[(source, start, end, text)] of the sentences holding the verified quotes of every chat run that answered supports
+    with facts (its finding's quotes and its facts' quotes), each context once, in source and text order."""
+    seen = set()
+    for r in runs:
+        if r.get("finding") != "judged-supports" or "facts" not in r:
+            continue
+        for qd in list(r.get("quotes", [])) + [x for f in r["facts"] for x in f["quotes"]]:
+            vis = items[qd["source"]]["visible"]
+            cs, ce = cmq._context(vis, qd["start"], qd["end"])
+            seen.add((qd["source"], cs, ce, vis[cs:ce].replace("\n", " ")))
+    return sorted(seen)
+
+
+def _approx_before(text, pos):
+    return any(cmq.BOUND_CLASS[m.group(1).lower()] == "approx" and m.end() - 1 == pos for m in cmq.BOUND.finditer(text))
+
+
+def _close(value, target, half, approx):
+    return abs(value - target) <= (abs(target) * APPROX_TOLERANCE if approx else half)
+
+
+def _derived(value, half, unit, approx, have):
+    """The first operation over two numbers of the contexts (difference, percent-change, ratio, sum) whose result is the
+    claim's number, or None. `have` is [(value, unit)]."""
+    pairs = [(a, b) for i, a in enumerate(have) for j, b in enumerate(have) if i != j]
+    for (a, ua), (b, ub) in pairs:  # difference: same unit; a difference of percentages may be written as points
+        if ua == ub and (unit == ua or (ua == "%" and unit == "")) and _close(value, abs(a - b), half, approx):
+            return "difference"
+    if unit == "%":
+        for (a, ua), (b, ub) in pairs:
+            if ua == ub and a != 0 and _close(value, abs((b - a) / a * 100), half, approx):
+                return "percent-change"
+    if unit == "x":
+        for (a, ua), (b, ub) in pairs:
+            if ua == ub and a != 0 and _close(value, b / a, half, approx):
+                return "ratio"
+    for (a, ua), (b, ub) in pairs:
+        if ua == ub == unit and _close(value, a + b, half, approx):
+            return "sum"
+    return None
+
+
+def condition_check(statement, runs, items):
+    """D13 W3 (1.18.0): {dropped, unbacked, derived} for an agreed support under the second question, in code, no model.
+    dropped: the conditions of the quoted contexts the statement does not keep (claim_matches_quote's closed list and rule,
+    in its own words, each once, in context order). unbacked: the statement's numbers (as it writes them, names' numbers
+    left out) neither in a context (equal, or within half a unit of the last written place) nor derived from two of the
+    contexts' numbers (_derived; within 10% after an approximate bound, else within half a unit); a number inside a fact
+    that is not shown (uncovered_spans) is left out, as it is uncovered already. derived: [{number, op}]."""
+    st = statement_text(statement)
+    contexts = _quoted_contexts(runs, items)
+    claim_conditions = cmq._conditions(st)
+    claim_bounds = {cmq.BOUND_CLASS[p] for _, p, k in claim_conditions if k == "bound"}
+    claim_hedged = any(k == "hedge" for _, _, k in claim_conditions)
+    dropped = []
+    for _, _, _, ctx in contexts:
+        for _, phrase, kind in cmq._conditions(ctx):
+            kept = (cmq.BOUND_CLASS[phrase] in claim_bounds if kind == "bound" else claim_hedged if kind == "hedge"
+                    else cmq._has(st, phrase))
+            if not kept and phrase not in dropped:
+                dropped.append(phrase)
+    have = [(v, u) for _, _, _, ctx in contexts for _, _, v, _, u in cmq._numbers(ctx)]
+    unbacked, derived = [], []
+    # a number inside a name is the name's, and one inside a fact already not shown is uncovered already
+    spans = [(a, b) for a, b, _ in cmq._names(st)] + uncovered_spans(runs)
+    for pos, written, value, half, unit in cmq._numbers(st, spans):
+        same = [v for v, u in have if u == unit]
+        if value in same or any(abs(v - value) <= half for v in same):
+            continue
+        op = _derived(value, half, unit, _approx_before(st, pos), have)
+        if op is None:
+            unbacked.append(written)
+        else:
+            derived.append({"number": written, "op": op})
+    return {"dropped": dropped, "unbacked": unbacked, "derived": derived}
 
 
 def _in_reliance_lines(q, items):
@@ -1690,16 +1789,22 @@ def conclude(prep, runs, count, require, second_question=False, statement=None):
         finding, reason, agreeing = agree(runs, require)
     agreed = finding
     uncovered = None
+    cc = None
     if second_question:
         uncovered = []
         if finding is not None:
             finding, uncovered = second_question_finding(statement, finding, runs)
             if finding is None:
                 reason = "undecided"
+        if agreed == "judged-supports" and finding is not None:  # D13 W3 (1.18.0)
+            cc = condition_check(statement, runs, prep["items"])
+            if cc["dropped"] or cc["unbacked"]:
+                finding = PARTLY
+            uncovered = uncovered + [u for u in cc["unbacked"] if u not in uncovered]
     detail["agreeing"] = agreeing
     return {"finding": finding, "reason": finding if finding is not None else reason, "detail": detail,
             "agreement": {"count": count, "require": require, "agreeing": agreeing, "finding": agreed},
-            "uncovered": uncovered}
+            "uncovered": uncovered, "condition_check": cc}
 
 
 # ------------------------------------------------------------------------------------------------------------- the cascade
@@ -2013,6 +2118,8 @@ def decide(statement, assertion, items, outputs, require, second_question=False,
            "runs": runs, "agreement": c["agreement"], "injection_flags": prep["flags"], "input_sha256": prep["input_sha256"]}
     if second_question:
         out["uncovered"] = c["uncovered"]
+    if c["condition_check"] is not None:
+        out["condition_check"] = c["condition_check"]
     if ec is not None:
         out["exception_check"] = ec
     if cc is not None:
