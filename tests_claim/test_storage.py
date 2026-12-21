@@ -180,6 +180,22 @@ class MemoryContract(Contract, unittest.TestCase):
 
 
 @unittest.skipIf(pg_bin_dir() is None, "no initdb/pg_ctl and no pgserver wheel: Postgres tests cannot run here")
+class ThrowawayPostgresSharedMemory(unittest.TestCase):
+    """A throwaway cluster keeps its dynamic shared memory under its own data folder, not in /dev/shm. Where a host refuses
+    pg_ctl's stop signal (seen 21 Dec 2026), the server outlives its test; with posix segments each orphan kept 1-3 MB of a
+    /dev/shm shared by every process on the host, and once it was full no new cluster could start."""
+
+    def test_dynamic_shared_memory_is_mmap(self):
+        import psycopg
+        pg = ThrowawayPostgres(pg_bin_dir())
+        try:
+            with psycopg.connect(pg.dsn) as c:
+                self.assertEqual(c.execute("show dynamic_shared_memory_type").fetchone()[0], "mmap")
+        finally:
+            pg.stop()
+
+
+@unittest.skipIf(pg_bin_dir() is None, "no initdb/pg_ctl and no pgserver wheel: Postgres tests cannot run here")
 class PostgresContract(Contract, unittest.TestCase):
     @classmethod
     def setUpClass(cls):
