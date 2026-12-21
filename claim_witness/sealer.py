@@ -36,6 +36,8 @@ from .storage import TIERS
 
 CHARGE_SWEEP_ROWS = 500  # decision 258: log rows a tick reads for the seal charge
 SETTLED_RETRY_S = 600  # a batch settled on its public chain asks the notary again at most this often for the chains still out
+SETTLED_RETRY_BATCHES = 5  # at most this many settled batches asked per round, the least recently asked first, ONE attempt each
+SETTLED_RETRY_DAYS = 7  # a settled batch is no longer asked this many days after it closed (its chains out stay named)
 
 
 def settle_public(res, tier):
@@ -128,6 +130,7 @@ class Sealer:
         self.ndim_thread = None
         self.tlog_thread = None
         self._settled_asked_at = float("-inf")  # the last time settled batches asked again (SETTLED_RETRY_S); a restart asks
+        self._settled_last = {}  # batch id -> when it was last asked (in memory: a restart starts the rotation again)
 
     # ------------------------------------------------------------------------------------------------------- reads
 
@@ -279,7 +282,7 @@ class Sealer:
         still out; only an answer with every chain landed replaces its result, anything else leaves it as it is."""
         tier = anchoring_of(signed_header)
         try:
-            res = client.seal(over_of(signed_header))
+            res = client.seal(over_of(signed_header), max_attempts=1) if settled else client.seal(over_of(signed_header))
         except Exception as e:  # noqa: BLE001 - a notary failure leaves the seal pending, retried next tick
             res = {"status": "failed", "profile": getattr(client, "profile", notary_mod.PROFILE),
                    "over": "sha256:" + over_of(signed_header), "key": over_of(signed_header), "anchors": [],
@@ -289,6 +292,8 @@ class Sealer:
         res = settle_public(res, tier)
         if settled and not (notary_mod.all_final(res) and not res.get("pending_chains")):
             return  # a settled batch never goes back, and keeps its result until every chain has landed
+        if res.get("pending_chains") and not settled:
+            self._settled_last[batch_id] = self.w.now()  # it settled just now: the next ask waits SETTLED_RETRY_S
         res = self._add_receipts(batch_id, res)
         self.w.storage.update_batch(batch_id, notary=res, state="anchored" if notary_mod.all_final(res) else "pending")
 
@@ -361,11 +366,15 @@ class Sealer:
         if now - self._settled_asked_at < SETTLED_RETRY_S:
             return
         self._settled_asked_at = now
-        for b in self.w.storage.batches("anchored"):
-            if (b.get("notary") or {}).get("pending_chains"):
-                client = self.notary_for(anchoring_of(b["header"]))
-                if client is not None:
-                    self._notarize(b["id"], b["header"], client, settled=True)
+        due = [b for b in self.w.storage.batches("anchored") if (b.get("notary") or {}).get("pending_chains")
+               and now - float(b.get("created_at") or 0) < SETTLED_RETRY_DAYS * 86400
+               and now - self._settled_last.get(b["id"], float("-inf")) >= SETTLED_RETRY_S]
+        due.sort(key=lambda b: (self._settled_last.get(b["id"], float("-inf")), b["id"]))
+        for b in due[:SETTLED_RETRY_BATCHES]:
+            self._settled_last[b["id"]] = now
+            client = self.notary_for(anchoring_of(b["header"]))
+            if client is not None:
+                self._notarize(b["id"], b["header"], client, settled=True)
 
     # ------------------------------------------------------------------------------------------------------- the loop
 

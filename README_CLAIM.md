@@ -3298,15 +3298,26 @@ Secret) is loom-armarium's.
      gets status `landed`, reason null and `pending_chains` (the other chains not landed with a transaction), and the batch is
      `anchored`. A public anchor not final, without a transaction or missing keeps it pending as before; an OWN batch
      (lab-qbft only, decision 236) is never settled this way. `notary.all_final` does not count the anchors of the chains in
-     `pending_chains`. (2) **Behind it.** A settled batch is asked again at most every `SETTLED_RETRY_S` (600 s; on the
-     first tick after a start), with the same key and bytes; only an answer with every chain landed replaces its result
-     (`pending_chains` gone), and any other answer leaves it as it is: a settled batch never goes back to pending. (3)
-     **What a reader sees.** The seal view and the bundle's seal.json carry the stored result, so a settled seal shows the
-     lab-qbft anchor as the notary last gave it (in_doubt, no transaction) and `pending_chains: ["lab-qbft"]`;
-     witness-verify passes it (status landed, a landed public anchor with its block_time, every public-chain anchor
-     landed). The record's time was already the public chain's (P5), the seal charge reads the Base receipt as before
-     (it skipped pending batches only), and no method, tarball or vector changes. Tests (RED first):
+     `pending_chains`. (2) **Behind it, bounded (trilix's #81 lesson: nothing may hold the sealer's tick).** Settled
+     batches are asked again in rounds at most every `SETTLED_RETRY_S` (600 s), each batch at most that often (a batch that
+     settles counts as just asked), at most `SETTLED_RETRY_BATCHES` (5) per round, the least recently asked first, and each
+     ask is ONE request (`notary.seal(..., max_attempts=1)`), never the 60 s repeat loop: one round costs at most 5 short
+     requests. A settled batch is no longer asked `SETTLED_RETRY_DAYS` (7) after it closed; its chains out stay named. Only
+     an answer with every chain landed replaces its result (`pending_chains` gone), and any other answer leaves it as it
+     is: a settled batch never goes back to pending. A lab-qbft transaction that can never be mined (its nonce taken, the
+     21 Dec case) is repeated once per 10 minutes at most, for 7 days at most; armarium's notary fix (a recorded
+     transaction whose nonce another mined transaction took is settled as not sent) makes the next repeat send it once, so
+     it lands and replaces the result; without that fix it stays named in `pending_chains`. (3) **What a reader sees.** The
+     seal view and the bundle's seal.json carry the stored result, so a settled seal shows the lab-qbft anchor as the notary
+     last gave it (in_doubt, no transaction) and `pending_chains: ["lab-qbft"]`; witness-verify passes it (status landed, a
+     landed public anchor with its block_time, every public-chain anchor landed) and adds `NOTE seal-pending: lab-qbft has
+     not landed yet; the seal stands on <chains> ...`. When lab-qbft lands later, the seal's time (the public chain's, P5)
+     and the verifier's result do not change. The seal charge (decision 258) is taken once, at the Base settle, from the
+     Base anchor (it skipped pending batches only, and each log row is charged once): nothing is charged when lab-qbft lands,
+     and nothing for one that never lands. No method, tarball or vector changes. Tests (RED first):
      `tests_claim/test_settle_public_chain.py` (settles on a final base-sepolia anchor and verifies offline; not final, no
      transaction, nothing landed stay pending; asked again only after SETTLED_RETRY_S and replaced by a full landing, then
-     never asked again; never goes back; prod base mainnet settles; own and no-public results unchanged; all_final skips only
-     the pending chains).
+     never asked again; never goes back; the verifier's NOTE and the same anchored time before and after lab-qbft lands;
+     at most SETTLED_RETRY_BATCHES per round, one attempt each, the left-out ones next; not asked after SETTLED_RETRY_DAYS;
+     a Base batch charged once and never again; prod base mainnet settles; own and no-public results unchanged; all_final
+     skips only the pending chains).

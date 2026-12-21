@@ -32,19 +32,20 @@ class Scripted:
 
     profile = "hash/1"
 
-    def __init__(self):
-        self.mode, self.calls = "partial", []
+    def __init__(self, chain="base-sepolia"):
+        self.mode, self.calls, self.attempts, self.chain = "partial", [], [], chain
 
-    def seal(self, over_hex):
+    def seal(self, over_hex, max_attempts=10):
         self.calls.append(over_hex)
+        self.attempts.append(max_attempts)
         base = {"profile": self.profile, "over": "sha256:" + over_hex, "key": over_hex}
+        c = self.chain
         if self.mode == "failed":
             return dict(base, status="failed", anchors=[], reason="not_landed: fake")
         if self.mode == "full":
-            return dict(base, status="landed", reason=None,
-                        anchors=[anchor("lab-qbft", "landed", block=7), anchor("base-sepolia", "landed")])
-        public = {"partial": anchor("base-sepolia", "landed"), "nonfinal": anchor("base-sepolia", "landed", final=False),
-                  "notx": anchor("base-sepolia", "landed", tx=False)}[self.mode]
+            return dict(base, status="landed", reason=None, anchors=[anchor("lab-qbft", "landed", block=7), anchor(c, "landed")])
+        public = {"partial": anchor(c, "landed"), "nonfinal": anchor(c, "landed", final=False),
+                  "notx": anchor(c, "landed", tx=False)}[self.mode]
         return dict(base, status="failed", anchors=[anchor("lab-qbft", "in_doubt", tx=False), public],
                     reason="not_landed: 10 attempt(s) in 60 s; the last: 202 (lab-qbft in_doubt, base-sepolia landed)")
 
@@ -115,6 +116,69 @@ class SettleOnPublicChain(k.Base, unittest.TestCase):
         self.clock.advance(sealer.SETTLED_RETRY_S + 1)
         self.s.witness.sealer.tick()
         self.assertEqual(len(self.fake.calls), n + 1)  # every chain landed: never asked again
+
+    def verified(self, rid):
+        code, data = self.raw_get(f"/v1/records/{rid}/bundle")
+        self.assertEqual(code, 200, data[:200])
+        d, _ = k.Bundles.unpack(self, data)
+        buf = io.StringIO()
+        self.assertEqual(verify.main(["--bundle", str(d)], out=buf), 0, buf.getvalue())
+        return buf.getvalue()
+
+    @staticmethod
+    def anchored_at(out):
+        line = next(x for x in out.splitlines() if x.startswith("PASS seal:"))
+        return line.rsplit(" at ", 1)[1]
+
+    def test_verify_says_the_pending_chain_and_the_time_never_moves(self):
+        rid = self.sealed()
+        before = self.verified(rid)
+        self.assertIn("NOTE seal-pending: lab-qbft has not landed yet", before)
+        self.fake.mode = "full"
+        self.clock.advance(sealer.SETTLED_RETRY_S + 1)
+        self.s.witness.sealer.tick()
+        after = self.verified(rid)
+        self.assertNotIn("NOTE seal-pending", after)
+        self.assertEqual(self.anchored_at(after), self.anchored_at(before))  # the public chain's time, before and after
+        self.assertIn("RESULT: PASS", before)
+        self.assertIn("RESULT: PASS", after)
+
+    def test_settled_batches_ask_once_each_and_a_few_per_round(self):
+        rids = [self.sealed() for _ in range(sealer.SETTLED_RETRY_BATCHES + 2)]
+        self.assertEqual(len(set(rids)), 1)  # the same claim each time: one record, but each seal_all closed a new batch
+        batches = [b["id"] for b in self.s.storage.batches("anchored") if (b.get("notary") or {}).get("pending_chains")]
+        self.assertGreaterEqual(len(batches), sealer.SETTLED_RETRY_BATCHES + 1)
+        n = len(self.fake.calls)
+        self.clock.advance(sealer.SETTLED_RETRY_S + 1)
+        self.s.witness.sealer.tick()
+        first = self.fake.calls[n:]
+        self.assertEqual(len(first), sealer.SETTLED_RETRY_BATCHES)  # bounded per round
+        self.assertEqual(set(self.fake.attempts[n:]), {1})  # one attempt each, never the 60 s loop
+        self.clock.advance(sealer.SETTLED_RETRY_S + 1)
+        self.s.witness.sealer.tick()
+        asked = set(first) | set(self.fake.calls[n + len(first):])
+        self.assertEqual(len(asked), len(batches))  # the next round asks the ones left out first
+
+    def test_a_settled_batch_is_no_longer_asked_after_retry_days(self):
+        rid = self.sealed()
+        old = self.seal_of(rid)["notary"]["key"]
+        self.clock.advance(sealer.SETTLED_RETRY_DAYS * 86400 + 1)
+        n = len(self.fake.calls)
+        self.s.witness.sealer.tick()  # closes a new batch (the old one's header leaf), which settles and is not asked again
+        self.assertNotIn(old, self.fake.calls[n:])
+        self.assertEqual(len(self.fake.calls[n:]), len(set(self.fake.calls[n:])))  # nothing asked twice in one tick
+
+    def test_a_settled_base_batch_is_charged_once_and_never_again(self):
+        self.fake.chain = "base"
+        self.s.witness.cfg.seal_charge = True
+        self.sealed()
+        self.s.witness.sealer.tick()
+        self.assertEqual(len(self.s.storage.seal_charges(0, 100)), 1)  # charged at the Base settle
+        self.fake.mode = "full"
+        self.clock.advance(sealer.SETTLED_RETRY_S + 1)
+        self.s.witness.sealer.tick()
+        self.s.witness.sealer.tick()
+        self.assertEqual(len(self.s.storage.seal_charges(0, 100)), 1)  # lab-qbft landing charges nothing
 
     def test_a_settled_batch_never_goes_back(self):
         rid = self.sealed()
