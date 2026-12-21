@@ -3371,5 +3371,9 @@ Secret) is loom-armarium's.
      catches a figure the page cannot give, never proves a figure right; a percent change is read both ways (from a to b
      and from b to a), so 200 and 250 back 25% and 20% alike and the claim's direction (rose, fell) is not checked; only
      two-number operations are tried; names,
-     negation and dates are decision 274's method, not this check. Tests (RED first, 0046416):
+     negation and dates are decision 274's method, not this check. (6) Numbers are read as decision 274 (9) reads them
+     (W1's second gate, RED 07d792d): a number written in words counts in the statement and in the contexts ("Ten" is 10,
+     "three" backs 3, "twice" is 2x); a quantity word or fraction with no value (several, hundreds, a third ...) is
+     unbacked unless a quoted context has the same words; in a pair a-b the second number's unit carries to the first, so
+     "5%" against "5-10%" drops the range and is not unbacked. Tests (RED first, 0046416):
      `tests_claim/test_judge_w3_conditions.py`.

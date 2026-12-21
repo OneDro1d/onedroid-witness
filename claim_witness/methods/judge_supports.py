@@ -1158,7 +1158,7 @@ def condition_check(statement, runs, items):
     claim_conditions = cmq._conditions(st)
     claim_bounds = {cmq.BOUND_CLASS[p] for _, p, k in claim_conditions if k == "bound"}
     claim_hedged = any(k == "hedge" for _, _, k in claim_conditions)
-    claim_values = {v for _, _, v, _, _ in cmq._numbers(st)}
+    claim_values = {v for _, _, v, _, _ in cmq._all_numbers(st)}  # W1 gate F6: number words are numbers
     dropped = []
     for _, _, _, ctx in contexts:
         drops = [(pos, phrase) for pos, phrase, kind in cmq._conditions(ctx)
@@ -1169,11 +1169,19 @@ def condition_check(statement, runs, items):
         for _, phrase in sorted(drops):
             if phrase not in dropped:
                 dropped.append(phrase)
-    have = [(v, u) for _, _, _, ctx in contexts for _, _, v, _, u in cmq._numbers(ctx)]
+    # W1 gate F6 words in the contexts too, and F5: a pair's second unit carries to a first written without one
+    have = [(v, u) for _, _, _, ctx in contexts for _, _, v, _, u in cmq._carry_range_units(ctx, cmq._all_numbers(ctx))]
     unbacked, derived = [], []
     # a number inside a name is the name's, and one inside a fact already not shown is uncovered already
     spans = [(a, b) for a, b, _ in cmq._names(st)] + uncovered_spans(runs)
-    for pos, written, value, half, unit in cmq._numbers(st, spans):
+    # W1 gate F6 floor: a quantity word or fraction with no value is backed only by the same words in a quoted context
+    vague = [(pos, written) for pos, written in cmq._vague(st, spans)
+             if not any(cmq._has(ctx, written) for _, _, _, ctx in contexts)]
+    for pos, written, value, half, unit in sorted(cmq._all_numbers(st, spans) + [(p, w, None, None, None) for p, w in vague],
+                                                  key=lambda n: n[0]):
+        if value is None:
+            unbacked.append(written)
+            continue
         same = [v for v, u in have if cmq.units_agree(unit, u)]
         if value in same or any(abs(v - value) <= half for v in same):
             continue
