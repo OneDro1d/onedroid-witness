@@ -55,6 +55,11 @@ def _post_json(url, request_json, timeout):
     watchdog.daemon = True
     watchdog.start()
     try:
+        # The name lookup and the TCP connect run before conn.sock exists, so a watchdog that fires then shuts nothing
+        # (trilix's #81 H7). Connect first, and give up at once when the deadline passed meanwhile.
+        conn.connect()
+        if fired.is_set():
+            raise TimeoutError(f"no complete answer within {timeout} s")
         conn.request("POST", (u.path or "/") + (f"?{u.query}" if u.query else ""), body=data,
                      headers={"Content-Type": "application/json", "Accept": "application/json",
                               "User-Agent": "onedroid-claim-witness"})

@@ -3257,8 +3257,10 @@ Secret) is loom-armarium's.
      timeout), so a down log costs one timeout and one attempt per round. The timeout is ONE deadline for the whole submit,
      not per read (trilix's #81 re-gate F1: a log trickling a byte every 0.3 s held a submit with timeout 1 s for over 6 s):
      the default transport uses http.client with a watchdog that shuts the socket down at the deadline, and the submit then
-     answers unreachable (TimeoutError). Test: `SubmitDeadline` in tests_claim/test_tlog_sealer.py, a real-TLS log that
-     trickles its answer (RED ac7363d). The pending mark is in storage, so a restart
+     answers unreachable (TimeoutError). The lookup and the TCP connect run before the socket exists, so the transport
+     connects first and gives up at once when the deadline passed meanwhile (trilix's H7: a lookup slower than the timeout
+     had left the trickle after it with no deadline). Tests: `SubmitDeadline` in tests_claim/test_tlog_sealer.py, a
+     real-TLS log that trickles its answer (RED ac7363d) and the same behind a 1.3 s lookup (RED bba9efa). The pending mark is in storage, so a restart
      submits it; a batch closed with no client (or before this decision) has no mark and is never submitted. A failure
      (unreachable, an HTTP error, an unverified answer, the signer refusing) is kept as {state: failed, reason, attempts} and
      tried again at most 48 times in all; the anchor, the seal state and the seal charge are untouched. Own batches are never
