@@ -1,0 +1,157 @@
+"""judge.supports 1.18.0, D13 W3 (Michal's D13 A, 21 Dec 2026; Xyntherium lessons page Engram 2da0f0d4 W3): with the second
+question, a support also needs every CONDITION of the quoted sentences kept in the claim and every NUMBER of the claim backed
+by those sentences, as figures or as simple arithmetic over them. Code only, after agreement; no model is asked.
+
+- The context of a verified quote is the sentence or sentences that hold it (claim_matches_quote._context, W1's rule).
+- Conditions: W1's closed list (claim_matches_quote._conditions): a bound kept by any bound of its class, a hedge by any hedge,
+  any other listed word only by itself. A condition of a context the claim drops makes the support judged-partly-supported;
+  condition_check.dropped lists the dropped words in the closed list's own form (never source text).
+- Numbers: each number of the claim (outside names) is in a context with the same value and unit, or within half a unit of its
+  last written place (W1's equal and rounded), or DERIVED from two numbers of the contexts: difference (|a - b|, same unit; a
+  difference of two percentages may be written with no unit, as points), percent change ((b - a) / a x 100, written with %),
+  ratio (b / a, written with x) or sum (a + b, same unit). A number after an approximate bound (about, nearly, roughly, ...)
+  may be within 10% of the derived value; any other must match within half a unit. A number neither found nor derived is
+  unbacked: the support is judged-partly-supported and the number (as the statement writes it) joins `uncovered`.
+- Without the second question nothing changes, and no condition_check is given."""
+import json
+import unittest
+
+from claim_witness.methods import judge_supports as js
+
+
+def item(text):
+    return js.item_from_object(text.encode("utf-8"), "text/plain")
+
+
+def q(items, phrase, source=0):
+    vis = items[source]["visible"]
+    i = vis.find(phrase)
+    assert i >= 0, f"{phrase!r} is not in item {source}"
+    return {"source": source, "start": i, "end": i + len(phrase), "text": phrase}
+
+
+def supports(items, statement, phrase):
+    """A chat run answering supports, the whole statement one fact, shown by `phrase`."""
+    quote = q(items, phrase)
+    return json.dumps({"finding": "judged-supports", "quotes": [quote],
+                       "facts": [{"fact": js.statement_text(statement), "quotes": [quote]}]})
+
+
+def decide(page, statement, phrase, second_question=True):
+    items = [item(page)]
+    return js.decide(statement, True, items, [supports(items, statement, phrase)], 1, second_question=second_question)
+
+
+class Conditions(unittest.TestCase):
+    def test_dropped_upper_bound_is_partly(self):
+        out = decide("The Pro plan includes up to 5 seats.", "The Pro plan includes 5 seats.", "includes up to 5 seats")
+        self.assertEqual(out["finding"], js.PARTLY)
+        self.assertEqual(out["condition_check"]["dropped"], ["up to"])
+        self.assertEqual(out["uncovered"], [])
+
+    def test_kept_bound_stands(self):
+        out = decide("The Pro plan includes up to 5 seats.", "The Pro plan includes at most 5 seats.",
+                     "includes up to 5 seats")
+        self.assertEqual(out["finding"], "judged-supports")
+        self.assertEqual(out["condition_check"]["dropped"], [])
+
+    def test_dropped_exact_word_is_partly(self):
+        out = decide("Refunds are paid only if the order is unopened.", "A refund is given if the box was never opened.",
+                     "Refunds are paid only if the order is unopened")
+        self.assertEqual(out["finding"], js.PARTLY)
+        self.assertEqual(out["condition_check"]["dropped"], ["only"])
+
+    def test_condition_in_the_quoted_sentence_outside_the_quote_counts(self):
+        out = decide("In the EU, if you order before noon, delivery is free.", "Delivery is free in the EU.",
+                     "delivery is free")
+        self.assertEqual(out["finding"], js.PARTLY)
+        self.assertEqual(out["condition_check"]["dropped"], ["if"])
+
+    def test_dropped_hedge_is_partly(self):
+        out = decide("The update could reach 2 million users.", "The update reaches 2 million users.",
+                     "could reach 2 million users")
+        self.assertEqual(out["finding"], js.PARTLY)
+        self.assertEqual(out["condition_check"]["dropped"], ["could"])
+
+
+class Numbers(unittest.TestCase):
+    def test_number_in_quote_stands(self):
+        out = decide("Revenue was 422 million in 2025.", "In 2025 the company earned 422 million in revenue.",
+                     "Revenue was 422 million")
+        self.assertEqual(out["finding"], "judged-supports")
+        self.assertEqual(out["condition_check"], {"dropped": [], "unbacked": [], "derived": []})
+
+    def test_rounded_number_stands(self):
+        out = decide("The model has 422.1B parameters.", "The model has 422B parameters.", "422.1B parameters")
+        self.assertEqual(out["finding"], "judged-supports")
+        self.assertEqual(out["condition_check"]["unbacked"], [])
+
+    def test_unbacked_number_is_partly_and_uncovered(self):
+        out = decide("Revenue was 422 million in 2025.", "Revenue was 450 million in 2025.", "Revenue was 422 million")
+        self.assertEqual(out["finding"], js.PARTLY)
+        self.assertEqual(out["condition_check"]["unbacked"], ["450 million"])
+        self.assertEqual(out["uncovered"], ["450 million"])
+
+    def test_difference_in_points_with_approx_bound(self):
+        out = decide("Model A scores 86.8% and Model B scores 58.5%.", "Model A beats Model B by nearly 30 points.",
+                     "Model A scores 86.8% and Model B scores 58.5%")
+        self.assertEqual(out["finding"], "judged-supports")
+        self.assertEqual(out["condition_check"]["derived"], [{"number": "30", "op": "difference"}])
+
+    def test_difference_without_bound_must_be_exact(self):
+        out = decide("Model A scores 86.8% and Model B scores 58.5%.", "Model A beats Model B by 30 points.",
+                     "Model A scores 86.8% and Model B scores 58.5%")
+        self.assertEqual(out["finding"], js.PARTLY)
+        self.assertEqual(out["condition_check"]["unbacked"], ["30"])
+
+    def test_exact_difference_stands(self):
+        out = decide("Model A scores 86.8% and Model B scores 58.5%.", "Model A beats Model B by 28.3 points.",
+                     "Model A scores 86.8% and Model B scores 58.5%")
+        self.assertEqual(out["finding"], "judged-supports")
+        self.assertEqual(out["condition_check"]["derived"], [{"number": "28.3", "op": "difference"}])
+
+    def test_percent_change(self):
+        out = decide("Sales rose from 200 units in 2024 to 250 units in 2025.", "Sales rose 25% from 2024 to 2025.",
+                     "Sales rose from 200 units in 2024 to 250 units in 2025")
+        self.assertEqual(out["finding"], "judged-supports")
+        self.assertEqual(out["condition_check"]["derived"], [{"number": "25%", "op": "percent-change"}])
+
+    def test_ratio(self):
+        out = decide("Throughput went from 100 to 300 requests per second.", "Throughput is 3x higher at 300 requests "
+                     "per second.", "Throughput went from 100 to 300 requests per second")
+        self.assertEqual(out["finding"], "judged-supports")
+        self.assertEqual(out["condition_check"]["derived"], [{"number": "3x", "op": "ratio"}])
+
+    def test_sum(self):
+        out = decide("The team has 12 engineers and 8 designers.", "The team has 20 people.",
+                     "The team has 12 engineers and 8 designers")
+        self.assertEqual(out["finding"], "judged-supports")
+        self.assertEqual(out["condition_check"]["derived"], [{"number": "20", "op": "sum"}])
+
+    def test_percent_change_needs_percent_unit(self):
+        out = decide("Sales rose from 200 units in 2024 to 250 units in 2025.", "Sales rose by 25 units in 2025.",
+                     "Sales rose from 200 units in 2024 to 250 units in 2025")
+        self.assertEqual(out["finding"], js.PARTLY)  # 25 is not a difference (50), and 25 without % is no percent change
+        self.assertEqual(out["condition_check"]["unbacked"], ["25"])
+
+
+class Scope(unittest.TestCase):
+    def test_without_second_question_nothing_changes(self):
+        out = decide("The Pro plan includes up to 5 seats.", "The Pro plan includes 5 seats.", "includes up to 5 seats",
+                     second_question=False)
+        self.assertEqual(out["finding"], "judged-supports")
+        self.assertNotIn("condition_check", out)
+
+    def test_other_findings_untouched(self):
+        items = [item("The Pro plan includes up to 5 seats.")]
+        out = js.decide("The Pro plan includes 5 seats.", True, items,
+                        [json.dumps({"finding": "judged-silent", "quotes": [], "facts": []})], 1, second_question=True)
+        self.assertEqual(out["finding"], "judged-silent")
+        self.assertNotIn("condition_check", out)
+
+    def test_method_version(self):
+        self.assertEqual(js.VERSION, "1.18.0")
+
+
+if __name__ == "__main__":
+    unittest.main()
