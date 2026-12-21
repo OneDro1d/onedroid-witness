@@ -16,6 +16,8 @@ import hashlib
 import io
 import json
 import socket
+import threading
+import time
 import unittest
 
 from cryptography.hazmat.primitives import hashes, serialization
@@ -106,8 +108,9 @@ def stack(rekor=None, client=None, listed=True, configured=True):
     return s, rekor, log_key
 
 
-def check(s):
-    src = b"The witness is not a judge of truth."
+def check(s, n=0):
+    """One public quote check. Equal bytes give the same record id: pass a different `n` for a new record."""
+    src = b"The witness is not a judge of truth." + (f" ({n})".encode() if n else b"")
     code, out, _ = s.witness_call(request(claim("quote.in-source", {"quote": "not a judge"}),
                                           [obj_item("source", src, name="s.txt")], "public"))
     assert code == 200, out
@@ -251,6 +254,145 @@ class Sealing(unittest.TestCase):
         s, _, _ = stack(configured=False)
         try:
             self.assertEqual(seal_after_batch(s, check(s))["tlog"], {"state": "off"})
+        finally:
+            s.close()
+
+
+class SilentLog:
+    """trilix's #81 gate case: a Rekor that accepts every TCP connection and never sends a byte (not a closed port, which
+    fails at once). Each client waits its full timeout."""
+
+    def __init__(self):
+        self.sock = socket.socket()
+        self.sock.bind(("127.0.0.1", 0))
+        self.sock.listen(16)
+        self.conns, self.stopped = [], False
+        self.url = f"https://127.0.0.1:{self.sock.getsockname()[1]}"
+        threading.Thread(target=self._accept, daemon=True).start()
+
+    def _accept(self):
+        while not self.stopped:
+            try:
+                c, _ = self.sock.accept()
+            except OSError:
+                return
+            self.conns.append(c)  # held open, never written to
+
+    def close(self):
+        self.stopped = True
+        self.sock.close()
+        for c in self.conns:
+            c.close()
+
+
+def wait_for(fn, within_s):
+    end = time.monotonic() + within_s
+    while time.monotonic() < end:
+        if fn():
+            return True
+        time.sleep(0.02)
+    return bool(fn())
+
+
+class LogThread(unittest.TestCase):
+    """trilix's #81 FAIL (f7d99902): the log submission ran inside the sealer tick under its lock, so a log that answers nothing
+    held every close and notary call for (batches + retries) x timeout. The fix (trilix's option a): the sealer only marks a
+    closed public batch {state: pending}; its own thread ("tlog", like "ndim") submits pending and failed entries under its own
+    lock, and the sealer tick never calls Rekor."""
+
+    def test_a_silent_log_never_holds_the_sealer(self):
+        log = SilentLog()
+        rekor = FakeRekor()
+        timeout = 4.0
+        client = tlog.RekorClient(log.url, tlog.log_key_from_spki(ORIGIN, rekor.spki), timeout_s=timeout)
+        s, _, _ = stack(rekor=rekor, client=client)
+        try:
+            s.witness.sealer.start(poll_s=0.05)
+            ids = set()
+            for n in (1, 2):  # the second batch closes while the log thread still waits on the first entry
+                out = check(s, n)
+                ids.add(out["record_id"])
+                s.clock.advance(3601)
+                t0 = time.monotonic()
+
+                def anchored():
+                    code, seal, _ = s.call("GET", f"/v1/records/{out['record_id']}/seal")
+                    return code == 200 and seal.get("state") == "anchored"
+                self.assertTrue(wait_for(anchored, timeout / 4), "the batch did not close and notarize within a quarter "
+                                                                 "of one log timeout")
+                self.assertLess(time.monotonic() - t0, timeout / 2)
+            self.assertEqual(len(ids), 2)
+            code, seal, _ = s.call("GET", f"/v1/records/{out['record_id']}/seal")
+            self.assertIn(seal["tlog"]["state"], ("pending", "failed"))
+        finally:
+            s.witness.sealer.stop()
+            log.close()
+            s.close()
+
+    def test_a_closed_batch_waits_for_the_log_round(self):
+        s, rekor, _ = stack()
+        try:
+            out = check(s)
+            s.clock.advance(3601)
+            s.witness.sealer.tick(tlog=False)
+            code, seal, _ = s.call("GET", f"/v1/records/{out['record_id']}/seal")
+            self.assertEqual(seal["state"], "anchored")
+            self.assertEqual(seal["tlog"], {"state": "pending"})
+            self.assertEqual(rekor.calls, 0)
+            s.witness.sealer.tlog_tick()  # also what a restart does: the pending mark is in storage
+            code, seal, _ = s.call("GET", f"/v1/records/{out['record_id']}/seal")
+            self.assertEqual(seal["tlog"]["state"], "logged")
+            self.assertEqual(rekor.calls, 1)
+        finally:
+            s.close()
+
+    def test_a_down_log_costs_one_attempt_per_round(self):
+        s, rekor, _ = stack()
+        try:
+            first = check(s)
+            s.clock.advance(3601)
+            s.witness.sealer.tick(tlog=False)
+            second = check(s)
+            s.clock.advance(3601)
+            s.witness.sealer.tick(tlog=False)
+            rekor.down = True
+            s.witness.sealer.tlog_tick()
+            self.assertEqual(rekor.calls, 1)  # unreachable: the round stops, the other entry is not spent on a dead log
+            states = sorted(s.call("GET", f"/v1/records/{o['record_id']}/seal")[1]["tlog"]["state"] for o in (first, second))
+            self.assertEqual(states, ["failed", "pending"])
+            rekor.down = False
+            s.witness.sealer.tlog_tick()
+            for o in (first, second):
+                self.assertEqual(s.call("GET", f"/v1/records/{o['record_id']}/seal")[1]["tlog"]["state"], "logged")
+        finally:
+            s.close()
+
+    def test_a_batch_closed_without_a_client_is_never_submitted(self):
+        s, rekor, _ = stack()
+        try:
+            client, s.witness.cfg.tlog = s.witness.cfg.tlog, None
+            out = check(s)
+            s.clock.advance(3601)
+            s.witness.sealer.tick()
+            s.witness.cfg.tlog = client  # e.g. a batch from before decision 273, then the log is configured
+            s.witness.sealer.tick()
+            self.assertEqual(rekor.calls, 0)
+            self.assertEqual(s.call("GET", f"/v1/records/{out['record_id']}/seal")[1]["tlog"], {"state": "off"})
+        finally:
+            s.close()
+
+    def test_the_sealer_tick_never_calls_the_log_while_the_log_round_runs(self):
+        s, rekor, _ = stack()
+        try:
+            check(s)
+            s.clock.advance(3601)
+            with s.witness.sealer.tlog_lock:  # a log round in progress (e.g. waiting on a silent Rekor)
+                done = []
+                t = threading.Thread(target=lambda: done.append(s.witness.sealer.tick(ndim=False, tlog=False)))
+                t.start()
+                t.join(2)
+                self.assertTrue(done and done[0], "the sealer tick waited on the log round")
+            self.assertEqual(rekor.calls, 0)
         finally:
             s.close()
 

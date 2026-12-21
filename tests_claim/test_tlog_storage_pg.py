@@ -1,5 +1,5 @@
 """Decision 273 on both storages: a batch keeps its Rekor v2 result (batches.tlog, migration 013_batch_tlog.sql) as exact JSON,
-and batches_tlog_failed lists the failed ones still under the attempt cap, newest first, at most `limit`. Run against memory
+and batches_tlog_due lists the pending ones and the failed ones still under the attempt cap, newest first, at most `limit`. Run against memory
 and against real Postgres 16, where the filter is SQL over tlog::jsonb."""
 import unittest
 
@@ -47,7 +47,7 @@ class Contract:
         st = self.make()
         b = batch_of(st, "a", 1)
         self.assertIsNone(st.get_batch(b)["tlog"])
-        self.assertEqual(st.batches_tlog_failed(48, 20), [])
+        self.assertEqual(st.batches_tlog_due(48, 20), [])
 
     def test_the_result_comes_back_as_written(self):
         st = self.make()
@@ -56,7 +56,7 @@ class Contract:
         st.update_batch(b, tlog=logged)
         self.assertEqual(st.get_batch(b)["tlog"], logged)
         self.assertEqual([x["tlog"] for x in st.batches()], [logged])
-        self.assertEqual(st.batches_tlog_failed(48, 20), [])  # a logged batch is never tried again
+        self.assertEqual(st.batches_tlog_due(48, 20), [])  # a logged batch is never tried again
 
     def test_failed_batches_under_the_cap_newest_first(self):
         st = self.make()
@@ -69,16 +69,29 @@ class Contract:
         st.update_batch(mid, tlog={"state": "failed", "reason": "http 503", "attempts": 47})
         st.update_batch(new, tlog={"state": "failed", "reason": "unverified", "attempts": 2})
         st.update_batch(spent, tlog={"state": "failed", "reason": "unreachable", "attempts": 48})
-        self.assertEqual([x["id"] for x in st.batches_tlog_failed(48, 20)], [new, mid, old])
-        self.assertEqual([x["id"] for x in st.batches_tlog_failed(48, 2)], [new, mid])
-        self.assertEqual([x["id"] for x in st.batches_tlog_failed(2, 20)], [old])
-        self.assertEqual(st.batches_tlog_failed(48, 20)[0]["tlog"], {"state": "failed", "reason": "unverified", "attempts": 2})
+        self.assertEqual([x["id"] for x in st.batches_tlog_due(48, 20)], [new, mid, old])
+        self.assertEqual([x["id"] for x in st.batches_tlog_due(48, 2)], [new, mid])
+        self.assertEqual([x["id"] for x in st.batches_tlog_due(2, 20)], [old])
+        self.assertEqual(st.batches_tlog_due(48, 20)[0]["tlog"], {"state": "failed", "reason": "unverified", "attempts": 2})
+
+    def test_pending_batches_are_due_with_the_failed_ones_newest_first(self):
+        st = self.make()
+        old = batch_of(st, "a", 1)
+        mid = batch_of(st, "b", 2)
+        new = batch_of(st, "c", 3)
+        batch_of(st, "d", 4)  # tlog NULL: closed without a log client (or before decision 273), never submitted
+        st.update_batch(old, tlog={"state": "pending"})
+        st.update_batch(mid, tlog={"state": "failed", "reason": "unreachable", "attempts": 3})
+        st.update_batch(new, tlog={"state": "pending"})
+        self.assertEqual([x["id"] for x in st.batches_tlog_due(48, 20)], [new, mid, old])
+        self.assertEqual([x["id"] for x in st.batches_tlog_due(3, 20)], [new, old])  # the cap is on failed ones only
+        self.assertEqual([x["id"] for x in st.batches_tlog_due(48, 1)], [new])
 
     def test_a_failed_result_without_attempts_counts_as_zero(self):
         st = self.make()
         b = batch_of(st, "a", 1)
         st.update_batch(b, tlog={"state": "failed", "reason": "unreachable"})
-        self.assertEqual([x["id"] for x in st.batches_tlog_failed(1, 20)], [b])
+        self.assertEqual([x["id"] for x in st.batches_tlog_due(1, 20)], [b])
 
     def test_only_the_known_fields_can_change(self):
         st = self.make()
