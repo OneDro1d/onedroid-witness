@@ -94,6 +94,10 @@ class F3Range(unittest.TestCase):
         r = run("Between 5 and 10% of users churn", "10% of users", "Between 5-10% of users churn.")
         self.assertEqual(r.finding, "claim-matches")
 
+    def test_an_iso_date_is_no_range_when_the_claim_keeps_only_the_year(self):
+        r = run("Version 2 shipped in 2026", "version 2 shipped", "On 2026-12-21 version 2 shipped.")
+        self.assertEqual(r.finding, "claim-matches")
+
     def test_an_iso_date_is_no_range(self):
         r = run("On 2026-12-21 version 2 shipped", "version 2 shipped", "On 2026-12-21 version 2 shipped.")
         self.assertEqual(r.finding, "claim-matches")
