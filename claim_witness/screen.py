@@ -6,7 +6,9 @@ screened two ways, and any hit refuses the claim with 422 personal-data and the 
      built into the image at /app/bin/redact-copy; the approach of onedroid-audit package_step.py redact_copy());
   2. personal-data rules the redact rules do not cover: email addresses, phone numbers, IBANs, payment card numbers and
      US-style national id numbers. A run of 7+ digits inside a URL's path (an article id) is not read as a phone number (D139),
-     and neither is an arXiv identifier there (YYMM.NNNNN).
+     and neither is an arXiv identifier there (YYMM.NNNNN), a publisher's article id there (s41586-021-03819-2), a DOI
+     anywhere (10.1038/...) or an ISBN after its label (D14 contract 3). Text holding a percent escape is read decoded as
+     well, so a phone number written into a URL's query as +48%20820%20416%20130 is hit.
 Image and PDF objects (by declared media type or by their first bytes) are refused on public claims (422 media-not-allowed).
 A public claim cannot be screened without the helper: 503, nothing signed. Private claims are not screened.
 """
@@ -15,6 +17,7 @@ import os
 import pathlib
 import re
 import subprocess
+import urllib.parse
 
 REDACT_ENV = "WITNESS_REDACT_BIN"
 REDACT_TIMEOUT = 60
@@ -35,6 +38,15 @@ _PATH_ID = re.compile(r"\d{%d,}" % URL_PATH_ID_DIGITS)
 # a 4/5-digit run, so the run mask above misses it and the phone pattern (which allows "." between digits) read 9 digits
 # (https://arxiv.org/abs/2604.22069 was refused 422 personal-data, 18 Dec 2026). A phone number never has the 4.4/4.5 shape.
 _PATH_ARXIV_ID = re.compile(r"(?<![\d.])\d{4}\.\d{4,5}(?:v\d+)?(?![\d.])")
+# D14 contract 3 (21 Dec 2026), for the phone rule only: identifiers whose digit groups have a phone number's shape.
+# A DOI (10.<registrant>/<suffix>), anywhere: "doi:10.1038/s41586-021-03819-2" read 9 digits as a phone (P2).
+_DOI = re.compile(r"(?<![\w.])10\.\d{4,9}/[^\s\"'<>]+")
+# A publisher's article id in a URL's path, letters glued to digits then hyphenated digit groups (the DOI suffix:
+# nature.com/articles/s41586-021-03819-2, P1). A phone number in a path starts with a digit, "+" or a word and a hyphen.
+_PATH_ARTICLE_ID = re.compile(r"(?<![\w-])[A-Za-z]+\d+(?:-\d+)+(?![\w-])")
+# An ISBN after its label ("ISBN 978-3-16-148410-0", "isbn=9783161484100", P3). A bare digit run without the label stays
+# screened: it is indistinguishable from a phone number.
+_ISBN = re.compile(r"(?i)\bisbn(?:-1[03])?\s*[:=]?\s*([\dX][\dX -]{8,20}[\dX])")
 MAGIC = (b"\x89PNG", b"\xff\xd8\xff", b"GIF87a", b"GIF89a", b"%PDF-", b"BM", b"II*\x00", b"MM\x00*")
 
 
@@ -98,12 +110,25 @@ def _mask_url_path_ids(text):
         path_end = min(ends) if ends else len(u)
         path = _PATH_ID.sub(lambda d: "x" * len(d.group(0)), u[host_end:path_end])
         path = _PATH_ARXIV_ID.sub(lambda d: "x" * len(d.group(0)), path)
+        path = _PATH_ARTICLE_ID.sub(lambda d: "x" * len(d.group(0)), path)
         return u[:host_end] + path + u[path_end:]
-    return URL.sub(mask, text)
+    text = URL.sub(mask, text)
+    text = _DOI.sub(lambda d: "x" * len(d.group(0)), text)
+    return _ISBN.sub(lambda d: d.group(0)[:d.start(1) - d.start(0)] + "x" * len(d.group(1)), text)
 
 
 def personal_data_hits(text):
-    """The personal-data rule ids that match text (no values)."""
+    """The personal-data rule ids that match text (no values). Text holding a percent escape is also read decoded (D14
+    contract 3, P4: "+48%20820%20416%20130" in a URL's query was not hit), and the two readings' hits are joined."""
+    hits = _hits(text)
+    if "%" in text:
+        decoded = urllib.parse.unquote(text)
+        if decoded != text:
+            hits += [h for h in _hits(decoded) if h not in hits]
+    return hits
+
+
+def _hits(text):
     hits = []
     if EMAIL.search(text):
         hits.append("email")

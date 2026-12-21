@@ -118,22 +118,27 @@ class Precision(unittest.TestCase):
         self.assertEqual(screen.personal_data_hits("revenue of 422,000,000 EUR"), [])
 
 
-class KnownDefects(unittest.TestCase):
-    """Pinned so a fix flips them (expectedFailure fails on an unexpected success)."""
+class Guards(unittest.TestCase):
+    def test_a_phone_beside_a_masked_identifier_is_still_hit(self):
+        for text in ("See doi:10.1038/s41586-021-03819-2 or call +48 123 456 789.",
+                     "ISBN 978-3-16-148410-0, orders: (555) 123-4567",
+                     "https://www.nature.com/articles/s41586-021-03819-2?call=+1-202-555-0147",
+                     "https://example.com/contact/+48-123-456-789"):
+            self.assertIn("phone", screen.personal_data_hits(text), text)
 
-    @unittest.expectedFailure
+
+class FixedDefects(unittest.TestCase):
+    """Found by this contract on 21 Dec and fixed in screen.py (fix/screen-ids-and-encoded)."""
+
     def test_p1_a_publisher_article_url_is_no_phone(self):
         self.assertEqual(screen.personal_data_hits("https://www.nature.com/articles/s41586-021-03819-2"), [])
 
-    @unittest.expectedFailure
     def test_p2_a_doi_is_no_phone(self):
         self.assertEqual(screen.personal_data_hits("doi:10.1038/s41586-021-03819-2"), [])
 
-    @unittest.expectedFailure
     def test_p3_a_hyphenated_isbn_is_no_phone(self):
         self.assertEqual(screen.personal_data_hits("ISBN 978-3-16-148410-0"), [])
 
-    @unittest.expectedFailure
     def test_p4_a_percent_encoded_phone_in_a_query_is_hit(self):
         # a MISS (personal data would be published): the screen reads the URL as written, and %20 is no separator to it
         self.assertIn("phone", screen.personal_data_hits("https://example.com/form?ref=+48%20820%20416%20130"))
