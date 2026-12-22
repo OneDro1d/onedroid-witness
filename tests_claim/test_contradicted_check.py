@@ -139,7 +139,7 @@ def outcome(d, assertion=True):
 class Versions(unittest.TestCase):
     def test_versions(self):
         self.assertEqual(js.VERSION, "1.18.0")
-        self.assertEqual(methods.LIBRARY_VERSION, "1.34.0")
+        self.assertEqual(methods.LIBRARY_VERSION, "1.35.0")
         self.assertEqual(methods.get("judge.supports").version, "1.18.0")
 
     def test_the_prompts_are_1_14_0_byte_for_byte_renamed(self):

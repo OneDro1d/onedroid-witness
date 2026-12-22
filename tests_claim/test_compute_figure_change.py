@@ -45,8 +45,8 @@ def change(stated, row, **extra):
 class Versions(unittest.TestCase):
     def test_method_1_1_0_in_library_1_32_0(self):
         m = methods.get(MID)
-        self.assertEqual(m.version, "1.1.0")
-        self.assertEqual(methods.LIBRARY_VERSION, "1.34.0")
+        self.assertEqual(m.version, "1.2.0")  # 1.2.0 (library 1.35.0): external F2
+        self.assertEqual(methods.LIBRARY_VERSION, "1.35.0")
         self.assertIn("percent-change", m.params_schema["properties"]["operation"]["enum"])
 
 
@@ -83,7 +83,8 @@ class Compute(unittest.TestCase):
         r = run(change("+24.3%", 1), MOVES)
         self.assertEqual((r.finding, r.detail["computed_scaled"], r.detail["stated_scaled"]), ("computed-differs", 242, 243))
         r = run(change("+24.198%", 1, decimals=2), MOVES)
-        self.assertEqual((r.finding, r.detail["computed_scaled"]), ("computed-matches", 2420))
+        # external F2 (1.2.0): decimals 2 is coarser than the 3 written, so the written 3 hold, and 24.198 still matches
+        self.assertEqual((r.finding, r.detail["computed_scaled"], r.detail["decimals"]), ("computed-matches", 24198, 3))
 
     def test_one_column_two_rows_gives_the_change_from_the_first_row_to_the_second(self):
         p = {"operation": "percent-change", "stated": "+5.15%", "columns": ["close"], "rows": [1, 2]}
@@ -146,7 +147,7 @@ class ThroughTheApi(k.Base, unittest.TestCase):
                           "--evidence", str(d / "moves.csv")], out=buf)
         text = buf.getvalue()
         self.assertEqual(rc, 0, text)
-        self.assertIn("PASS method-rerun: compute.figure 1.1.0", text)
+        self.assertIn("PASS method-rerun: compute.figure 1.2.0", text)
         self.assertNotIn("FAIL", text)
 
 
