@@ -462,8 +462,8 @@ class W3GateF22LabelledOperands(unittest.TestCase):
                            "The firm made $40m in sales in Europe and $10m in sales in Asia", "$50m", "sum")
 
     def test_a_pronoun_is_no_label(self):
-        self.assertDerived("Revenue rose to $50m. It was $40m a year earlier.", "Revenue grew by $10m.",
-                           "Revenue rose to $50m. It was $40m a year earlier", "$10m", "difference")
+        self.assertDerived("Revenue was $50m this year. It was $40m a year earlier.", "Revenue grew by $10m.",
+                           "Revenue was $50m this year. It was $40m a year earlier", "$10m", "difference")
 
     def test_one_label_alone_does_not_refuse(self):
         self.assertDerived("Revenue was $40m in 2024 and $50m in 2025.", "Revenue grew by $10m.",
