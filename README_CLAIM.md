@@ -3376,7 +3376,11 @@ Secret) is loom-armarium's.
      it and "from": "The rose garden has from 5 to 10 beds", "The cut has from 5 to 10 layers" and "The drop zone holds
      from 5 to 10 people" are ranges, so a claim of one end is condition-dropped. Accepted false flag, on the strict
      side: a change written as a noun ("Revenue saw a rise from 5 to 10 percent", "The increase was from 5 to 10%") is
-     read as a range too, so a claim of its end value is condition-dropped, not claim-matches.
+     read as a range too, so a claim of its end value is condition-dropped, not claim-matches. Limit: the guard finds a
+     noun only after a determiner or before a verb on its list, so a noun spelled like a change verb and followed by any
+     other verb still reads as a change, and a claim of one end matches ("Cut flowers last from 5 to 10 days", "Rose
+     bushes bear from 5 to 10 petals", "Drop shipments take from 5 to 10 days"); a longer list would narrow this, never
+     close it.
      Limits, stated on every record: common words are not compared
      ("molecular biology" against "biology" matches, a test says so), a decimal comma ("52,5%") is not read as a decimal
      point, and whether the claim is true was not judged.
