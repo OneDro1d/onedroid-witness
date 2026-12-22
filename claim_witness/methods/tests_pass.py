@@ -95,9 +95,33 @@ def parse_junit(text):
         return None
     if root.tag not in ("testsuites", "testsuite"):
         return None
+    passed, failed, errors, skipped, failed_names = _tally(root)
+    detail = _counts("junit-xml", passed, failed, errors, skipped)
+    # External F1 (1.1.0): each suite that declares totals is compared with the test cases it holds
+    for suite in [root] + [s for s in root.iter("testsuite") if s is not root]:
+        tests, fails, errs = (_declared(suite, a) for a in ("tests", "failures", "errors"))
+        s_passed, s_failed, s_errors, s_skipped, _ = _tally(suite)
+        if (fails or 0) + (errs or 0) > s_failed + s_errors:
+            detail["declared_failures"] = (fails or 0) + (errs or 0)
+            return detail, failed_names
+        run = s_passed + s_failed + s_errors
+        if tests is not None and tests not in (run, run + s_skipped):
+            detail["totals"] = "inconsistent"
+            return detail, failed_names
+    return detail, failed_names
+
+
+def _declared(suite, name):
+    """A suite's declared count, or None when it declares none (or not a whole number)."""
+    v = (suite.get(name) or "").strip()
+    return int(v) if v.isdigit() else None
+
+
+def _tally(node):
+    """(passed, failed, errors, skipped, failing names) over the test cases under node."""
     passed = failed = errors = skipped = 0
     failed_names = []
-    for case in root.iter("testcase"):
+    for case in node.iter("testcase"):
         name = case.get("name") or ""
         cls = case.get("classname") or ""
         full = f"{cls}.{name}" if cls else name
@@ -111,7 +135,7 @@ def parse_junit(text):
             skipped += 1
         else:
             passed += 1
-    return _counts("junit-xml", passed, failed, errors, skipped), failed_names
+    return passed, failed, errors, skipped, failed_names
 
 
 def parse_pytest_summary(text):
@@ -178,11 +202,15 @@ def run(params, evidence):
     try:
         text = data.decode("utf-8-sig") if isinstance(data, bytes) else data
     except UnicodeDecodeError:
-        return Result(None, {}, vars_, reason="unreadable")
+        return Result(None, {"log": "not-utf-8"}, vars_, reason="unreadable")  # external F4: say why
     got = parse_log(text)
     if got is None:
-        return Result(None, {}, vars_, reason="unreadable")
+        return Result(None, {"log": "no-test-report"}, vars_, reason="unreadable")
     detail, failing = got
+    if detail.get("totals") == "inconsistent":  # external F1: declared totals the file does not hold
+        return Result(None, detail, vars_, reason="unreadable")
+    if "declared_failures" in detail:  # external F1: a suite declares failures its cases do not show
+        return Result("tests-failed", detail, vars_, failing_tests=failing)
     expect = params.get("expect_commit")
     if expect:
         named = commits_named(text)

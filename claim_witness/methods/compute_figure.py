@@ -27,7 +27,7 @@ import re
 from . import observed
 from .result import Result
 
-VERSION = "1.1.0"  # 1.1.0 (library 1.32.0): percent-change, (b - a) / a * 100
+VERSION = "1.2.0"  # 1.1.0 (library 1.32.0): percent-change, (b - a) / a * 100. 1.2.0 (library 1.35.0): external F2
 OPERATIONS = ("sum", "difference", "ratio", "percentage", "average", "count", "percent-change")
 TWO_CELL = ("difference", "ratio", "percentage", "percent-change")
 PERCENT = ("percentage", "percent-change")  # the operations whose `stated` may end in %
@@ -153,6 +153,8 @@ def run(params, evidence):
             places = params["significant"] - 1 - (stated.adjusted() if stated != 0 else 0)
         else:
             places = written
+        if stated != 0:  # external F2 (1.2.0): never coarser than the stated number's last non-zero digit
+            places = max(places, -stated.normalize().as_tuple().exponent)
         half = decimal.Decimal(5).scaleb(-places - 1)
         matches = abs(value - stated) <= half
         detail = {"operation": op, "cells": len(cells), "decimals": places,

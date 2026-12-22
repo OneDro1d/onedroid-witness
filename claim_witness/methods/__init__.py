@@ -52,7 +52,7 @@ from .result import Result
 #         sentence that holds its quote, by code (claim_matches_quote.py)
 # 1.34.0: judge.supports 1.18.0 (D13 W3): under the second question a support also needs every condition of the quoted
 #         sentences kept and every claim number found in them or derived from them (condition_check); else partly-supported
-LIBRARY_VERSION = "1.34.0"
+LIBRARY_VERSION = "1.35.0"
 POSITIVE, NEGATIVE, NEUTRAL = "positive", "negative", "neutral"
 HEX_COMMIT = re.compile(r"^[0-9a-f]{7,40}$")
 MAX_QUOTE = 4000
@@ -262,7 +262,7 @@ METHODS = {
         "and whether the claim is true was not judged.",
         claim_matches_quote.run, _claim_quote_params),
     "tests.pass": Method(
-        "tests.pass", 1, "1.0.0",
+        "tests.pass", 1, "1.1.0",
         {"type": "object", "properties": {"expect_commit": {"type": "string", "pattern": "^[0-9a-f]{7,40}$"}},
          "additionalProperties": False},
         {"log": ("object",)},
