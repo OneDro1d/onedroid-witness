@@ -47,6 +47,14 @@ class F17MixedScaleLetters(unittest.TestCase):
         self.assertEqual(run("It has a 5m wall", "wall", "It has a 5m wall.").finding, "claim-matches")
         self.assertEqual(run("It has a 5 wall", "wall", "It has a 5m wall.").finding, "claim-matches")
 
+    def test_unpriced_same_letters_pair_as_written(self):  # mutants G63 G74: F13 keeps "5m-10m" a range of 5 to 10
+        r = run("The wall is 5m", "wall", "The wall is 5m-10m.")
+        self.assertEqual(r.finding, "condition-dropped")
+        self.assertEqual(dropped(r), (1, "range"))
+
+    def test_a_letter_beside_a_price_but_not_paired_is_left_alone(self):  # mutant G75
+        self.assertEqual(run("It costs $5 for 10 users", "users", "It costs $5 for 10m users.").finding, "claim-matches")
+
     def test_am_pm_stays_no_pair(self):
         self.assertEqual(run("It opens at 5am", "opens", "It opens 5am-10pm.").finding, "claim-matches")
 
@@ -63,6 +71,16 @@ class F18ChangeVerbInTheClause(unittest.TestCase):
 
     def test_a_verb_in_another_clause_does_not_count(self):
         r = run("It has 5 million users", "users", "Revenue grew, and it has from 5 to 10 million users.")
+        self.assertEqual(r.finding, "condition-dropped")
+        self.assertEqual(dropped(r), (1, "range"))
+
+    def test_a_stop_word_ends_the_clause(self):  # mutant G68
+        r = run("It has 5 million users", "users", "Revenue grew and it has from 5 to 10 million users.")
+        self.assertEqual(r.finding, "condition-dropped")
+        self.assertEqual(dropped(r), (1, "range"))
+
+    def test_a_semicolon_ends_the_clause(self):  # mutant G69
+        r = run("It has 5 million users", "users", "Revenue grew; it has from 5 to 10 million users.")
         self.assertEqual(r.finding, "condition-dropped")
         self.assertEqual(dropped(r), (1, "range"))
 
