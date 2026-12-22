@@ -304,6 +304,12 @@ class W1GateF10F11Carry(unittest.TestCase):
         self.assertEqual(out["finding"], js.PARTLY)
         self.assertEqual(out["condition_check"]["dropped"], ["scale"])
 
+    def test_the_quote_is_placed_in_its_own_sentence(self):  # mutant W28: offsets into the context, not the source
+        out = decide("The launch went well. Oodles of thousands of users signed up.", "Oodles of people joined.",
+                     "thousands of users signed up")
+        self.assertEqual(out["finding"], js.PARTLY)
+        self.assertEqual(out["condition_check"]["dropped"], ["scale"])
+
     def test_the_scale_kept_in_the_statement_stands(self):
         out = decide("Oodles of thousands of users signed up.", "Oodles of thousands of people joined.",
                      "thousands of users signed up")
