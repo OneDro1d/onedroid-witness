@@ -920,6 +920,10 @@ def check_key_list(r, env, trusted):
         return None, None
     r.ok("key-list", f"{'trusted list' if trusted else 'bundled list'} seq {kl.get('seq')} of {kl.get('witness')}, "
                      f"signed by {', '.join(sorted(signers))}")
+    if not trusted:  # outside tester F3 (decision 278): a list signed only by its own keys proves no origin
+        r.line("NOTE key-list: not pinned: this list is signed only by the keys inside it, so a list with other keys would "
+               "pass too. Pin a list you got elsewhere with --trust KEYS.json (witness:onedroid's lists are published in "
+               "trust/ of https://github.com/OneDro1d/onedroid-witness).")
     return kl, keys
 
 
