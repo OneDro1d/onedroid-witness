@@ -269,6 +269,66 @@
    "library_version": "1.32.0",
    "commit": "118f247f685bfb349ef0a2f5100fac3f131afcf3",
    "first_commit_date": "2026-12-21T11:33:39Z"
+  },
+  {
+   "sha256": "f04cbf36e522ba2f10457bf388b9e5e13d664298c3e54fa8927ce3e5b9891505",
+   "library_version": "1.33.0",
+   "commit": "3f0b02e9c63ed6f6c2ded5fce6d4f5d89897f257",
+   "first_commit_date": "2026-12-21T14:56:21Z"
+  },
+  {
+   "sha256": "e368247054ef1732e987817ecd16e767d0c9049fcd05dfe7321f27c951c973bf",
+   "library_version": "1.33.0",
+   "commit": "c9297d83b094f16902022a68126885fc2b5f2455",
+   "first_commit_date": "2026-12-21T16:20:12Z"
+  },
+  {
+   "sha256": "3e66a5bf626c7aee64374776c1369e406d688eedb18754b0db091d602d2ae4e3",
+   "library_version": "1.33.0",
+   "commit": "742c5a96c387e3aa0b32e1c7066ad36fb5a10aec",
+   "first_commit_date": "2026-12-21T16:38:32Z"
+  },
+  {
+   "sha256": "64a4248aa208e558becbdf81ac07fa03c3b441b2dc4539a5ffb15e2d32ff2b17",
+   "library_version": "1.33.0",
+   "commit": "5f32e38070fff714c23375916c9ea96968c5c426",
+   "first_commit_date": "2026-12-21T22:36:50Z"
+  },
+  {
+   "sha256": "7f0c8904224df9ed273d2f5db302286e7de8f3d228eb25810e6eefa6da6118bf",
+   "library_version": "1.33.0",
+   "commit": "ce4c371838262bf586b8604347df10baa24731f1",
+   "first_commit_date": "2026-12-21T22:42:15Z"
+  },
+  {
+   "sha256": "809488bfc3db404686982b003982c275eda3ea0726ff7afad2892b587de5f49a",
+   "library_version": "1.33.0",
+   "commit": "757494950cb6f134e54714c7282929705ce72897",
+   "first_commit_date": "2026-12-21T23:39:13Z"
+  },
+  {
+   "sha256": "4a2c66c2f619bcf73c0b239334d22c981c40ca759ef59cd0e16db80b5377e7c8",
+   "library_version": "1.33.0",
+   "commit": "f53facc38de8ef726ce2e803650d1797df0697e4",
+   "first_commit_date": "2026-12-22T00:35:11Z"
+  },
+  {
+   "sha256": "68181c663f7bd41b28e3c75400d130b6d186e49617966576822b3471dfd626cb",
+   "library_version": "1.33.0",
+   "commit": "e03426f7131c2e3a95070134eb968924cab1f737",
+   "first_commit_date": "2026-12-22T01:32:36Z"
+  },
+  {
+   "sha256": "0b64bb1f8b8a1bcba8b0d77565b0db68ccb969627e063d54fed6e0c0f426b410",
+   "library_version": "1.33.0",
+   "commit": "bad66e35bbc10912d036144ea1e0eb9f12f2635d",
+   "first_commit_date": "2026-12-22T01:42:35Z"
+  },
+  {
+   "sha256": "f8c3bd1bcf9977651135114b8f7bb5690ac9014812de4f135b37455305c7be2d",
+   "library_version": "1.33.0",
+   "commit": "44b9e73b17d3d4ea8a553f396c5569b8b133f3d1",
+   "first_commit_date": "2026-12-22T01:56:14Z"
   }
  ]
 }

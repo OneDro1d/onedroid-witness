@@ -17,7 +17,7 @@ import re
 import urllib.parse
 import unicodedata
 
-from . import (canon, compute_figure, judge_supports, match_exact, match_image_text, match_screenshot, match_text, page_live,  # noqa: F401
+from . import (canon, claim_matches_quote, compute_figure, judge_supports, match_exact, match_image_text, match_screenshot, match_text, page_live,  # noqa: F401
                post_by_author, quote_in_source, record_disclose, record_valid, recordcheck, tests_pass)
 from .result import Result
 
@@ -48,7 +48,9 @@ from .result import Result
 # decide(contradicted_check_on=True)); off by default, so an unquoted judged-contradicted stands as until 1.14.0
 # 1.32.0: compute.figure 1.1.0, operation percent-change: (b - a) / a * 100, a trailing % allowed (verification-tools scan);
 #         a negative base a is unreadable (trilix's gate of #79)
-LIBRARY_VERSION = "1.32.0"
+# 1.33.0: claim.matches-quote 1.0.0 (D13 W1): the claim's numbers, dates, names, negation and listed conditions against the
+#         sentence that holds its quote, by code (claim_matches_quote.py)
+LIBRARY_VERSION = "1.33.0"
 POSITIVE, NEGATIVE, NEUTRAL = "positive", "negative", "neutral"
 HEX_COMMIT = re.compile(r"^[0-9a-f]{7,40}$")
 MAX_QUOTE = 4000
@@ -104,6 +106,14 @@ def _text_param(value, name, max_len=MAX_QUOTE):
 def _quote_params(params):
     if set(params) != {"quote"}:
         raise ParamsError("params: exactly {quote}")
+    _text_param(params["quote"], "quote")
+
+
+def _claim_quote_params(params):
+    """claim.matches-quote: exactly {claim, quote}, each 1 to 4000 characters of NFC text."""
+    if not isinstance(params, dict) or set(params) != {"claim", "quote"}:
+        raise ParamsError("params: exactly {claim, quote}")
+    _text_param(params["claim"], "claim")
     _text_param(params["quote"], "quote")
 
 
@@ -228,6 +238,27 @@ METHODS = {
          False: "{source} does not contain the passage: “{quote}”."},
         {"quote-found": POSITIVE, "quote-absent": NEGATIVE},
         "Exact passage after canon/1 (whitespace, quotes and dashes unified; case kept).", quote_in_source.run, _quote_params),
+    # D13 W1: does the claim keep what its quote says? Numbers, dates, names, negation and listed conditions; no model
+    "claim.matches-quote": Method(
+        "claim.matches-quote", 1, claim_matches_quote.VERSION,
+        {"type": "object", "properties": {"claim": {"type": "string", "minLength": 1, "maxLength": MAX_QUOTE},
+                                          "quote": {"type": "string", "minLength": 1, "maxLength": MAX_QUOTE}},
+         "required": ["claim", "quote"], "additionalProperties": False},
+        {"source": ("object",)},
+        {True: "{source} contains the passage “{quote}”, and the claim “{claim}” keeps its numbers, dates, names, negation "
+               "and listed conditions.",
+         False: "It is not so that {source} contains the passage “{quote}” and the claim “{claim}” keeps its numbers, dates, "
+                "names, negation and listed conditions."},
+        {"claim-matches": POSITIVE, "claim-rounded": POSITIVE, "quote-absent": NEGATIVE, "number-absent": NEGATIVE,
+         "negation-differs": NEGATIVE, "condition-dropped": NEGATIVE, "subject-missing": NEUTRAL},
+        "Compared by code with the sentence that holds the passage: numbers and their units, in digits or in words (a rounded "
+        "number within half a unit of its last written place counts; a quantity word with no value, such as hundreds or "
+        "several, counts only when the passage has the same words with the same multipliers, so hundreds is not hundreds of "
+        "thousands, and a scale the passage gives the quoted quantity must be kept; a range is read with each end's unit and "
+        "scale, and a range's scale or unit after its high end holds for its low end too), month names, capitalised names, negation words and a fixed list of "
+        "conditions (bounds before a number, hedges, if, unless, only, beta and others). Common words are not compared, "
+        "and whether the claim is true was not judged.",
+        claim_matches_quote.run, _claim_quote_params),
     "tests.pass": Method(
         "tests.pass", 1, "1.0.0",
         {"type": "object", "properties": {"expect_commit": {"type": "string", "pattern": "^[0-9a-f]{7,40}$"}},

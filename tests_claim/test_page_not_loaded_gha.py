@@ -114,7 +114,7 @@ PROMPTS_1_13_0 = {  # suffix -> sha256 of the 1.13.0 file; 1.14.0 changes code o
 class Versions(unittest.TestCase):
     def test_method_and_library(self):
         self.assertEqual(js.VERSION, "1.17.0")
-        self.assertEqual(methods.LIBRARY_VERSION, "1.32.0")
+        self.assertEqual(methods.LIBRARY_VERSION, "1.33.0")
 
     def test_the_prompts_are_1_13_0_byte_for_byte(self):
         d = js.PROMPT_FILE.parent

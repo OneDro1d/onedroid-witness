@@ -3286,6 +3286,110 @@ Secret) is loom-armarium's.
      silent log that accepts and never answers does not hold the next batch's close and notary, a pending mark submitted by
      the round, one attempt per round on a down log, no submission for a batch closed without a client, the tick never waits
      on the log lock), `tests_claim/test_tlog_storage_pg.py` (`batches_tlog_due` on memory and Postgres).
+
+274. **claim.matches-quote 1.0.0: does the claim keep what its quote says? By code, no model (library 1.33.0; D13 W1,
+     Michal's "D13 A", Slack C0CDYK0D6KW/1797816709.669759; the Xyntherium lessons page, W1).** A quote.in-source record
+     says only that the source holds the passage, and readers take it as "the claim is true". The new method takes params
+     `{claim, quote}` (each 1 to 4000 characters of NFC text) and one object in slot `source`, read as quote.in-source reads
+     it. The quote must be in the source (else quote-absent). The claim is then compared with the CONTEXT, the sentence or
+     sentences that hold the quote (a sentence ends at a line break or at . ! ? before a space or the end), because a writer
+     can quote around a condition or a "not". Decisions: (1) Numbers keep their unit (%, x, or a scale k/K/thousand,
+     M/million/mn, B/billion/bn, T/trillion/tn): equal values match (52% for 52.0%, 4000 for 4,000, 4 thousand for 4,000);
+     a claim's number within half a unit of its last written place is claim-rounded, positive (422B for 422.1B), anything
+     else is number-absent; a month name in the claim must be in the context. (2) Names are runs of capitalised words with
+     the numbers inside or after them (Gemini 3 Pro, GPT-5), compared case ignored; a sentence's first word is not a name
+     when it is a common opening word (The, It, In ...). A name the context lacks is subject-missing, NEUTRAL: the passage
+     does not say whom it is about (Google's "it scores 52.0%"), which is no proof either way. (3) Negation words in the
+     claim and in the quote with the three words before it must agree; "no more/less/fewer than" are bounds, not negation.
+     A "not" further back in the sentence is not counted, so an unrelated clause does not flip the result. (4) Conditions
+     are a closed list over the context: a bound before a number is kept by any bound of its class (upper: up to, at most,
+     as much as, no more than, under ...; lower: at least, more than, over ...; approximate: about, around, nearly, ~ ...),
+     a hedge (may, might, could, expected to, estimated, projected, plans to) by any hedge, and if, unless, except,
+     excluding, provided that, as long as, subject to, only, beta, preview, pilot only by themselves. "may" counts only in
+     lower case, so the month May is not a hedge. (5) One finding, the first that applies: quote-absent, number-absent,
+     negation-differs, condition-dropped (all negative), subject-missing (neutral), claim-rounded, claim-matches (positive):
+     a known problem outranks an unknown one. (6) detail is scalars only, as the signer's schema requires
+     (`schemas._detail`: never evidence text): the counts numbers_missing, numbers_rounded, names_missing,
+     conditions_dropped; offsets of the first missing number and name into the claim (after canon/1's character step, as
+     compared); the first dropped condition in the closed list's words; the two negation booleans; the quote's and the
+     context's offsets in the source. (7) Exact decimals, never floats. (8) trilix's gate of 968be41 (FAIL, four ways a
+     finding misstated the claim; RED cd3c252): F1 a sign before the digits is part of the value, so -12.5% (U+2212 reads
+     as -) is neither 12.5% nor +12.5%, and a hyphen after a word or a digit is no sign ("5-10%", "COVID-19"); F2 a currency
+     sign or code before the number (or a code after it: $ € £ ¥, US$ C$ A$, USD EUR GBP JPY CHF PLN CAD AUD; $ is read as
+     USD) is part of its unit, two numbers that both carry one must agree, and a number with none matches either; currency
+     codes are no names; F3 a range in the context (a-b, a to b, between a and b; never inside an ISO date) is the condition
+     "range", kept only when the claim has both ends; a range is written low to high, and "from a to b" is a change
+     ("rose from 100 to 300"), a range only after a range word (range, ranging, vary, varies ...); a sentence-opening bound word (Between, About, Over ...) is no name;
+     F4 a quote found more than once is compared at each occurrence and the most favourable finding is kept
+     (detail.occurrences counts them); "3 times" is 3x. (9) trilix's gate of 68e7c14 (FAIL; RED 4e6396f): F6 number
+     words are numbers, in the claim and in the context alike: zero to nineteen, the tens and their compounds (twenty-five,
+     twenty five), hundred and dozen, thousand/million/billion/trillion after a number word or "a" ("a million" is
+     1,000,000, rounded to the nearest half million as "1 million" is), "and" only after a multiplier ("three hundred and
+     twenty"); "percent"/"per cent" after one is %, "times" is x; twice and double are 2x, triple and thrice 3x, half is 0.5
+     (not after first or second; "double-digit" is no number); a lone "one" before of/another/by or after no/any/each/the
+     is no number; a number word never starts a name ("Ten users" is 10). Floor: a quantity word with no value (dozens,
+     hundreds, thousands, millions, billions, trillions, several, a few, a couple, a handful, tens of) or a fraction ("a
+     third", "two-thirds", "one and a half"; its numerator is not read on its own) is number-absent unless the context has
+     the same words, never kept by a number. F5 in a pair written a-b, a to b or between a and b,
+     the second number's unit carries to a first one written without one ("5-10%" holds 5%), so "5%" against "5-10%" is
+     condition-dropped "range", not number-absent; a change ("rose from 5 to 10%", F3b) carries it too but drops no range.
+     (10) trilix's gate of 781af29 (FAIL; RED 9475c3e): F7 a quantity word with no value is the whole phrase, the vague
+     word with every multiplier attached to it ("hundreds of thousands", "a few hundred", "several thousand", "a couple
+     hundred", "tens of millions"); claim and context agree only on the same phrase, "of" and a multiplier's plural aside
+     ("a couple of hundred" is "a couple hundred"), so "hundreds" is not kept by "hundreds of thousands" nor "several
+     thousand" by "several hundred". "half a dozen" is 6 and "half a million" 500,000 (rounded to a quarter million), numbers,
+     not halves. F8 a range with a scale after its high end ("5-10 million", "between 5 and 10 million", "$5-10 billion") is
+     read at that scale, in the context and in the claim, so the claim restating it is claim-matches, and "5-10%" in the
+     claim holds 5% as it does in the context. F9 the high end's scale carries to a bare low end as its unit does: "5
+     million" against "5-10 million" is condition-dropped "range"; a carried scale replaces the low end's bare reading, so
+     "5 users" against it is number-absent.
+     (11) trilix's gate of ca86c14 (FAIL; RED ecf3594): F10 a range or change is read on the numbers already read, so each
+     end keeps its own unit, scale and currency and an end may be words: "5 million to 10 million", "between 5 million and
+     10 million", "5 million-10 million" (also with spaces or an en dash), "$5 to $10", "5k-10k", "ten to twenty", "five to
+     ten percent"; F3, F3b, F5 and F9 then apply as before. No pair: a bare year (1900-2099) before anything but a year
+     ("in 2025 to $4,000 million"), or a bare number before a currency written in front of the next; a carried scale that
+     would reach the high end does not carry ("twenty to two hundred" keeps 20). F11 "scores of" is a vague quantity, and a
+     floor that does not hang on that list: a quantity phrase with a scale (thousand, million, billion, trillion) inside the
+     quote or right before it (only spaces and "of" between) must have that scale in the claim, else condition-dropped
+     "scale" ("Oodles of users" against "Oodles of thousands of users").
+     (12) trilix's gate of 3ef3983 (FAIL; RED b8f0a65): F12 "from a to b" is a change only after a change verb (rose,
+     fell, grew, increased, went, climbed, dropped, jumped, cut, declined and their forms, within the three words before
+     "from"); after any other word it is a range ("It has from five to ten million users", "costs from $5 to $10"). This
+     replaces F3b's range-word rule. F13 letters the number reader leaves after the low end (the "m" of "EUR 5m") do not
+     break a pair when the high end carries the same letters ("EUR 5m-EUR 10m"; "5am-10pm" is no pair). F14 the year guard
+     is narrower: a bare 1900-2099 is a year only after in, since, from, by, until, till, during, through, before or after
+     ("in 2025 to $4,000 million" is no pair, "It has 1999 to 5,000 users" is a range). F15 the front-currency guard is
+     gone: "between 5 and $10" is a range from $5 to $10. F16 a vague range is one phrase: "a few to several thousand",
+     "tens to hundreds of thousands".
+     (13) trilix's gate of ce8479b (FAIL; RED 4d66591): F17 a scale letter the number reader does not take on its own
+     (m, b, t right after the digits: "EUR 500m") is million, billion, trillion when the number has a currency, or when it
+     is one end of a pair whose other end has a currency or a scale (k, M, bn ...); so "EUR 500m-EUR 1bn", "$500m to $1bn"
+     and "500k-1m" are ranges at each end's own scale, and "$5m" is $5 million. A bare "5m" with neither (a length,
+     perhaps) is left as written. F18 "from a to b" is a change when a change verb is among the six words before "from"
+     in the same clause (it stops at , ; : . ! ? and at and, but, while, which, that). F19 "many" and "some" are ends of a
+     vague range ("a few to many thousands", "some to many users"), never a quantity alone; a vague range of the context
+     that the claim does not hold whole drops the condition "range". Changed behaviour, by F12: "From 2023 to 2025 revenue
+     grew 5%" against "Revenue grew 5%" is condition-dropped "range", as "Between 2023 and 2025" already was.
+     (14) trilix's gate of 3e1a1b8 (PASS, SHOULD-FIX F20; RED 52a1c9f): a word spelled like a change verb is a noun when
+     the word before it is a determiner (the, a, an, this, that, these, those, its, our, their, his, her, my, your, each,
+     every) or when a finite verb (has, have, is, are, was, holds, contains, offers, spans, includes ...) stands between
+     it and "from": "The rose garden has from 5 to 10 beds", "The cut has from 5 to 10 layers" and "The drop zone holds
+     from 5 to 10 people" are ranges, so a claim of one end is condition-dropped. Accepted false flag, on the strict
+     side: a change written as a noun ("Revenue saw a rise from 5 to 10 percent", "The increase was from 5 to 10%") is
+     read as a range too, so a claim of its end value is condition-dropped, not claim-matches. Limit: the guard finds a
+     noun only after a determiner or before a verb on its list, so a noun spelled like a change verb and followed by any
+     other verb still reads as a change, and a claim of one end matches ("Cut flowers last from 5 to 10 days", "Rose
+     bushes bear from 5 to 10 petals", "Drop shipments take from 5 to 10 days"); a longer list would narrow this, never
+     close it.
+     Limits, stated on every record: common words are not compared
+     ("molecular biology" against "biology" matches, a test says so), a decimal comma ("52,5%") is not read as a decimal
+     point, and whether the claim is true was not judged.
+     W3 (conditions and arithmetic inside judge.supports) is separate; a computed figure such as "30 points" from 86.8% and
+     58.5% is number-absent here, and compute.figure is the method for it. Mechanical and pure: priced as one check
+     (1 credit), in the methods tarball, re-run offline by witness-verify. Decision 273 is #81's (Rekor), so this is 274.
+     Tests (RED first, a3957d6): `tests_claim/test_claim_matches_quote.py`; the detail assertions moved from lists to
+     scalars after the first GREEN run met the signer's schema.
+
 276. **A public batch settles on its public chain; lab-qbft is asked again behind it (trilix, 21 Dec 2026, after the
      lab-qbft outage).** At ~17:03Z the homelab restarted and one of the three lab-qbft nodes lost its peers; the notary's
      connection sat on it 17:19-19:22Z, so 8 lab-qbft transactions went to a pool no other node sees, and the notary answered
