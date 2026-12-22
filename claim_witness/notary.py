@@ -59,7 +59,7 @@ class NotaryClient:
 
     profile = PROFILE
 
-    def seal(self, over_hex):
+    def seal(self, over_hex, max_attempts=MAX_ATTEMPTS):
         raise NotImplementedError
 
 
@@ -176,10 +176,12 @@ def own_from_env(env):
 
 
 def all_final(result):
-    """True when `result` landed and no anchor says final:false (an anchor without the field is not held back)."""
+    """True when `result` landed and no anchor says final:false (an anchor without the field is not held back). An anchor on a
+    chain the result names in `pending_chains` (a batch settled on its public chain, sealer.settle_public) is not counted."""
     if not isinstance(result, dict) or result.get("status") != "landed":
         return False
-    anchors = result.get("anchors") or []
+    out = set(result.get("pending_chains") or [])
+    anchors = [a for a in result.get("anchors") or [] if a.get("chain") not in out]
     return bool(anchors) and all(a.get("final") is not False for a in anchors)
 
 
@@ -218,9 +220,12 @@ class HttpNotary(NotaryClient):
             text = text.replace(token, "[token]")
         return text[:REASON_MAX]
 
-    def seal(self, over_hex):
+    def seal(self, over_hex, max_attempts=MAX_ATTEMPTS):
+        """max_attempts: how many times a 202, 429, 5xx or no answer is asked inside the timeout (README 276: a batch settled on
+        its public chain asks once, so a lab-qbft transaction that never lands costs one request, not a 60 s loop)."""
         if not isinstance(over_hex, str) or not HEX64.fullmatch(over_hex):
             raise ValueError("over is 64 lower-case hex")
+        limit = max(1, int(max_attempts))
         over, key = "sha256:" + over_hex, over_hex
         out = {"status": "failed", "profile": self.profile, "over": over, "key": key, "anchors": [], "reason": None}
         token = None
@@ -261,7 +266,7 @@ class HttpNotary(NotaryClient):
                         last = f"{status} {_code(answer.get('error'))}"
                     else:
                         raise _Stop(f"http_{status}: {_code(answer.get('error'))}")
-                if attempts >= MAX_ATTEMPTS or self.clock() + pause >= end:
+                if attempts >= limit or self.clock() + pause >= end:
                     out["reason"] = self._clean(f"not_landed: {attempts} attempt(s) in {timeout:g} s; the last: {last}", token)
                     return out
                 self.sleep(pause)

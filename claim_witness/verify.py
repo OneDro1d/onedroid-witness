@@ -787,6 +787,10 @@ def check_seal(r, seal, raw, keys, kl, skip_text):
     r.ok("seal", f"leaf {seal['leaf_index']} of batch {hdr['batch_id'][:16]}... (size {hdr['size']}) gives its root; header "
                  f"signed by {hdr['key_id']}; notary over matches; anchored on {chains} at {anchor}"
                  + (" (OneDroid's own chain time)" if getattr(r, "own_time", False) else ""))
+    pending = [str(c) for c in notary.get("pending_chains") or []]
+    if pending:  # README 276: settled on its public chain; the operator's own chain has not landed yet
+        r.line(f"NOTE seal-pending: {', '.join(pending)} has not landed yet; the seal stands on {chains} (this verifier does "
+               "not check the operator's own chain, lab-qbft)")
     check_tlog(r, seal, kl)
     if getattr(r, "own_time", False):
         r.line(NO_PUBLIC_TIME_INFO)
