@@ -118,25 +118,80 @@ class Precision(unittest.TestCase):
         self.assertEqual(screen.personal_data_hits("revenue of 422,000,000 EUR"), [])
 
 
-class KnownDefects(unittest.TestCase):
-    """Pinned so a fix flips them (expectedFailure fails on an unexpected success)."""
+class Guards(unittest.TestCase):
+    def test_a_phone_beside_a_masked_identifier_is_still_hit(self):
+        for text in ("See doi:10.1038/s41586-021-03819-2 or call +48 123 456 789.",
+                     "ISBN 978-3-16-148410-0, orders: (555) 123-4567",
+                     "https://www.nature.com/articles/s41586-021-03819-2?call=+1-202-555-0147",
+                     "https://example.com/contact/+48-123-456-789"):
+            self.assertIn("phone", screen.personal_data_hits(text), text)
 
-    @unittest.expectedFailure
+
+class FixedDefects(unittest.TestCase):
+    """Found by this contract on 21 Dec and fixed in screen.py (fix/screen-ids-and-encoded)."""
+
     def test_p1_a_publisher_article_url_is_no_phone(self):
         self.assertEqual(screen.personal_data_hits("https://www.nature.com/articles/s41586-021-03819-2"), [])
 
-    @unittest.expectedFailure
     def test_p2_a_doi_is_no_phone(self):
         self.assertEqual(screen.personal_data_hits("doi:10.1038/s41586-021-03819-2"), [])
 
-    @unittest.expectedFailure
     def test_p3_a_hyphenated_isbn_is_no_phone(self):
         self.assertEqual(screen.personal_data_hits("ISBN 978-3-16-148410-0"), [])
 
-    @unittest.expectedFailure
     def test_p4_a_percent_encoded_phone_in_a_query_is_hit(self):
         # a MISS (personal data would be published): the screen reads the URL as written, and %20 is no separator to it
         self.assertIn("phone", screen.personal_data_hits("https://example.com/form?ref=+48%20820%20416%20130"))
+
+
+class GateFix(unittest.TestCase):
+    """trilix's gate of #88 at 2d29358 (FIX, nuntius da1b4655): the masks of P1-P3 must not cover a phone number, and P4's
+    decoding must cover more than %20. Every number here is fake."""
+
+    def test_f1_a_label_before_phone_digits_is_no_isbn(self):  # 8204161300 fails the ISBN-10 check digit
+        self.assertIn("phone", screen.personal_data_hits("ISBN: 820 416 130 0"))
+
+    def test_f1_a_phone_right_after_an_isbn_is_hit(self):  # pre-existing on main, fixed by the exact-ISBN rule
+        self.assertIn("phone", screen.personal_data_hits("ISBN 978-3-16-148410-0 820 416 130"))
+
+    def test_f1_valid_isbns_are_still_no_phone(self):
+        for text in ("ISBN 978-3-16-148410-0", "isbn=9783161484100", "ISBN-10: 0-306-40615-2", "ISBN 0 306 40615 2"):
+            self.assertEqual(screen.personal_data_hits(text), [], text)
+
+    def test_f1_thirteen_digits_failing_the_check_are_screened(self):  # mutant S2
+        self.assertIn("phone", screen.personal_data_hits("ISBN 978-3-16-148410-1"))
+
+    def test_f1_a_phone_right_after_an_isbn_10_is_hit(self):  # mutant S3: the mask ends where the ISBN ends
+        self.assertIn("phone", screen.personal_data_hits("ISBN 0-306-40615-2 820 416 130"))
+
+    def test_f2_a_phone_shaped_article_id_is_not_masked(self):  # mutant S6
+        self.assertIn("phone", screen.personal_data_hits("https://example.com/u/tel4882-820-416-130"))
+
+    def test_f2_two_digits_after_letters_is_no_article_id(self):  # mutant S7: not phone-shaped, still no article id
+        self.assertIn("phone", screen.personal_data_hits("https://example.com/p/ab12-34567-8901"))
+
+    def test_f2_a_doi_with_a_phone_run_is_not_masked(self):
+        self.assertIn("phone", screen.personal_data_hits("see 10.1234/48820416130 for details"))
+
+    def test_f2_a_doi_with_phone_shaped_hyphen_groups_is_not_masked(self):
+        self.assertIn("phone", screen.personal_data_hits("see 10.1234/48-820-416-130 for details"))
+
+    def test_f2_a_path_word_glued_to_a_phone_is_no_article_id(self):
+        self.assertIn("phone", screen.personal_data_hits("https://example.com/u/tel48-820-416-130"))
+
+    def test_f2_real_ids_are_still_no_phone(self):
+        for text in ("doi:10.1038/s41586-021-03819-2", "https://www.nature.com/articles/s41586-021-03819-2",
+                     "https://doi.org/10.1016/j.cell.2020.01.001", "https://arxiv.org/abs/2604.22069"):
+            self.assertEqual(screen.personal_data_hits(text), [], text)
+
+    def test_f3_a_form_encoded_phone_is_hit(self):
+        self.assertIn("phone", screen.personal_data_hits("https://example.com/c?tel=%2B48+820+416+130"))
+
+    def test_f3_a_double_encoded_phone_is_hit(self):
+        self.assertIn("phone", screen.personal_data_hits("https://example.com/c?tel=%252B48%2520820%2520416%2520130"))
+
+    def test_f3_a_triple_encoded_phone_is_hit(self):
+        self.assertIn("phone", screen.personal_data_hits("https://example.com/c?tel=%25252B48%252520820%252520416%252520130"))
 
 
 if __name__ == "__main__":

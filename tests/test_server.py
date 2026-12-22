@@ -60,7 +60,8 @@ class ServerTest(unittest.TestCase):
         known = {m["id"]: m for m in MODELS}
         cls.worker = Worker(cls.store, client, keystore, check, lambda ids: [known[i] for i in ids], PRICES, private_mode=True)
         cls.worker.start()
-        cls.cfg = {"store": cls.store, "worker": cls.worker, "models_cfg": MODELS, "prices": PRICES, "ledger": ledger, "keystore": keystore, "private_mode": True, "version": "test"}
+        cls.cfg = {"store": cls.store, "worker": cls.worker, "models_cfg": MODELS, "prices": PRICES, "ledger": ledger, "keystore": keystore, "private_mode": True, "version": "test",
+                   "rate_per_minute": 100000}  # one server for the class: the service's 30 a minute flakes on a fast runner
         cls.httpd = ThreadingHTTPServer(("127.0.0.1", 0), make_handler(cls.cfg))
         cls.port = cls.httpd.server_address[1]
         threading.Thread(target=cls.httpd.serve_forever, daemon=True).start()
