@@ -130,10 +130,16 @@ class Numbers(unittest.TestCase):
         self.assertEqual(out["condition_check"]["derived"], [{"number": "3x", "op": "ratio"}])
 
     def test_sum(self):
-        out = decide("The team has 12 engineers and 8 designers.", "The team has 20 people.",
-                     "The team has 12 engineers and 8 designers")
+        out = decide("The team has 12 engineers in Paris and 8 engineers in Rome.", "The team has 20 engineers.",
+                     "The team has 12 engineers in Paris and 8 engineers in Rome")
         self.assertEqual(out["finding"], "judged-supports")
         self.assertEqual(out["condition_check"]["derived"], [{"number": "20", "op": "sum"}])
+
+    def test_a_sum_of_two_counted_things_is_unbacked(self):  # W3 gate F21 floor: changed, 20 people was a sum before
+        out = decide("The team has 12 engineers and 8 designers.", "The team has 20 people.",
+                     "The team has 12 engineers and 8 designers")
+        self.assertEqual(out["finding"], js.PARTLY)
+        self.assertEqual(out["condition_check"]["unbacked"], ["20"])
 
     def test_percent_change_needs_percent_unit(self):
         out = decide("Sales rose from 200 units in 2024 to 250 units in 2025.", "Sales rose by 25 units in 2025.",
@@ -337,6 +343,61 @@ class W1GateF10F11Carry(unittest.TestCase):
                      "thousands of users signed up")
         self.assertEqual(out["finding"], "judged-supports")
         self.assertEqual(out["condition_check"]["dropped"], [])
+
+
+class W3GateF21DerivedOperands(unittest.TestCase):
+    """trilix's gate of #90 at d2d21bb (FIX, F21): _derived took any two numbers of the quoted sentences, so a wrong claim
+    number passed whenever an unrelated sum, difference or percent change equalled it. (a) The two operands count the same
+    thing: when each has a counted noun (the word after it, outside units and scales) they match, and for a sum or a
+    difference the claim number's noun matches them when it has one. (b) A sum never adds the two ends of a range or a
+    from-to change; difference, percent change and ratio over them stay."""
+
+    def assertUnbacked(self, page, statement, phrase, number):
+        out = decide(page, statement, phrase)
+        self.assertEqual(out["finding"], js.PARTLY, out["condition_check"])
+        self.assertEqual(out["condition_check"]["unbacked"], [number])
+        self.assertEqual(out["condition_check"]["derived"], [])
+
+    def test_the_ends_of_a_change_are_not_summed(self):  # (b)
+        self.assertUnbacked("Revenue rose from $40m to $50m.", "Revenue was $90m.", "Revenue rose from $40m to $50m", "$90m")
+
+    def test_the_ends_of_a_range_are_not_summed(self):  # (b)
+        self.assertUnbacked("The team has between 5 and 10 engineers.", "The team has 15 engineers.",
+                            "The team has between 5 and 10 engineers", "15")
+
+    def test_a_difference_of_two_counted_things_is_unbacked(self):  # (a)
+        self.assertUnbacked("The team has 12 engineers and 5 designers.", "The team has 7 engineers.",
+                            "The team has 12 engineers and 5 designers", "7")
+
+    def test_a_sum_of_two_counted_things_is_unbacked(self):  # (a)
+        self.assertUnbacked("The team has 12 engineers and 5 designers.", "The team has 17 engineers.",
+                            "The team has 12 engineers and 5 designers", "17")
+
+    def test_a_percent_change_between_two_counted_things_is_unbacked(self):  # (a)
+        self.assertUnbacked("The team has 12 engineers and 5 designers.", "Headcount grew 140%.",
+                            "The team has 12 engineers and 5 designers", "140%")
+
+    def test_the_claim_noun_must_match_for_a_sum(self):  # (a), claim side
+        self.assertUnbacked("The office has 12 engineers in Paris and 5 engineers in Rome.", "The office has 17 desks.",
+                            "The office has 12 engineers in Paris and 5 engineers in Rome", "17")
+
+    def test_a_sum_of_the_same_counted_thing_stands(self):
+        out = decide("The team has 12 engineers in Paris and 5 engineers in Rome.", "The team has 17 engineers.",
+                     "The team has 12 engineers in Paris and 5 engineers in Rome")
+        self.assertEqual(out["finding"], "judged-supports")
+        self.assertEqual(out["condition_check"]["derived"], [{"number": "17", "op": "sum"}])
+
+    def test_difference_and_percent_change_over_a_change_stand(self):  # (b) leaves these
+        for statement, number, op in (("Revenue grew by $10m.", "$10m", "difference"),
+                                      ("Revenue grew 25%.", "25%", "percent-change")):
+            out = decide("Revenue rose from $40m to $50m.", statement, "Revenue rose from $40m to $50m")
+            self.assertEqual(out["finding"], "judged-supports", statement)
+            self.assertEqual(out["condition_check"]["derived"], [{"number": number, "op": op}], statement)
+
+    def test_a_ratio_over_a_change_of_one_counted_thing_stands(self):
+        out = decide("Output went from 20 units to 60 units.", "Output grew 3x.", "Output went from 20 units to 60 units")
+        self.assertEqual(out["finding"], "judged-supports")
+        self.assertEqual(out["condition_check"]["derived"], [{"number": "3x", "op": "ratio"}])
 
 
 class Scope(unittest.TestCase):
