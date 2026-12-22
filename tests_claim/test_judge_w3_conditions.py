@@ -316,6 +316,16 @@ class W1GateF10F11Carry(unittest.TestCase):
         self.assertEqual(out["finding"], js.PARTLY)
         self.assertEqual(out["condition_check"]["dropped"], ["range"])
 
+    def test_a_mixed_letter_range_is_a_range(self):  # W1's sixth gate, F17, read through cmq._all_numbers
+        out = decide("Revenue is $500m-$1bn this year.", "The company makes $500m.", "Revenue is $500m-$1bn this year")
+        self.assertEqual(out["finding"], js.PARTLY)
+        self.assertEqual(out["condition_check"]["dropped"], ["range"])
+
+    def test_a_dropped_vague_range_is_a_dropped_range(self):  # W1's sixth gate, F19
+        out = decide("It has some to many users today.", "The product has many users.", "It has some to many users today")
+        self.assertEqual(out["finding"], js.PARTLY)
+        self.assertEqual(out["condition_check"]["dropped"], ["range"])
+
     def test_the_scale_kept_in_the_statement_stands(self):
         out = decide("Oodles of thousands of users signed up.", "Oodles of thousands of people joined.",
                      "thousands of users signed up")
