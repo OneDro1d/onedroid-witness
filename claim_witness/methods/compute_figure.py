@@ -153,7 +153,11 @@ def run(params, evidence):
             places = params["significant"] - 1 - (stated.adjusted() if stated != 0 else 0)
         else:
             places = written
-        if stated != 0:  # external F2 (1.2.0): never coarser than the stated number's last non-zero digit
+        # external F2 (1.2.0): never coarser than the stated number's written digits. Zeros after the point are written
+        # digits ("28.0" is read at tenths, trilix F2b); only an integer's trailing zeros may be read coarser ("13,000").
+        if written > 0:
+            places = max(places, written)
+        elif stated != 0:
             places = max(places, -stated.normalize().as_tuple().exponent)
         half = decimal.Decimal(5).scaleb(-places - 1)
         matches = abs(value - stated) <= half
