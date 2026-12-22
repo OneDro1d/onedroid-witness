@@ -3442,7 +3442,18 @@ Secret) is loom-armarium's.
      engineers and 5 designers" backs neither 7 engineers, 17 engineers nor 140%, while "12 engineers in Paris and 5
      engineers in Rome" still backs 17 engineers. Changed behaviour, on the strict side (trilix's floor: operands that count
      different things back nothing): "12 engineers and 8 designers" no longer backs "20 people" by a sum. Tests (RED first,
-     0046416): `tests_claim/test_judge_w3_conditions.py`.
+     0046416): `tests_claim/test_judge_w3_conditions.py`. (10) trilix's PASS of #90 at c25b31a (SHOULD-FIX F22; RED
+     1f0a67e): amounts of different things with no counted noun still combined ("$40m in sales and $10m in profit" backed
+     $50m in sales). An amount's label is the lower-case noun after "in" right after it ("$40m in sales" -> sale), else the
+     noun right before "of", "was", "were", "is", "are", "reached" or "at" before it ("revenue of $40m", "profit was $10m",
+     "the add-on at $10"); plural folded; a function word or a pronoun is none ("it was $40m"), and so is a year or a
+     capitalised word after "in" ("$40m in 2024", "$40m in Europe"). Two operands that both have a label and differ are
+     not the same thing, as two counted nouns that differ (9); one label alone refuses nothing. So "$40m in sales and $10m
+     in profit" backs neither $50m nor $30m, while "$40m in 2024 and $50m in 2025" still backs 25% and $10m, and "$40m in
+     Europe and $10m in Asia" still backs $50m. An auxiliary verb after a number (is, are, was, were, be, been, has, have,
+     had) is no counted noun either ("$10m were reported"). Limits, accepted: a label is read only in these two shapes, so
+     "$40m from sales" carries none, the word read is the one right before the linking word ("sales this year reached $40m"
+     -> year), and a lower-case place after "in" ("in town") reads as a label (strict side).
 
 276. **A public batch settles on its public chain; lab-qbft is asked again behind it (trilix, 21 Dec 2026, after the
      lab-qbft outage).** At ~17:03Z the homelab restarted and one of the three lab-qbft nodes lost its peers; the notary's

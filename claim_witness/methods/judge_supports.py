@@ -1143,19 +1143,43 @@ COUNTED_AFTER = re.compile(r"\s*(?:(?:thousand|million|billion|trillion|bn|mn|m|
                            re.IGNORECASE)
 NOT_COUNTED = frozenset((
     "and or but to from in on at by for of per than the a an with between versus vs over under this that its their "
-    "percent cent point points times fold").split())
+    "percent cent point points times fold "
+    "is are was were be been has have had").split())  # F22: an auxiliary verb after a number is no counted thing ("$10m were")
+# W3 gate F22: an amount's label, the noun after "in" right after it (lower case: a year or a capitalised place is none) or
+# the noun right before a linking word before it; a function word or a pronoun there is none ("it was $40m")
+LABEL_AFTER = re.compile(r"\s*(?:(?:thousand|million|billion|trillion|bn|mn|m|k)(?![A-Za-z])\s*)?in\s+([a-z][a-z'-]*)")
+LABEL_BEFORE = re.compile(r"([A-Za-z][A-Za-z'-]*)\s+(?:of|was|were|is|are|reached|at)\s+$")
+NO_LABEL = NOT_COUNTED | frozenset("it they he she we you which who there these those what".split())
+
+
+def _fold(w):
+    return w[:-1] if w.endswith("s") and not w.endswith("ss") and len(w) > 3 else w
 
 
 def _counted(text, entry):
     """F21: the noun a number counts ("12 engineers" -> "engineer", "$5 million users" -> "user"), plural folded, or None
-    when the next word is a function word, a unit word, or no word ("from $40m to", "86.8% and", "$50m.")."""
+    when the next word is a function word, a unit word, an auxiliary verb (F22), or no word ("from $40m to", "86.8% and",
+    "$50m.", "$10m were")."""
     m = COUNTED_AFTER.match(text, entry[0] + len(entry[1]))
     if not m:
         return None
     w = m.group(1).lower()
     if w in NOT_COUNTED:
         return None
-    return w[:-1] if w.endswith("s") and not w.endswith("ss") and len(w) > 3 else w
+    return _fold(w)
+
+
+def _label(text, entry):
+    """F22: what an amount is of, plural folded: "$40m in sales" -> "sale", "revenue of $40m" / "profit was $10m" / "the
+    add-on at $10" -> "revenue" / "profit" / "add-on"; None for "$40m in 2024", "$40m in Europe", "it was $40m", "and $10m".
+    The word after "in" is read first."""
+    m = LABEL_AFTER.match(text, entry[0] + len(entry[1]))
+    if m and m.group(1) not in NO_LABEL:
+        return _fold(m.group(1))
+    m = LABEL_BEFORE.search(text, max(0, entry[0] - 80), entry[0])
+    if m and m.group(1).lower() not in NO_LABEL:
+        return _fold(m.group(1).lower())
+    return None
 
 
 def _derived(value, half, unit, approx, have, noun=None, pair_ends=frozenset()):
@@ -1164,9 +1188,12 @@ def _derived(value, half, unit, approx, have, noun=None, pair_ends=frozenset()):
     and a percent change are sizes: a signed claim number (W1 gate F1) is compared by its absolute value. W3 gate F21:
     (a) the two operands count the same thing (their nouns match when both have one; never one number with itself), and
     for a sum or a difference the claim's noun matches theirs when it has one; (b) a sum never adds the two ends of a range
-    or a from-to change (pair_ends: {frozenset of two keys}), while difference, percent change and ratio over them stay."""
+    or a from-to change (pair_ends: {frozenset of two keys}), while difference, percent change and ratio over them stay.
+    W3 gate F22: an entry may carry a fifth item, its label (_label); two labelled operands with different labels are not
+    the same thing either."""
     def same_thing(a, b):
-        return a[3] != b[3] and not (a[2] and b[2] and a[2] != b[2])
+        la, lb = (a[4] if len(a) > 4 else None), (b[4] if len(b) > 4 else None)
+        return a[3] != b[3] and not (a[2] and b[2] and a[2] != b[2]) and not (la and lb and la != lb)
 
     def claim_counts(a, b):
         return not noun or all(n is None or n == noun for n in (a[2], b[2]))
@@ -1228,7 +1255,7 @@ def condition_check(statement, runs, items):
     for ci, (_, _, _, ctx) in enumerate(contexts):
         raw = cmq._all_numbers(ctx)
         pair_ends |= {frozenset(((ci, lo[0]), (ci, hi[0]))) for lo, hi, _ in cmq._pairs(ctx, raw)}
-        have += [(e[2], e[4], _counted(ctx, e), (ci, e[0])) for e in cmq._carry_range_units(ctx, raw)]
+        have += [(e[2], e[4], _counted(ctx, e), (ci, e[0]), _label(ctx, e)) for e in cmq._carry_range_units(ctx, raw)]
     unbacked, derived = [], []
     # a number inside a name is the name's, and one inside a fact already not shown is uncovered already
     spans = [(a, b) for a, b, _ in cmq._names(st)] + uncovered_spans(runs)
