@@ -29,6 +29,9 @@ or at . ! ? followed by a space or the end of the text.
   year or a bare number before a currency written in front of the next is no pair; a carried scale may not reach the high
   end. F11 "scores of" is vague, and a floor: a quantity phrase with a scale at or right before the quote must keep its
   scale in the claim, else the condition "scale" is dropped (_scale_drops).
+- trilix's gate of 3ef3983: F12 "from a to b" is a change only after a change verb (CHANGE_VERBS), else a range; F13 letters
+  the reader left after the low end do not break a pair when the high end carries the same; F14 a year is a 1900-2099 after
+  a year word (YEAR_BEFORE); F15 no front-currency guard; F16 "a few to several thousand" is one vague phrase.
 Finding, the first that applies: quote-absent, number-absent, negation-differs, condition-dropped, subject-missing,
 claim-rounded, claim-matches. A quote found more than once is compared at each occurrence and the most favourable finding
 is kept (FAVOUR; ties: the earliest), with detail.occurrences. detail is scalars only, as the signer requires (schemas._detail): counts, offsets into the source
@@ -70,7 +73,18 @@ PAIR_SEP = re.compile(r"\s?[-\u2013]\s?|\s+to\s+", re.IGNORECASE)
 BETWEEN_SEP = re.compile(r"\s?[-\u2013]\s?|\s+(?:to|and)\s+", re.IGNORECASE)
 BETWEEN_BEFORE = re.compile(r"\bbetween\s+$", re.IGNORECASE)
 SCALE_WORDS = ("thousand", "million", "billion", "trillion")  # F11 floor
-RANGE_WORDS = frozenset(("range", "ranges", "ranged", "ranging", "vary", "varies", "varied", "varying"))
+# F14: a 1900-2099 number is a year after one of these words
+YEAR_BEFORE = frozenset(("in", "since", "from", "by", "until", "till", "during", "through", "before", "after"))
+# F12: "from a to b" is a change after one of these, within the three words before "from"
+CHANGE_VERBS = frozenset((
+    "rose rise rises rising risen fell fall falls falling fallen grew grow grows growing grown went go goes going gone "
+    "increased increase increases increasing decreased decrease decreases decreasing climbed climb climbs climbing "
+    "dropped drop drops dropping jumped jump jumps jumping cut cuts cutting declined decline declines declining "
+    "moved move moves moving shrank shrink shrinks shrinking shrunk surged surge surges surging soared soar soars soaring "
+    "slipped slip slips slipping slid slide slides sliding expanded expand expands expanding improved improve improves "
+    "improving changed change changes changing raised raise raises raising lowered lower lowers lowering reduced reduce "
+    "reduces reducing boosted boost boosts boosting doubled tripled halved plunged plunge plunges plunging tumbled "
+    "tumble tumbles tumbling spiked spike spikes spiking").split())
 FAVOUR = ("claim-matches", "claim-rounded", "subject-missing", "condition-dropped", "negation-differs", "number-absent")
 MONTH = re.compile(r"\b(" + "|".join(MONTHS) + r")\b")
 WORD = re.compile(r"(?<![\w.])(?:[A-Za-z][A-Za-z0-9&'-]*|\d+(?:\.\d+)*)")  # 422B is one number, never the name "B"
@@ -106,9 +120,11 @@ FRACTION = (r"(?:a|an|one|two|three|four|five|six|seven|eight|nine|ten)[\s-](?:t
 # trilix's gate of 781af29: F7 a vague quantity is the whole phrase, the vague word with every multiplier attached to it
 # ("hundreds of thousands", "a few hundred", "several thousand"); claim and context agree only on the same phrase (_vague_key)
 VAGUE_MULT = r"(?:hundreds?|thousands?|millions?|billions?|trillions?|dozens?)"
-VAGUE_CORE = "|".join(re.escape(p) for p in VAGUE if p != "tens of") + r"|tens(?=\sof\s)|scores(?=\sof\s)"  # F11
-VAGUE_RE = re.compile(r"(?<![\w-])(" + FRACTION + "|(?:" + VAGUE_CORE + r")(?:\s(?:of\s)?" + VAGUE_MULT + r")*)(?![\w-])",
-                      re.IGNORECASE)
+VAGUE_CORE = ("|".join(re.escape(p) for p in VAGUE if p != "tens of")
+              + r"|tens(?=\s(?:of|to)\s)|scores(?=\s(?:of|to)\s)")  # F11; F16: "tens to hundreds"
+# F16: a vague range ("a few to several thousand", "tens to hundreds of thousands") is one phrase
+VAGUE_RE = re.compile(r"(?<![\w-])(" + FRACTION + "|(?:" + VAGUE_CORE + r")(?:\sto\s(?:" + VAGUE_CORE + r"))?"
+                      r"(?:\s(?:of\s)?" + VAGUE_MULT + r")*)(?![\w-])", re.IGNORECASE)
 SINGULAR = {w + "s": w for w in ("hundred", "thousand", "million", "billion", "trillion", "dozen")}
 VAGUE_WORDS = frozenset(w for p in VAGUE for w in p.split() if w not in ("a", "of")) | {"scores"}
 LETTERS = re.compile(r"[A-Za-z]+")
@@ -257,36 +273,50 @@ def _entry_scale(text, entry):
     return max((MULTIPLIERS.get(w, 0) for w in entry[1].lower().replace("-", " ").split()), default=0)
 
 
-def _year(entry):
-    """A bare four-digit number from 1900 to 2099, as written (no unit, scale, comma or decimals)."""
-    return re.fullmatch(r"(?:19|20)\d\d", entry[1]) is not None
+def _year(entry, text=None):
+    """A bare four-digit number from 1900 to 2099, as written (no unit, scale, comma or decimals). F14: with text, only one
+    written after a year word (YEAR_BEFORE: in, since, from, by ...) counts, so a count such as "1999 users" is no year."""
+    if re.fullmatch(r"(?:19|20)\d\d", entry[1]) is None:
+        return False
+    if text is None:
+        return True
+    before = text[:entry[0]].split()[-1:]
+    return bool(before) and before[0].lower() in YEAR_BEFORE
+
+
+def _change_verb_before(text, pos):
+    """F12: a change verb (CHANGE_VERBS) among the three words before "from" at the end of text[:pos]."""
+    words = [w.lower().strip(",;:") for w in text[:pos].split()]
+    return bool(words) and words[-1] == "from" and any(w in CHANGE_VERBS for w in words[-4:-1])
 
 
 def _pairs(text, have):
     """F10: [(low, high, is_range)] for each two numbers already read (have: digits or words, each with its own unit, scale
     and currency) written next to each other as a-b or a - b (hyphen or en dash), a to b, or between a and b (and, -, to).
-    Never inside an ISO date or a longer hyphenated run. F3b: "from a to b" with no range word before it is a change, not
-    a range (is_range False); its units carry all the same."""
+    Never inside an ISO date or a longer hyphenated run. F12: "from a to b" after a change verb is a change, not a range
+    (is_range False); its units carry all the same."""
     out = []
     ordered = sorted(have, key=lambda e: e[0])
     for lo, hi in zip(ordered, ordered[1:]):
         lo_end, hi_end = lo[0] + len(lo[1]), hi[0] + len(hi[1])
         between = BETWEEN_BEFORE.search(text, 0, lo[0]) is not None
-        if not (BETWEEN_SEP if between else PAIR_SEP).fullmatch(text[lo_end:hi[0]]):
+        gap = text[lo_end:hi[0]]
+        # F13: letters the reader left after the low end ("m" of "EUR 5m") are skipped when the high end carries the same
+        left = re.match(r"[A-Za-z]{1,2}(?![A-Za-z])", gap)
+        if left and text[hi_end:hi_end + len(left.group(0))] == left.group(0) \
+                and not text[hi_end + len(left.group(0)):hi_end + len(left.group(0)) + 1].isalnum():
+            gap = gap[len(left.group(0)):]
+        if not (BETWEEN_SEP if between else PAIR_SEP).fullmatch(gap):
             continue
         if lo[0] and (text[lo[0] - 1].isalnum() or text[lo[0] - 1] in ".-\u2013"):
             continue
         if re.match(r"[-\u2013.]?\d", text[hi_end:hi_end + 2]):
             continue
-        # no pair: a bare number before a currency written in front of the next ("in 2025 to $4,000 million"), or a bare
-        # year before anything but a year ("2025 to 4,000 million")
-        if lo[4] == "" and hi[4] in CODES and not hi[1][:1].isdigit():
+        # no pair: a year (after in, since, by ... F14) before anything but a year ("in 2025 to $4,000 million")
+        if _year(lo, text) and not _year(hi):
             continue
-        if _year(lo) and not _year(hi):
-            continue
-        before = text[:lo[0]].split()[-2:]
-        change = (not between and "to" in text[lo_end:hi[0]].lower() and before and before[-1].lower() == "from"
-                  and not (len(before) == 2 and before[0].lower().strip(",;:") in RANGE_WORDS))
+        # F12: "from a to b" is a change only after a change verb ("rose from", "went up from"); else it is a range
+        change = not between and "to" in gap.lower() and _change_verb_before(text, lo[0])
         out.append((lo, hi, not change))
     return out
 
@@ -350,8 +380,8 @@ def units_agree(a, b):
 
 def _ranges(text):
     """[(start, low, high)] of the ranges in text (F3), as Decimals, each end at its own scale and the low end at the high
-    end's when it has none (F8, F10). F3b: a range is written low to high, and "from a to b" is a change ("rose from 100 to
-    300"), a range only after a range word ("range from 10 to 12", "varies from 2 to 5")."""
+    end's when it has none (F8, F10). F3b: a range is written low to high. F12: "from a to b" is a change only after a
+    change verb ("rose from 100 to 300"), and a range after any other word ("has from 5 to 10", "range from 10 to 12")."""
     out = []
     for lo, hi, is_range in _pairs(text, _all_numbers(text)):
         carry = _pair_carry(text, lo, hi)

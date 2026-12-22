@@ -75,8 +75,10 @@ class F10RangeAfterUnits(unittest.TestCase):
         self.assertEqual(r.finding, "condition-dropped")
         self.assertEqual(dropped(r), (1, "range"))
 
-    def test_a_bare_number_before_a_written_currency_is_no_pair(self):
-        self.assertEqual(run("Cut 3 seats", "seats", "Cut 3 to $10 seats.").finding, "claim-matches")
+    def test_a_bare_number_before_a_written_currency_pairs(self):  # F15 (gate of 3ef3983) removed the guard
+        r = run("Cut 3 seats", "seats", "Cut 3 to $10 seats.")
+        self.assertEqual(r.finding, "condition-dropped")
+        self.assertEqual(dropped(r), (1, "range"))
 
     def test_a_scale_that_reaches_the_high_end_does_not_carry(self):  # "twenty to two hundred" keeps 20
         r = run("It has twenty users", "users", "It has twenty to two hundred users.")
