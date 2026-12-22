@@ -62,6 +62,15 @@ class F1JUnitDeclaredTotals(unittest.TestCase):
         no_skip_count = CONSISTENT_WITH_SKIPPED.replace(b'tests="3"', b'tests="2"')
         self.assertEqual(log(no_skip_count).finding, "tests-passed")
 
+    def test_declared_errors_count_as_failures_too(self):  # mutant: errors ignored
+        r = log(b'<testsuite name="s" tests="1" failures="0" errors="1"><testcase classname="a" name="one"/></testsuite>')
+        self.assertEqual((r.finding, r.detail["declared_failures"]), ("tests-failed", 1))
+
+    def test_an_inner_suite_is_compared_when_the_root_declares_nothing(self):  # mutant: root suite only
+        r = log(b'<testsuites><testsuite name="s" tests="528" failures="6"><testcase classname="a" name="one"/>'
+                b'</testsuite></testsuites>')
+        self.assertEqual((r.finding, r.detail["declared_failures"]), ("tests-failed", 6))
+
     def test_a_file_without_totals_is_read_as_before(self):
         self.assertEqual(log(NO_TOTALS).finding, "tests-passed")
 
