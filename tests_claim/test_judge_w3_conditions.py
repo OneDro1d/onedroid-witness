@@ -326,6 +326,12 @@ class W1GateF10F11Carry(unittest.TestCase):
         self.assertEqual(out["finding"], js.PARTLY)
         self.assertEqual(out["condition_check"]["dropped"], ["range"])
 
+    def test_a_noun_spelled_like_a_change_verb_keeps_a_range(self):  # W1's seventh gate, F20, read through cmq._pairs
+        out = decide("The rose garden has from 5 to 10 beds.", "The rose garden has 10 beds.",
+                     "The rose garden has from 5 to 10 beds")
+        self.assertEqual(out["finding"], js.PARTLY)
+        self.assertEqual(out["condition_check"]["dropped"], ["range"])
+
     def test_the_scale_kept_in_the_statement_stands(self):
         out = decide("Oodles of thousands of users signed up.", "Oodles of thousands of people joined.",
                      "thousands of users signed up")
