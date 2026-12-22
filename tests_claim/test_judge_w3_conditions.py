@@ -227,6 +227,45 @@ class W1GateF6F5Carry(unittest.TestCase):
         self.assertEqual(out["condition_check"]["unbacked"], [])
 
 
+class W1GateF7F9Carry(unittest.TestCase):
+    """W1's third gate (trilix FAIL 3e15d75b on 781af29, fixed 7574949) read the same way here: a quantity word with no value
+    is the whole phrase with its multipliers, backed only by the same phrase (F7); a range's scale after its high end scales
+    the range in the contexts and in the statement (F8) and carries to a bare low end, replacing its reading (F9)."""
+
+    def test_hundreds_is_not_backed_by_hundreds_of_thousands(self):
+        out = decide("Hundreds of thousands of users signed up.", "Hundreds of users signed up.", "users signed up")
+        self.assertEqual(out["finding"], js.PARTLY)
+        self.assertEqual(out["condition_check"]["unbacked"], ["Hundreds"])
+
+    def test_several_thousand_is_not_backed_by_several_hundred(self):
+        out = decide("Several hundred users signed up.", "Several thousand users signed up.", "users signed up")
+        self.assertEqual(out["finding"], js.PARTLY)
+        self.assertEqual(out["condition_check"]["unbacked"], ["Several thousand"])
+
+    def test_the_same_phrase_in_other_words_is_backed(self):
+        out = decide("A couple hundred bugs were fixed.", "A couple of hundred bugs were fixed.", "bugs were fixed")
+        self.assertEqual(out["finding"], "judged-supports")
+        self.assertEqual(out["condition_check"]["unbacked"], [])
+
+    def test_a_restated_range_with_a_scale_is_kept(self):
+        out = decide("The app has 5-10 million users worldwide.", "Between 5 and 10 million people use the app.",
+                     "has 5-10 million users worldwide")
+        self.assertEqual(out["finding"], "judged-supports")
+        self.assertEqual(out["condition_check"]["dropped"], [])
+        self.assertEqual(out["condition_check"]["unbacked"], [])
+
+    def test_the_low_end_keeps_the_high_end_scale(self):
+        out = decide("It has 5-10 million users.", "It has 5 million users.", "5-10 million")
+        self.assertEqual(out["finding"], js.PARTLY)
+        self.assertEqual(out["condition_check"]["dropped"], ["range"])
+        self.assertEqual(out["condition_check"]["unbacked"], [])
+
+    def test_a_carried_scale_replaces_the_bare_low_end(self):
+        out = decide("It has 5-10 million users.", "It has 5 users.", "5-10 million")
+        self.assertEqual(out["finding"], js.PARTLY)
+        self.assertEqual(out["condition_check"]["unbacked"], ["5"])
+
+
 class Scope(unittest.TestCase):
     def test_without_second_question_nothing_changes(self):
         out = decide("The Pro plan includes up to 5 seats.", "The Pro plan includes 5 seats.", "includes up to 5 seats",
