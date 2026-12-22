@@ -50,7 +50,9 @@ from .result import Result
 #         a negative base a is unreadable (trilix's gate of #79)
 # 1.33.0: claim.matches-quote 1.0.0 (D13 W1): the claim's numbers, dates, names, negation and listed conditions against the
 #         sentence that holds its quote, by code (claim_matches_quote.py)
-LIBRARY_VERSION = "1.33.0"
+# 1.34.0: judge.supports 1.18.0 (D13 W3): under the second question a support also needs every condition of the quoted
+#         sentences kept and every claim number found in them or derived from them (condition_check); else partly-supported
+LIBRARY_VERSION = "1.34.0"
 POSITIVE, NEGATIVE, NEUTRAL = "positive", "negative", "neutral"
 HEX_COMMIT = re.compile(r"^[0-9a-f]{7,40}$")
 MAX_QUOTE = 4000

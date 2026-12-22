@@ -266,6 +266,8 @@ def _f(text, *quotes):
 
 _SQ_SHIPS = JUDGE_PAGE + "\nEvery order ships in 3 days."
 # judge.supports 1.2.0 (library 1.11.0, brief-gaps W1): the second question. (statement, assertion, items, outputs, require)
+_W3_SEATS = "The Pro plan includes up to 5 seats."
+_W3_SCORES = "Model A scores 86.8% and Model B scores 58.5%."
 JUDGE_SQ_CASES = [
     # W1.1: three facts, two shown -> judged-partly-supported, the third uncovered
     (JUDGE_SQ_STATEMENT, True, [{"visible": JUDGE_PAGE, "hidden": []}],
@@ -292,6 +294,14 @@ JUDGE_SQ_CASES = [
     (JUDGE_SQ_STATEMENT, True, [{"visible": JUDGE_PAGE, "hidden": []}],
      [_ans("judged-supports", [_q(JUDGE_PAGE, "two-year warranty")]),
       _facts_ans("judged-supports", [_q(JUDGE_PAGE, "two-year warranty")], [_f("is made in Poland")])], 1),
+    # judge.supports 1.18.0 (D13 W3, README 275): a condition of the quoted sentence dropped -> judged-partly-supported
+    ("The Pro plan includes 5 seats.", True, [{"visible": _W3_SEATS, "hidden": []}],
+     [_facts_ans("judged-supports", [_q(_W3_SEATS, "includes up to 5 seats")],
+                 [_f("The Pro plan includes 5 seats.", _q(_W3_SEATS, "includes up to 5 seats"))])], 1),
+    # 1.18.0: a figure derived from the quoted ones (86.8 - 58.5, "nearly" 30) -> the support stands, derived recorded
+    ("Model A beats Model B by nearly 30 points.", True, [{"visible": _W3_SCORES, "hidden": []}],
+     [_facts_ans("judged-supports", [_q(_W3_SCORES, _W3_SCORES[:-1])],
+                 [_f("Model A beats Model B by nearly 30 points.", _q(_W3_SCORES, _W3_SCORES[:-1]))])], 1),
 ]
 
 
@@ -487,6 +497,8 @@ def _judge_vectors():
              "outcome": record.outcome_for(methods.finding_class("judge.supports", d["finding"]), a)}
         if sq:
             c.update(second_question=True, uncovered=d["uncovered"])
+        if "condition_check" in d:  # 1.18.0 (D13 W3)
+            c["condition_check"] = d["condition_check"]
         if chk is _SKIP:
             c["check_skipped"] = True
         elif chk is _DEADLINE:
@@ -630,6 +642,8 @@ def _check_judge(doc, lib, expect, outcome_for_verify):
                    "outcome": outcome_for(fclass, c["assertion"])}
             if c.get("second_question"):
                 got["uncovered"] = d["uncovered"]
+            if "condition_check" in c or "condition_check" in d:  # 1.18.0 (D13 W3)
+                got["condition_check"] = d.get("condition_check")
             if "exception_check" in c or "exception_check" in d:
                 got["exception_check"] = d.get("exception_check")
             if "cascade" in c or "cascade" in d:  # 1.4.0

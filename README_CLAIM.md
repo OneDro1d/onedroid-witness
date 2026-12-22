@@ -3389,6 +3389,60 @@ Secret) is loom-armarium's.
      (1 credit), in the methods tarball, re-run offline by witness-verify. Decision 273 is #81's (Rekor), so this is 274.
      Tests (RED first, a3957d6): `tests_claim/test_claim_matches_quote.py`; the detail assertions moved from lists to
      scalars after the first GREEN run met the signer's schema.
+275. **judge.supports 1.18.0: under the second question, a support also needs the quoted sentences' conditions kept and
+     the claim's numbers backed, checked by code (library 1.34.0; D13 W3, Michal's "D13 A", Slack
+     C0CDYK0D6KW/1797816709.669759; the Xyntherium lessons page, W3).** A model that answers supports can still have read
+     past an "up to", an "only if" or a "could", or accepted a figure the page never gives. After agreement, when the runs
+     agreed on judged-supports and the second question did not leave it undecided, `condition_check` (code, no model, no
+     charge) reads the CONTEXTS: the sentence or sentences that hold each verified quote of every chat run that answered
+     supports with facts (its finding's quotes and its facts' quotes; decision 274's sentence rule, `claim_matches_quote._context`).
+     Decisions: (1) Opt-in through the second question only (`options.second_question`), which already turns a support with
+     a part not shown into judged-partly-supported with `uncovered`; no new option, so the service, the BFF and the MCP pass
+     nothing new. Without the second question nothing changes and no `condition_check` is given. (2) Conditions: decision
+     274's closed list and keep rule, read over every context, the "range" condition (274 F3, F3b) included; each dropped
+     one is named in the list's own words in `condition_check.dropped` (never source text). (3) Numbers, read as 274 reads
+     them (a sign is part of the value, a currency part of the unit, and units agree when equal or when one side is a bare
+     number and the other one currency; every two of a derivation's units must agree, so EUR 30 and $20 make no $50): each
+     number of the statement (outside names, and outside a fact not shown, which is uncovered already) is backed when a
+     context has it with an agreeing unit, equal or within half a unit of its last written place (274's rule), or when it is
+     DERIVED from two numbers of the contexts: difference (|a - b|; a difference of two percentages may be written without a
+     unit, as points), percent change (|b - a| / a x 100, the claim written with %), ratio (b / a, written with x) or sum
+     (a + b). A difference and a percent change are sizes, so a signed claim number (-3 points, -20%) is compared by its
+     absolute value. A number after an
+     approximate bound (about, nearly, roughly, ~ ...) may be within 10% of the derived value; any other within half a unit.
+     `condition_check.derived` lists [{number, op}]. A number neither found nor derived is unbacked: it joins
+     `condition_check.unbacked` and `uncovered`, as the statement writes it. (4) Any dropped condition or unbacked number
+     makes the support judged-partly-supported (NOT_SUPPORTED); nothing ever moves toward judged-supports. (5) The record
+     carries `judgment.condition_check` {dropped, unbacked, derived} (judgment is a free object, no new record version); the
+     replay (`decide`) gives the same. The prompt bytes are unchanged (the seven files renamed 1.17.0 -> 1.18.0 byte for
+     byte). Limits: a context with many numbers (years, prices) can back a claim number by chance arithmetic, so the check
+     catches a figure the page cannot give, never proves a figure right; a percent change is read both ways (from a to b
+     and from b to a), so 200 and 250 back 25% and 20% alike and the claim's direction (rose, fell) is not checked; only
+     two-number operations are tried; names,
+     negation and dates are decision 274's method, not this check. (6) Numbers are read as decision 274 (9) reads them
+     (W1's second gate, RED 07d792d): a number written in words counts in the statement and in the contexts ("Ten" is 10,
+     "three" backs 3, "twice" is 2x); a quantity word or fraction with no value (several, hundreds, a third ...) is
+     unbacked unless a quoted context has the same words; in a pair a-b the second number's unit carries to the first, so
+     "5%" against "5-10%" drops the range and is not unbacked. (7) And as decision 274 (10) reads them (W1's third gate,
+     RED 714263b): a quantity word is the whole phrase with its multipliers, backed only by the same phrase in a quoted
+     context ("Hundreds" is not backed by "hundreds of thousands"; "a couple of hundred" is by "a couple hundred"); a
+     range's scale after its high end scales it in the contexts and in the statement ("between 5 and 10 million" keeps
+     "5-10 million"), and carries to a bare low end, so "5 million" against "5-10 million" drops the range and "5" is
+     unbacked. (8) And as decision 274 (11) reads them (W1's fourth gate, RED 3c850f5): a range is read with each end's
+     unit and scale ("5 million to 10 million", "$5 to $10"); "scores of" is vague; and a quantity phrase with a scale
+     inside a verified quote or right before it must have that scale in the statement, else the condition "scale" is
+     dropped (each quote's place in its sentence is kept for this, `_context_quotes`). (9) trilix's gate of #90 at d2d21bb
+     (FIX F21; RED 3fd27e3): a derivation's two operands count the same thing. Each number's counted noun is the word after
+     it, past a scale word or a scale letter the reader left ("12 engineers" -> engineer, "5m users" -> user; plural folded;
+     a function or unit word such as to, and, of, percent, points is none). When both operands have one they must match, a
+     number never pairs with itself (or its own carried reading), and for a sum or a difference the statement number's noun
+     must match theirs when it has one; a percent change and a ratio describe the change, so their claim noun is not
+     compared. A sum never adds the two ends of a range or a from-to change (claim_matches_quote._pairs), while difference,
+     percent change and ratio over them stay. So "Revenue rose from $40m to $50m" backs $10m and 25% but not $90m, and "12
+     engineers and 5 designers" backs neither 7 engineers, 17 engineers nor 140%, while "12 engineers in Paris and 5
+     engineers in Rome" still backs 17 engineers. Changed behaviour, on the strict side (trilix's floor: operands that count
+     different things back nothing): "12 engineers and 8 designers" no longer backs "20 people" by a sum. Tests (RED first,
+     0046416): `tests_claim/test_judge_w3_conditions.py`.
 
 276. **A public batch settles on its public chain; lab-qbft is asked again behind it (trilix, 21 Dec 2026, after the
      lab-qbft outage).** At ~17:03Z the homelab restarted and one of the three lab-qbft nodes lost its peers; the notary's

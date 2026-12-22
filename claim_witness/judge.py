@@ -1157,6 +1157,8 @@ class Judge:
         c = js.conclude(prep, runs, count, require, second_question, statement)
         judgment = self._judgment(models_rec, runs, c["agreement"], prep["flags"], prep["input_sha256"], second_question,
                                   c["uncovered"])
+        if c["condition_check"] is not None:  # D13 W3 (1.18.0)
+            judgment["condition_check"] = c["condition_check"]
         if any_decision:
             judgment["questions_sha256"] = js.decision_questions_sha256()
         if fell_through or stopped:  # D122 PR 1b: which models answered, and which failed (ids and notes only); runs lists them all
