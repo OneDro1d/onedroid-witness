@@ -35,6 +35,8 @@ or at . ! ? followed by a space or the end of the text.
 - trilix's gate of ce8479b: F17 m/b/t after digits is a scale with a currency or in a pair beside a currency or scale
   (_letter_scales); F18 the change verb may be six words back in the same clause; F19 many/some end a vague range, and a
   vague range the claim does not hold whole drops "range" (_vague_range_drops).
+- trilix's gate of 3e1a1b8: F20 a CHANGE_VERBS word after a determiner (DETERMINERS), or with a finite verb (FINITE_VERBS)
+  between it and "from", is a noun ("the rose garden has", "drop zones hold"), so "from a to b" stays a range (_noun_use).
 Finding, the first that applies: quote-absent, number-absent, negation-differs, condition-dropped, subject-missing,
 claim-rounded, claim-matches. A quote found more than once is compared at each occurrence and the most favourable finding
 is kept (FAVOUR; ties: the earliest), with detail.occurrences. detail is scalars only, as the signer requires (schemas._detail): counts, offsets into the source
@@ -91,6 +93,13 @@ CHANGE_VERBS = frozenset((
     "improving changed change changes changing raised raise raises raising lowered lower lowers lowering reduced reduce "
     "reduces reducing boosted boost boosts boosting doubled tripled halved plunged plunge plunges plunging tumbled "
     "tumble tumbles tumbling spiked spike spikes spiking").split())
+# F20: a CHANGE_VERBS word after a determiner, or with a finite verb between it and "from", is a noun
+DETERMINERS = frozenset("the a an this that these those its our their his her my your each every".split())
+FINITE_VERBS = frozenset((
+    "has have had is are was were holds hold held contains contain contained offers offer offered spans span spanned "
+    "includes include included covers cover covered serves serve served employs employ employed seats seated takes "
+    "took carries carry carried supports support supported counts lasts lasted weighs weighed measures measured "
+    "sells sold costs runs ran").split())
 FAVOUR = ("claim-matches", "claim-rounded", "subject-missing", "condition-dropped", "negation-differs", "number-absent")
 MONTH = re.compile(r"\b(" + "|".join(MONTHS) + r")\b")
 WORD = re.compile(r"(?<![\w.])(?:[A-Za-z][A-Za-z0-9&'-]*|\d+(?:\.\d+)*)")  # 422B is one number, never the name "B"
@@ -299,12 +308,20 @@ def _change_verb_before(text, pos):
     words = [w.lower() for w in CLAUSE_SPLIT.split(text[:pos])[-1].split()]
     if not words or words[-1] != "from":
         return False
-    for w in reversed(words[-7:-1]):
+    n = len(words)
+    for i in range(n - 2, max(n - 8, -1), -1):
+        w = words[i]
         if w in CLAUSE_STOP:
             return False
-        if w in CHANGE_VERBS:
+        if w in CHANGE_VERBS and not _noun_use(words, i):
             return True
     return False
+
+
+def _noun_use(words, i):
+    """F20: words[i], spelled like a change verb, is a noun ("the rose garden has", "the cut has", "drop zones hold") when
+    the word before it is a determiner (DETERMINERS) or a finite verb (FINITE_VERBS) stands between it and "from"."""
+    return (i > 0 and words[i - 1] in DETERMINERS) or any(w in FINITE_VERBS for w in words[i + 1:-1])
 
 
 def _letter_scales(text, have):
