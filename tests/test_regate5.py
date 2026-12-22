@@ -123,7 +123,8 @@ class _Server(unittest.TestCase):
         cls.worker.start()
         cls.fetcher = DictFetcher(genuine_served())
         cls.cfg = {"store": cls.store, "worker": cls.worker, "models_cfg": MODELS, "prices": PRICES, "ledger": cls.ledger, "keystore": keystore,
-                   "private_mode": cls.PRIVATE, "version": onedroid_witness.__version__, "fetch": cls.fetcher}
+                   "private_mode": cls.PRIVATE, "version": onedroid_witness.__version__, "fetch": cls.fetcher,
+                   "rate_per_minute": 100000}  # one server for the class: the service's 30 a minute flakes on a fast runner
         cls._saved = (request._resolve_once, request._connect_and_get)
         request._resolve_once, request._connect_and_get = cls.fetcher.resolve, cls.fetcher.connect
         cls.httpd = ThreadingHTTPServer(("127.0.0.1", 0), make_handler(cls.cfg))

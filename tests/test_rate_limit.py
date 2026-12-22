@@ -3,7 +3,7 @@
 CI on #88 (run 50954143295) failed tests/test_s1_evidence.E6E7E9Http with 429 "rate limit": the test servers that live for a whole
 class (ServerRules, test_server, test_regate5) share one limiter of RATE_PER_MINUTE requests per address, and a fast runner sends more
 than that within a minute. make_handler now takes cfg["rate_per_minute"]; the service default stays RATE_PER_MINUTE, and the class-wide
-test servers set TEST_RATE_PER_MINUTE."""
+test servers set rate_per_minute 100000."""
 import http.client
 import json
 import pathlib
