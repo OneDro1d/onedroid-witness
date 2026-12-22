@@ -414,6 +414,66 @@ class W3GateF21DerivedOperands(unittest.TestCase):
         self.assertEqual(out["condition_check"]["derived"], [{"number": "3x", "op": "ratio"}])
 
 
+class W3GateF22LabelledOperands(unittest.TestCase):
+    """trilix's PASS of #90 at c25b31a (SHOULD-FIX, F22): two amounts of different things still combined when neither had a
+    counted noun ("$40m in sales and $10m in profit" made $50m in sales). An amount's LABEL is the noun after "in" right
+    after it ("$40m in sales") or the noun right before "of", "was", "were", "is", "are", "reached" or "at" before it
+    ("revenue of $40m", "the add-on at $10"), plural folded. When both operands have a label and they differ, they are not
+    the same thing (as F21's counted nouns). A year or a capitalised place after "in" is no label ("$40m in 2024", "$40m in
+    Europe"), and neither is a function word or a pronoun before ("it was $40m")."""
+
+    def assertUnbacked(self, page, statement, phrase, number):
+        out = decide(page, statement, phrase)
+        self.assertEqual(out["finding"], js.PARTLY, out["condition_check"])
+        self.assertEqual(out["condition_check"]["unbacked"], [number])
+        self.assertEqual(out["condition_check"]["derived"], [])
+
+    def assertDerived(self, page, statement, phrase, number, op):
+        out = decide(page, statement, phrase)
+        self.assertEqual(out["finding"], "judged-supports", out["condition_check"])
+        self.assertEqual(out["condition_check"]["derived"], [{"number": number, "op": op}])
+
+    def test_a_sum_of_two_labelled_things_is_unbacked(self):  # label after: "in <noun>"
+        self.assertUnbacked("The company made $40m in sales and $10m in profit.", "The company made $50m in sales.",
+                            "The company made $40m in sales and $10m in profit", "$50m")
+
+    def test_a_difference_of_two_labelled_things_is_unbacked(self):  # label before: "<noun> at"
+        self.assertUnbacked("The plan is priced at $40 and the add-on at $10.", "The base subscription costs $30.",
+                            "The plan is priced at $40 and the add-on at $10", "$30")
+
+    def test_a_label_before_of_counts(self):  # label before: "<noun> of"
+        self.assertUnbacked("Revenue of $40m and profit of $10m were reported.", "Revenue was $50m.",
+                            "Revenue of $40m and profit of $10m were reported", "$50m")
+
+    def test_a_label_before_was_counts(self):  # label before: "<noun> was" / "<noun> were"
+        self.assertUnbacked("Revenue was $40m and profit was $10m.", "Revenue was $30m higher.",
+                            "Revenue was $40m and profit was $10m", "$30m")
+
+    def test_years_are_no_labels(self):
+        self.assertDerived("Sales were $40m in 2024 and $50m in 2025.", "Sales grew 25%.",
+                           "Sales were $40m in 2024 and $50m in 2025", "25%", "percent-change")
+
+    def test_places_are_no_labels(self):
+        self.assertDerived("The firm made $40m in Europe and $10m in Asia.", "The firm made $50m.",
+                           "The firm made $40m in Europe and $10m in Asia", "$50m", "sum")
+
+    def test_the_same_label_stands(self):
+        self.assertDerived("The firm made $40m in sales in Europe and $10m in sales in Asia.", "The firm made $50m in sales.",
+                           "The firm made $40m in sales in Europe and $10m in sales in Asia", "$50m", "sum")
+
+    def test_a_pronoun_is_no_label(self):
+        self.assertDerived("Revenue rose to $50m. It was $40m a year earlier.", "Revenue grew by $10m.",
+                           "Revenue rose to $50m. It was $40m a year earlier", "$10m", "difference")
+
+    def test_one_label_alone_does_not_refuse(self):
+        self.assertDerived("Revenue was $40m in 2024 and $50m in 2025.", "Revenue grew by $10m.",
+                           "Revenue was $40m in 2024 and $50m in 2025", "$10m", "difference")
+
+    def test_an_auxiliary_verb_after_an_amount_is_no_counted_thing(self):
+        self.assertEqual(js._counted("$10m were reported", (0, "$10m")), None)
+        self.assertEqual(js._counted("12 engineers were hired", (0, "12")), "engineer")
+
+
 class Scope(unittest.TestCase):
     def test_without_second_question_nothing_changes(self):
         out = decide("The Pro plan includes up to 5 seats.", "The Pro plan includes 5 seats.", "includes up to 5 seats",
