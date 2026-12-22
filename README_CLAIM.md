@@ -3399,5 +3399,8 @@ Secret) is loom-armarium's.
      context ("Hundreds" is not backed by "hundreds of thousands"; "a couple of hundred" is by "a couple hundred"); a
      range's scale after its high end scales it in the contexts and in the statement ("between 5 and 10 million" keeps
      "5-10 million"), and carries to a bare low end, so "5 million" against "5-10 million" drops the range and "5" is
-     unbacked. Tests (RED first, 0046416):
+     unbacked. (8) And as decision 274 (11) reads them (W1's fourth gate, RED 3c850f5): a range is read with each end's
+     unit and scale ("5 million to 10 million", "$5 to $10"); "scores of" is vague; and a quantity phrase with a scale
+     inside a verified quote or right before it must have that scale in the statement, else the condition "scale" is
+     dropped (each quote's place in its sentence is kept for this, `_context_quotes`). Tests (RED first, 0046416):
      `tests_claim/test_judge_w3_conditions.py`.

@@ -1109,6 +1109,21 @@ def _quoted_contexts(runs, items):
     return sorted(seen)
 
 
+def _context_quotes(runs, items):
+    """{(source, start, end): [(quote start, quote end)]} of the same verified quotes as _quoted_contexts, offsets into the
+    context (W1 gate F11: the scale floor reads where the quote sits in its sentence)."""
+    out = {}
+    for r in runs:
+        if r.get("finding") != "judged-supports" or "facts" not in r:
+            continue
+        for qd in list(r.get("quotes", [])) + [x for f in r["facts"] for x in f["quotes"]]:
+            cs, ce = cmq._context(items[qd["source"]]["visible"], qd["start"], qd["end"])
+            span = (qd["start"] - cs, qd["end"] - cs)
+            if span not in out.setdefault((qd["source"], cs, ce), []):
+                out[(qd["source"], cs, ce)].append(span)
+    return out
+
+
 def _approx_before(text, pos):
     return any(cmq.BOUND_CLASS[m.group(1).lower()] == "approx" and m.end() - 1 == pos for m in cmq.BOUND.finditer(text))
 
@@ -1159,14 +1174,19 @@ def condition_check(statement, runs, items):
     claim_bounds = {cmq.BOUND_CLASS[p] for _, p, k in claim_conditions if k == "bound"}
     claim_hedged = any(k == "hedge" for _, _, k in claim_conditions)
     # W1 gate F6: number words are numbers; F8: the statement's own ranges carry their high end's unit and scale
-    claim_values = {v for _, _, v, _, _ in cmq._carry_range_units(st, cmq._all_numbers(st), replace=True)}
+    st_numbers = cmq._carry_range_units(st, cmq._all_numbers(st), replace=True)
+    claim_values = {v for _, _, v, _, _ in st_numbers}
+    quote_spans = _context_quotes(runs, items)
     dropped = []
-    for _, _, _, ctx in contexts:
+    for src, cs, ce, ctx in contexts:
         drops = [(pos, phrase) for pos, phrase, kind in cmq._conditions(ctx)
                  if not (cmq.BOUND_CLASS[phrase] in claim_bounds if kind == "bound" else claim_hedged if kind == "hedge"
                          else cmq._has(st, phrase))]
         # W1 gate F3: a range of the context is a condition, kept only when the claim keeps both ends
         drops += [(pos, "range") for pos, lo, hi in cmq._ranges(ctx) if not (lo in claim_values and hi in claim_values)]
+        # W1 gate F11 floor: a scale the context gives a quoted quantity is kept by the statement
+        for qa, qb in quote_spans.get((src, cs, ce), []):
+            drops += cmq._scale_drops(ctx, qa, qb, st, st_numbers)
         for _, phrase in sorted(drops):
             if phrase not in dropped:
                 dropped.append(phrase)
