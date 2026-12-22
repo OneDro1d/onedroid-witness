@@ -1158,7 +1158,8 @@ def condition_check(statement, runs, items):
     claim_conditions = cmq._conditions(st)
     claim_bounds = {cmq.BOUND_CLASS[p] for _, p, k in claim_conditions if k == "bound"}
     claim_hedged = any(k == "hedge" for _, _, k in claim_conditions)
-    claim_values = {v for _, _, v, _, _ in cmq._all_numbers(st)}  # W1 gate F6: number words are numbers
+    # W1 gate F6: number words are numbers; F8: the statement's own ranges carry their high end's unit and scale
+    claim_values = {v for _, _, v, _, _ in cmq._carry_range_units(st, cmq._all_numbers(st), replace=True)}
     dropped = []
     for _, _, _, ctx in contexts:
         drops = [(pos, phrase) for pos, phrase, kind in cmq._conditions(ctx)
@@ -1175,9 +1176,11 @@ def condition_check(statement, runs, items):
     # a number inside a name is the name's, and one inside a fact already not shown is uncovered already
     spans = [(a, b) for a, b, _ in cmq._names(st)] + uncovered_spans(runs)
     # W1 gate F6 floor: a quantity word or fraction with no value is backed only by the same words in a quoted context
-    vague = [(pos, written) for pos, written in cmq._vague(st, spans)
-             if not any(cmq._has(ctx, written) for _, _, _, ctx in contexts)]
-    for pos, written, value, half, unit in sorted(cmq._all_numbers(st, spans) + [(p, w, None, None, None) for p, w in vague],
+    # W1 gate F7: the whole phrase with its multipliers, compared as cmq._vague_key compares it
+    ctx_vague = {cmq._vague_key(w) for _, _, _, ctx in contexts for _, w in cmq._vague(ctx)}
+    vague = [(pos, written) for pos, written in cmq._vague(st, spans) if cmq._vague_key(written) not in ctx_vague]
+    numbers = cmq._carry_range_units(st, cmq._all_numbers(st, spans), replace=True)  # F8/F9
+    for pos, written, value, half, unit in sorted(numbers + [(p, w, None, None, None) for p, w in vague],
                                                   key=lambda n: n[0]):
         if value is None:
             unbacked.append(written)
