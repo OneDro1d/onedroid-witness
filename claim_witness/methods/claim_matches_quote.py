@@ -32,6 +32,9 @@ or at . ! ? followed by a space or the end of the text.
 - trilix's gate of 3ef3983: F12 "from a to b" is a change only after a change verb (CHANGE_VERBS), else a range; F13 letters
   the reader left after the low end do not break a pair when the high end carries the same; F14 a year is a 1900-2099 after
   a year word (YEAR_BEFORE); F15 no front-currency guard; F16 "a few to several thousand" is one vague phrase.
+- trilix's gate of ce8479b: F17 m/b/t after digits is a scale with a currency or in a pair beside a currency or scale
+  (_letter_scales); F18 the change verb may be six words back in the same clause; F19 many/some end a vague range, and a
+  vague range the claim does not hold whole drops "range" (_vague_range_drops).
 Finding, the first that applies: quote-absent, number-absent, negation-differs, condition-dropped, subject-missing,
 claim-rounded, claim-matches. A quote found more than once is compared at each occurrence and the most favourable finding
 is kept (FAVOUR; ties: the earliest), with detail.occurrences. detail is scalars only, as the signer requires (schemas._detail): counts, offsets into the source
@@ -74,6 +77,9 @@ BETWEEN_SEP = re.compile(r"\s?[-\u2013]\s?|\s+(?:to|and)\s+", re.IGNORECASE)
 BETWEEN_BEFORE = re.compile(r"\bbetween\s+$", re.IGNORECASE)
 SCALE_WORDS = ("thousand", "million", "billion", "trillion")  # F11 floor
 # F14: a 1900-2099 number is a year after one of these words
+LETTER_SCALES = {"m": 6, "b": 9, "t": 12}  # F17, read only as _letter_scales allows
+CLAUSE_SPLIT = re.compile(r"[;:!?]|[.,](?!\d)")  # F18
+CLAUSE_STOP = frozenset(("and", "but", "while", "which", "that"))  # F18
 YEAR_BEFORE = frozenset(("in", "since", "from", "by", "until", "till", "during", "through", "before", "after"))
 # F12: "from a to b" is a change after one of these, within the three words before "from"
 CHANGE_VERBS = frozenset((
@@ -123,8 +129,10 @@ VAGUE_MULT = r"(?:hundreds?|thousands?|millions?|billions?|trillions?|dozens?)"
 VAGUE_CORE = ("|".join(re.escape(p) for p in VAGUE if p != "tens of")
               + r"|tens(?=\s(?:of|to)\s)|scores(?=\s(?:of|to)\s)")  # F11; F16: "tens to hundreds"
 # F16: a vague range ("a few to several thousand", "tens to hundreds of thousands") is one phrase
-VAGUE_RE = re.compile(r"(?<![\w-])(" + FRACTION + "|(?:" + VAGUE_CORE + r")(?:\sto\s(?:" + VAGUE_CORE + r"))?"
-                      r"(?:\s(?:of\s)?" + VAGUE_MULT + r")*)(?![\w-])", re.IGNORECASE)
+# F19: "many" and "some" count only as an end of such a range ("some to many users"), never alone
+RANGE_CORE = VAGUE_CORE + "|many|some"
+VAGUE_RE = re.compile(r"(?<![\w-])(" + FRACTION + "|(?:(?:" + RANGE_CORE + r")\sto\s(?:" + RANGE_CORE + r")|(?:"
+                      + VAGUE_CORE + r"))(?:\s(?:of\s)?" + VAGUE_MULT + r")*)(?![\w-])", re.IGNORECASE)
 SINGULAR = {w + "s": w for w in ("hundred", "thousand", "million", "billion", "trillion", "dozen")}
 VAGUE_WORDS = frozenset(w for p in VAGUE for w in p.split() if w not in ("a", "of")) | {"scores"}
 LETTERS = re.compile(r"[A-Za-z]+")
@@ -256,7 +264,7 @@ def _vague_key(phrase):
 def _all_numbers(text, skip=()):
     """Digits and words together, in the order they appear (F6); the words of a fraction or quantity word are not read."""
     vague = [(a, a + len(w)) for a, w in _vague(text, skip)]
-    return sorted(_numbers(text, skip) + _word_numbers(text, list(skip) + vague))
+    return _letter_scales(text, sorted(_numbers(text, skip) + _word_numbers(text, list(skip) + vague)))  # F17
 
 
 def _scale_at(text, pos):
@@ -269,7 +277,8 @@ def _entry_scale(text, entry):
     """The power of ten of the scale an already read number carries: k/thousand ... for digits, hundred/thousand ... for words."""
     digit = re.search(r"\d", entry[1])
     if digit:
-        return _scale_at(text, entry[0] + digit.start())
+        lettered = re.search(r"\d([mbt])$", entry[1])  # F17: a letter _letter_scales joined
+        return LETTER_SCALES[lettered.group(1)] if lettered else _scale_at(text, entry[0] + digit.start())
     return max((MULTIPLIERS.get(w, 0) for w in entry[1].lower().replace("-", " ").split()), default=0)
 
 
@@ -285,9 +294,47 @@ def _year(entry, text=None):
 
 
 def _change_verb_before(text, pos):
-    """F12: a change verb (CHANGE_VERBS) among the three words before "from" at the end of text[:pos]."""
-    words = [w.lower().strip(",;:") for w in text[:pos].split()]
-    return bool(words) and words[-1] == "from" and any(w in CHANGE_VERBS for w in words[-4:-1])
+    """F12, F18: a change verb (CHANGE_VERBS) among the six words before "from" at the end of text[:pos], in the same
+    clause: the clause stops at , ; : . ! ? (not a decimal point or a digit group's comma) and at CLAUSE_STOP words."""
+    words = [w.lower() for w in CLAUSE_SPLIT.split(text[:pos])[-1].split()]
+    if not words or words[-1] != "from":
+        return False
+    for w in reversed(words[-7:-1]):
+        if w in CLAUSE_STOP:
+            return False
+        if w in CHANGE_VERBS:
+            return True
+    return False
+
+
+def _letter_scales(text, have):
+    """F17: a scale letter right after a number written in digits (m, b, t: "EUR 500m"), which NUMBER does not take, is read
+    as million, billion, trillion when the number has a currency, or when it is one end of a pair (PAIR_SEP / BETWEEN_SEP)
+    whose other end has a currency or a scale NUMBER read (k, M, bn ...). The letter joins the number as written."""
+    def letter(e):
+        end = e[0] + len(e[1])
+        m = re.match(r"([mbt])(?![A-Za-z0-9])", text[end:end + 2]) if re.search(r"\d$", e[1]) else None
+        return m.group(1) if m else None
+
+    def strong(e):
+        digit = re.search(r"\d", e[1])
+        return e[4] in CODES or (digit is not None and _scale_at(text, e[0] + digit.start()) > 0)
+
+    def joined(a, b):
+        gap = text[a[0] + len(a[1]) + (1 if letter(a) else 0):b[0]]
+        between = BETWEEN_BEFORE.search(text, 0, a[0]) is not None
+        return (BETWEEN_SEP if between else PAIR_SEP).fullmatch(gap) is not None
+
+    ordered = sorted(have, key=lambda e: e[0])
+    out = []
+    for k, e in enumerate(ordered):
+        ch = letter(e)
+        near = [(ordered[k - 1], e) if k else None, (e, ordered[k + 1]) if k + 1 < len(ordered) else None]
+        if ch and (e[4] in CODES or any(p and strong(p[0] if p[1] is e else p[1]) and joined(*p) for p in near)):
+            f = Decimal(10) ** LETTER_SCALES[ch]
+            e = (e[0], e[1] + ch, e[2] * f, e[3] * f, e[4])
+        out.append(e)
+    return out
 
 
 def _pairs(text, have):
@@ -389,6 +436,13 @@ def _ranges(text):
         if is_range and low < hi[2]:
             out.append((lo[0], low, hi[2]))
     return out
+
+
+def _vague_range_drops(ctx, claim_text, spans=()):
+    """F19: [(start, "range")] for each vague range of the context ("some to many", "a few to several thousand") the claim
+    does not hold whole (the same _vague_key), as a range of numbers the claim does not keep is dropped (F3)."""
+    claim_keys = {_vague_key(w) for _, w in _vague(claim_text, spans)}
+    return [(pos, "range") for pos, w in _vague(ctx) if "to" in _vague_key(w) and _vague_key(w) not in claim_keys]
 
 
 def _scale_drops(ctx, qa, qb, claim_text, claim_numbers):
@@ -504,6 +558,7 @@ def _compare(text, flat, quote, claim_text, i):
     values = {v for _, _, v, _, _ in claim_numbers}
     drops += [(pos, "range") for pos, lo, hi in _ranges(ctx) if not (lo in values and hi in values)]  # F3
     drops += _scale_drops(ctx, i - cs, j - cs, claim_text, claim_numbers)  # F11 floor
+    drops += _vague_range_drops(ctx, claim_text, spans)  # F19
     dropped = []
     for _, phrase in sorted(drops):
         if phrase not in dropped:

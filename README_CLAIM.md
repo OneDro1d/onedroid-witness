@@ -3361,6 +3361,15 @@ Secret) is loom-armarium's.
      ("in 2025 to $4,000 million" is no pair, "It has 1999 to 5,000 users" is a range). F15 the front-currency guard is
      gone: "between 5 and $10" is a range from $5 to $10. F16 a vague range is one phrase: "a few to several thousand",
      "tens to hundreds of thousands".
+     (13) trilix's gate of ce8479b (FAIL; RED 4d66591): F17 a scale letter the number reader does not take on its own
+     (m, b, t right after the digits: "EUR 500m") is million, billion, trillion when the number has a currency, or when it
+     is one end of a pair whose other end has a currency or a scale (k, M, bn ...); so "EUR 500m-EUR 1bn", "$500m to $1bn"
+     and "500k-1m" are ranges at each end's own scale, and "$5m" is $5 million. A bare "5m" with neither (a length,
+     perhaps) is left as written. F18 "from a to b" is a change when a change verb is among the six words before "from"
+     in the same clause (it stops at , ; : . ! ? and at and, but, while, which, that). F19 "many" and "some" are ends of a
+     vague range ("a few to many thousands", "some to many users"), never a quantity alone; a vague range of the context
+     that the claim does not hold whole drops the condition "range". Changed behaviour, by F12: "From 2023 to 2025 revenue
+     grew 5%" against "Revenue grew 5%" is condition-dropped "range", as "Between 2023 and 2025" already was.
      Limits, stated on every record: common words are not compared
      ("molecular biology" against "biology" matches, a test says so), a decimal comma ("52,5%") is not read as a decimal
      point, and whether the claim is true was not judged.
