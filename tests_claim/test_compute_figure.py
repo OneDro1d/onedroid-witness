@@ -47,13 +47,13 @@ class Registered(unittest.TestCase):
     def test_method_is_registered_mechanical_and_pure(self):
         m = methods.get(MID)
         self.assertIsNotNone(m)
-        self.assertEqual((m.id, m.major, m.version), (MID, 1, "1.1.0"))
+        self.assertEqual((m.id, m.major, m.version), (MID, 1, "1.2.0"))
         self.assertEqual(m.slots, {"table": ("object", "observation")})
         self.assertEqual(m.findings, {"computed-matches": "positive", "computed-differs": "negative"})
         self.assertTrue(m.mechanical)
         self.assertTrue(m.pure)
         self.assertEqual(m.determinism, "pure")
-        self.assertEqual(methods.LIBRARY_VERSION, "1.34.0")
+        self.assertEqual(methods.LIBRARY_VERSION, "1.35.0")
 
     def test_params_are_checked(self):
         ok = {"operation": "sum", "stated": "6.65", "columns": ["amount"]}
@@ -210,7 +210,7 @@ class ThroughTheApi(k.Base, unittest.TestCase):
                           "--evidence", str(d / "table.csv")], out=buf)
         text = buf.getvalue()
         self.assertEqual(rc, 0, text)
-        self.assertIn("PASS method-rerun: compute.figure 1.1.0", text)
+        self.assertIn("PASS method-rerun: compute.figure 1.2.0", text)
         self.assertNotIn("FAIL", text)
 
 
