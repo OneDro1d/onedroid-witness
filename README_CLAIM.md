@@ -3343,6 +3343,15 @@ Secret) is loom-armarium's.
      claim holds 5% as it does in the context. F9 the high end's scale carries to a bare low end as its unit does: "5
      million" against "5-10 million" is condition-dropped "range"; a carried scale replaces the low end's bare reading, so
      "5 users" against it is number-absent.
+     (11) trilix's gate of ca86c14 (FAIL; RED ecf3594): F10 a range or change is read on the numbers already read, so each
+     end keeps its own unit, scale and currency and an end may be words: "5 million to 10 million", "between 5 million and
+     10 million", "5 million-10 million" (also with spaces or an en dash), "$5 to $10", "5k-10k", "ten to twenty", "five to
+     ten percent"; F3, F3b, F5 and F9 then apply as before. No pair: a bare year (1900-2099) before anything but a year
+     ("in 2025 to $4,000 million"), or a bare number before a currency written in front of the next; a carried scale that
+     would reach the high end does not carry ("twenty to two hundred" keeps 20). F11 "scores of" is a vague quantity, and a
+     floor that does not hang on that list: a quantity phrase with a scale (thousand, million, billion, trillion) inside the
+     quote or right before it (only spaces and "of" between) must have that scale in the claim, else condition-dropped
+     "scale" ("Oodles of users" against "Oodles of thousands of users").
      Limits, stated on every record: common words are not compared
      ("molecular biology" against "biology" matches, a test says so), a decimal comma ("52,5%") is not read as a decimal
      point, and whether the claim is true was not judged.

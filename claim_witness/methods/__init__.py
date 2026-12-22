@@ -254,7 +254,8 @@ METHODS = {
         "Compared by code with the sentence that holds the passage: numbers and their units, in digits or in words (a rounded "
         "number within half a unit of its last written place counts; a quantity word with no value, such as hundreds or "
         "several, counts only when the passage has the same words with the same multipliers, so hundreds is not hundreds of "
-        "thousands; a range's scale or unit after its high end holds for its low end too), month names, capitalised names, negation words and a fixed list of "
+        "thousands, and a scale the passage gives the quoted quantity must be kept; a range is read with each end's unit and "
+        "scale, and a range's scale or unit after its high end holds for its low end too), month names, capitalised names, negation words and a fixed list of "
         "conditions (bounds before a number, hedges, if, unless, only, beta and others). Common words are not compared, "
         "and whether the claim is true was not judged.",
         claim_matches_quote.run, _claim_quote_params),

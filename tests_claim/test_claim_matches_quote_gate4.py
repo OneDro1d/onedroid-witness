@@ -64,6 +64,25 @@ class F10RangeAfterUnits(unittest.TestCase):
     def test_an_iso_date_is_still_no_range(self):
         self.assertEqual(run("Released on 2026-12-21", "Released", "Released on 2026-12-21.").finding, "claim-matches")
 
+    def test_a_year_before_a_figure_is_no_pair(self):  # the year takes no unit or scale from the figure after it
+        self.assertEqual(run("Revenue grew 20% in 2025.", "Revenue grew 20% in 2025",
+                             "Revenue grew 20% in 2025 to $4,000 million.").finding, "claim-matches")
+        self.assertEqual(run("Sales grew in 2025.", "Sales grew in 2025", "Sales grew in 2025 to 4,000 million.").finding,
+                         "claim-matches")
+
+    def test_years_still_make_a_range(self):
+        r = run("It ran in 2020", "It ran", "It ran 2020-2025.")
+        self.assertEqual(r.finding, "condition-dropped")
+        self.assertEqual(dropped(r), (1, "range"))
+
+    def test_a_bare_number_before_a_written_currency_is_no_pair(self):
+        self.assertEqual(run("Cut 3 seats", "seats", "Cut 3 to $10 seats.").finding, "claim-matches")
+
+    def test_a_scale_that_reaches_the_high_end_does_not_carry(self):  # "twenty to two hundred" keeps 20
+        r = run("It has twenty users", "users", "It has twenty to two hundred users.")
+        self.assertEqual(r.finding, "condition-dropped")
+        self.assertEqual(dropped(r), (1, "range"))
+
     def test_a_wrong_end_is_still_a_missing_number(self):
         c = "It costs $7"
         r = run(c, "$5 to $10", "It costs $5 to $10.")

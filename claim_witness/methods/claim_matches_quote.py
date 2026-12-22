@@ -24,6 +24,11 @@ or at . ! ? followed by a space or the end of the text.
   ("hundreds of thousands", "several thousand"), compared whole (_vague_key); "half a dozen" is 6, "half a million" 500,000.
   F8 a range's scale after its high end scales the range ("5-10 million"), in the context and in the claim (whose ranges'
   carries replace the low end's reading). F9 that scale carries to a bare low end and replaces its reading.
+- trilix's gate of ca86c14: F10 a pair (range or change) is read on the numbers already read (_pairs), so each end has its
+  own unit, scale and currency, words included ("5 million to 10 million", "$5 to $10", "5k-10k", "ten to twenty"); a bare
+  year or a bare number before a currency written in front of the next is no pair; a carried scale may not reach the high
+  end. F11 "scores of" is vague, and a floor: a quantity phrase with a scale at or right before the quote must keep its
+  scale in the claim, else the condition "scale" is dropped (_scale_drops).
 Finding, the first that applies: quote-absent, number-absent, negation-differs, condition-dropped, subject-missing,
 claim-rounded, claim-matches. A quote found more than once is compared at each occurrence and the most favourable finding
 is kept (FAVOUR; ties: the earliest), with detail.occurrences. detail is scalars only, as the signer requires (schemas._detail): counts, offsets into the source
@@ -57,10 +62,14 @@ NUMBER = re.compile(r"(?<![\w.])([-\u2212+])?(?:(US\$|C\$|A\$|[$\u20ac\u00a3\u00
                     r"(\d{1,3}(?:,\d{3})+|\d+)(?:\.(\d+))?"
                     r"(?:(%|[kKMBTx])(?!\w)|\s?(percent|per cent|thousand|million|billion|trillion|bn|mn|tn|times)\b)?"
                     r"(?:\s?(" + _CODES + r")\b)?")
-# F3: a range in the context is a condition, kept only when the claim keeps both ends. "a-b" / "a to b" between two numbers,
-# or "between a and b"; never inside an ISO date (2026-12-21) or a longer hyphenated run.
-RANGE = re.compile(r"(?<![\w.\-])(\d+(?:\.\d+)?)%?\s?(?:-|to)\s?(\d+(?:\.\d+)?)(?![\d.]|-\d)"
-                   r"|\bbetween\s(\d+(?:\.\d+)?)%?\s(?:and|-|to)\s(\d+(?:\.\d+)?)(?![\d.])", re.IGNORECASE)
+# F3: a range in the context is a condition, kept only when the claim keeps both ends: "a-b" / "a to b" between two numbers,
+# or "between a and b"; never inside an ISO date (2026-12-21) or a longer hyphenated run. F10: read by _pairs on the numbers
+# already read, so "5 million to 10 million", "$5 to $10", "5k-10k" and "ten to twenty" are ranges too.
+# F10 (trilix's gate of ca86c14): the pair reader runs on numbers already read, so each end has its unit, scale and currency
+PAIR_SEP = re.compile(r"\s?[-\u2013]\s?|\s+to\s+", re.IGNORECASE)
+BETWEEN_SEP = re.compile(r"\s?[-\u2013]\s?|\s+(?:to|and)\s+", re.IGNORECASE)
+BETWEEN_BEFORE = re.compile(r"\bbetween\s+$", re.IGNORECASE)
+SCALE_WORDS = ("thousand", "million", "billion", "trillion")  # F11 floor
 RANGE_WORDS = frozenset(("range", "ranges", "ranged", "ranging", "vary", "varies", "varied", "varying"))
 FAVOUR = ("claim-matches", "claim-rounded", "subject-missing", "condition-dropped", "negation-differs", "number-absent")
 MONTH = re.compile(r"\b(" + "|".join(MONTHS) + r")\b")
@@ -97,11 +106,11 @@ FRACTION = (r"(?:a|an|one|two|three|four|five|six|seven|eight|nine|ten)[\s-](?:t
 # trilix's gate of 781af29: F7 a vague quantity is the whole phrase, the vague word with every multiplier attached to it
 # ("hundreds of thousands", "a few hundred", "several thousand"); claim and context agree only on the same phrase (_vague_key)
 VAGUE_MULT = r"(?:hundreds?|thousands?|millions?|billions?|trillions?|dozens?)"
-VAGUE_CORE = "|".join(re.escape(p) for p in VAGUE if p != "tens of") + r"|tens(?=\sof\s)"
+VAGUE_CORE = "|".join(re.escape(p) for p in VAGUE if p != "tens of") + r"|tens(?=\sof\s)|scores(?=\sof\s)"  # F11
 VAGUE_RE = re.compile(r"(?<![\w-])(" + FRACTION + "|(?:" + VAGUE_CORE + r")(?:\s(?:of\s)?" + VAGUE_MULT + r")*)(?![\w-])",
                       re.IGNORECASE)
 SINGULAR = {w + "s": w for w in ("hundred", "thousand", "million", "billion", "trillion", "dozen")}
-VAGUE_WORDS = frozenset(w for p in VAGUE for w in p.split() if w not in ("a", "of"))
+VAGUE_WORDS = frozenset(w for p in VAGUE for w in p.split() if w not in ("a", "of")) | {"scores"}
 LETTERS = re.compile(r"[A-Za-z]+")
 WORD_UNIT = re.compile(r"\s?(percent|per cent)\b|\s(times)\b", re.IGNORECASE)
 ONE_NOT_A_NUMBER_AFTER = frozenset(("no", "any", "each", "every", "which", "this", "that", "the", "someone"))
@@ -240,29 +249,74 @@ def _scale_at(text, pos):
     return SCALES.get((m.group(6) or m.group(7) or "") if m else "", 0)
 
 
+def _entry_scale(text, entry):
+    """The power of ten of the scale an already read number carries: k/thousand ... for digits, hundred/thousand ... for words."""
+    digit = re.search(r"\d", entry[1])
+    if digit:
+        return _scale_at(text, entry[0] + digit.start())
+    return max((MULTIPLIERS.get(w, 0) for w in entry[1].lower().replace("-", " ").split()), default=0)
+
+
+def _year(entry):
+    """A bare four-digit number from 1900 to 2099, as written (no unit, scale, comma or decimals)."""
+    return re.fullmatch(r"(?:19|20)\d\d", entry[1]) is not None
+
+
+def _pairs(text, have):
+    """F10: [(low, high, is_range)] for each two numbers already read (have: digits or words, each with its own unit, scale
+    and currency) written next to each other as a-b or a - b (hyphen or en dash), a to b, or between a and b (and, -, to).
+    Never inside an ISO date or a longer hyphenated run. F3b: "from a to b" with no range word before it is a change, not
+    a range (is_range False); its units carry all the same."""
+    out = []
+    ordered = sorted(have, key=lambda e: e[0])
+    for lo, hi in zip(ordered, ordered[1:]):
+        lo_end, hi_end = lo[0] + len(lo[1]), hi[0] + len(hi[1])
+        between = BETWEEN_BEFORE.search(text, 0, lo[0]) is not None
+        if not (BETWEEN_SEP if between else PAIR_SEP).fullmatch(text[lo_end:hi[0]]):
+            continue
+        if lo[0] and (text[lo[0] - 1].isalnum() or text[lo[0] - 1] in ".-\u2013"):
+            continue
+        if re.match(r"[-\u2013.]?\d", text[hi_end:hi_end + 2]):
+            continue
+        # no pair: a bare number before a currency written in front of the next ("in 2025 to $4,000 million"), or a bare
+        # year before anything but a year ("2025 to 4,000 million")
+        if lo[4] == "" and hi[4] in CODES and not hi[1][:1].isdigit():
+            continue
+        if _year(lo) and not _year(hi):
+            continue
+        before = text[:lo[0]].split()[-2:]
+        change = (not between and "to" in text[lo_end:hi[0]].lower() and before and before[-1].lower() == "from"
+                  and not (len(before) == 2 and before[0].lower().strip(",;:") in RANGE_WORDS))
+        out.append((lo, hi, not change))
+    return out
+
+
+def _pair_carry(text, lo, hi):
+    """(the low end's carried reading, whether its value changed) or None. F5: the high end's unit carries to a low end
+    written without one; F9: so does its scale, unless the low end then reaches the high end ("twenty to two hundred"
+    keeps 20, "1 to 1 million" keeps 1)."""
+    scale = _entry_scale(text, hi) if not _entry_scale(text, lo) else 0
+    if scale and not lo[2] * Decimal(10) ** scale < hi[2]:
+        scale = 0
+    unit = hi[4] if lo[4] == "" and hi[4] != "" else lo[4]
+    if unit == lo[4] and not scale:
+        return None
+    f = Decimal(10) ** scale
+    return (lo[0], lo[1], lo[2] * f, lo[3] * f, unit), bool(scale)
+
+
 def _carry_range_units(text, have, replace=False):
-    """F5: in a pair written a-b, a to b or between a and b, the second number's unit carries to a first one written without
-    one ("5-10%" holds 5%). F9: so does its scale ("5-10 million" holds 5 million, "$5-10 billion" $5 billion). A carried
-    unit alone is added and the first number keeps its own reading too; a carried scale changes the first number's value,
-    so it replaces that reading, and so does any carry when replace is set (the claim's own ranges: F8)."""
-    at = {}
-    for entry in have:
-        digit = re.search(r"\d", entry[1])
-        if digit:
-            at[entry[0] + digit.start()] = entry  # keyed by where the digits start: "$5" is found at the 5
+    """F5: in a pair (_pairs), the second number's unit carries to a first one written without one ("5-10%" holds 5%). F9:
+    so does its scale ("5-10 million" holds 5 million, "$5-10 billion" $5 billion). A carried unit alone is added and the
+    first number keeps its own reading too; a carried scale changes the first number's value, so it replaces that reading,
+    and so does any carry when replace is set (the claim's own ranges: F8)."""
     out = list(have)
-    for m in RANGE.finditer(text):
-        lo_at, hi_at = (m.start(1), m.start(2)) if m.group(1) else (m.start(3), m.start(4))
-        lo, hi = at.get(lo_at), at.get(hi_at)
-        if not (lo and hi):
+    for lo, hi, _ in _pairs(text, have):
+        carry = _pair_carry(text, lo, hi)
+        if carry is None:
             continue
-        unit = hi[4] if lo[4] == "" and hi[4] != "" else lo[4]
-        scale = _scale_at(text, hi_at) if not _scale_at(text, lo_at) else 0
-        if unit == lo[4] and not scale:
-            continue
-        f = Decimal(10) ** scale
-        carried = (lo[0], lo[1], lo[2] * f, lo[3] * f, unit)
-        if replace or scale:
+        carried, scaled = carry
+        if replace or scaled:
             out[out.index(lo)] = carried
         else:
             out.append(carried)
@@ -295,21 +349,32 @@ def units_agree(a, b):
 
 
 def _ranges(text):
-    """[(start, low, high)] of the ranges in text (F3), as Decimals. F3b: a range is written low to high, and "from a to b"
-    is a change ("rose from 100 to 300"), a range only after a range word ("range from 10 to 12", "varies from 2 to 5")."""
+    """[(start, low, high)] of the ranges in text (F3), as Decimals, each end at its own scale and the low end at the high
+    end's when it has none (F8, F10). F3b: a range is written low to high, and "from a to b" is a change ("rose from 100 to
+    300"), a range only after a range word ("range from 10 to 12", "varies from 2 to 5")."""
     out = []
-    for m in RANGE.finditer(text):
-        a, b = (m.group(1), m.group(2)) if m.group(1) else (m.group(3), m.group(4))
-        lo_at, hi_at = (m.start(1), m.start(2)) if m.group(1) else (m.start(3), m.start(4))
-        hi_scale = _scale_at(text, hi_at)  # F8: "5-10 million" is a range from 5 million to 10 million
-        lo, hi = Decimal(a) * Decimal(10) ** (_scale_at(text, lo_at) or hi_scale), Decimal(b) * Decimal(10) ** hi_scale
-        if not lo < hi:
-            continue
-        before = text[:m.start()].split()[-2:]
-        if (m.group(1) and "to" in m.group(0).lower() and before and before[-1].lower() == "from"
-                and not (len(before) == 2 and before[0].lower().strip(",;:") in RANGE_WORDS)):
-            continue
-        out.append((m.start(), lo, hi))
+    for lo, hi, is_range in _pairs(text, _all_numbers(text)):
+        carry = _pair_carry(text, lo, hi)
+        low = carry[0][2] if carry else lo[2]
+        if is_range and low < hi[2]:
+            out.append((lo[0], low, hi[2]))
+    return out
+
+
+def _scale_drops(ctx, qa, qb, claim_text, claim_numbers):
+    """F11 floor: [(start, "scale")] for each quantity phrase of the context (_vague) that carries a scale (thousand, million,
+    billion, trillion) and sits inside the quote (ctx[qa:qb]) or right before it (only spaces and "of" between), when the
+    claim has neither that scale word nor a number at that scale. It does not depend on the vague list: in "Oodles of
+    thousands of users" the scale is still read."""
+    claim_scales = {_entry_scale(claim_text, e) for e in claim_numbers}
+    out = []
+    for pos, written in _vague(ctx):
+        end = pos + len(written)
+        touches = (pos < qb and end > qa) or (end <= qa and re.fullmatch(r"\s+(?:of\s+)?", ctx[end:qa]) is not None)
+        scales = [w for w in _vague_key(written) if w in SCALE_WORDS]
+        if touches and any(not (_has(claim_text, w) or _has(claim_text, w + "s") or MULTIPLIERS[w] in claim_scales)
+                           for w in scales):
+            out.append((pos, "scale"))
     return out
 
 
@@ -408,6 +473,7 @@ def _compare(text, flat, quote, claim_text, i):
             drops.append((pos, phrase))
     values = {v for _, _, v, _, _ in claim_numbers}
     drops += [(pos, "range") for pos, lo, hi in _ranges(ctx) if not (lo in values and hi in values)]  # F3
+    drops += _scale_drops(ctx, i - cs, j - cs, claim_text, claim_numbers)  # F11 floor
     dropped = []
     for _, phrase in sorted(drops):
         if phrase not in dropped:
