@@ -278,6 +278,39 @@ class W1GateF7F9Carry(unittest.TestCase):
         self.assertEqual(out["condition_check"]["unbacked"], ["5"])
 
 
+class W1GateF10F11Carry(unittest.TestCase):
+    """W1's fourth gate (trilix FAIL 6d00c8dd on ca86c14, fixed f53facc) read the same way here: a range is read with each
+    end's unit and scale (F10); "scores of" is vague, and a quantity phrase carrying a scale at or right before a verified
+    quote must keep that scale in the statement, else the condition "scale" is dropped (F11)."""
+
+    def test_a_range_with_scales_on_both_ends(self):
+        out = decide("It has 5 million to 10 million users.", "The app has 5 million users.",
+                     "has 5 million to 10 million users")
+        self.assertEqual(out["finding"], js.PARTLY)
+        self.assertEqual(out["condition_check"]["dropped"], ["range"])
+
+    def test_a_range_with_currency_on_both_ends(self):
+        out = decide("Plans cost $5 to $10 a month.", "Plans cost $5 a month.", "cost $5 to $10 a month")
+        self.assertEqual(out["finding"], js.PARTLY)
+        self.assertEqual(out["condition_check"]["dropped"], ["range"])
+
+    def test_scores_is_not_backed_by_scores_of_thousands(self):
+        out = decide("Scores of thousands of users signed up.", "Scores of users signed up.", "users signed up")
+        self.assertEqual(out["finding"], js.PARTLY)
+        self.assertEqual(out["condition_check"]["unbacked"], ["Scores"])
+
+    def test_a_quoted_quantity_keeps_its_scale(self):
+        out = decide("Oodles of thousands of users signed up.", "Oodles of people joined.", "thousands of users signed up")
+        self.assertEqual(out["finding"], js.PARTLY)
+        self.assertEqual(out["condition_check"]["dropped"], ["scale"])
+
+    def test_the_scale_kept_in_the_statement_stands(self):
+        out = decide("Oodles of thousands of users signed up.", "Oodles of thousands of people joined.",
+                     "thousands of users signed up")
+        self.assertEqual(out["finding"], "judged-supports")
+        self.assertEqual(out["condition_check"]["dropped"], [])
+
+
 class Scope(unittest.TestCase):
     def test_without_second_question_nothing_changes(self):
         out = decide("The Pro plan includes up to 5 seats.", "The Pro plan includes 5 seats.", "includes up to 5 seats",
