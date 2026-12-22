@@ -3504,8 +3504,12 @@ Secret) is loom-armarium's.
      rounding.** `decimals` or `significant` set the tolerance even when they were coarser than the stated number's own
      digits, so "27.6" with decimals 0 and "25" with 1 significant figure both matched a true 28 (the second record's detail
      even showed computed_scaled 3 against stated_scaled 2). Now the chosen place is honoured only down to the stated
-     number's last non-zero digit: "13,000" with 2 significant figures is still read at thousands, "30" with 1 at tens, but
-     "25" is read at units and "27.6" at tenths, so both differ from 28. A finer chosen place still narrows ("28" with
+     number's last written digit: a number with a decimal point is read at least at its last written decimal, zeros
+     included ("28.0" at tenths, "1.50" at hundredths, "0.0280" at ten-thousandths: the method already read them so with
+     no rounding parameter); only an integer's trailing zeros may be read coarser. "13,000" with 2 significant figures is
+     still read at thousands, "30" with 1 at tens, but "25" is read at units and "27.6" at tenths, so both differ from 28.
+     (The first cut used the last non-zero digit for decimals too, so "28.0" with decimals 0 still matched 28.3; trilix's
+     gate on fa6660f, fixed in dcb622e.) A finer chosen place still narrows ("28" with
      decimals 2). Changed detail: "+24.198%" with decimals 2 is read at its 3 written decimals (computed_scaled 24198, still a
      match). The tester's own proposal (round both values to the chosen place) would still pass "27.6" against 28, so this
      rule is the stricter one. (3) **F4, why a log is unreadable.** A readable log that holds no test report (Playwright's
