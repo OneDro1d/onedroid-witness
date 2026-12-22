@@ -93,6 +93,19 @@ class F2FigureRoundingNeverWiderThanTheStatedDigits(unittest.TestCase):
         r = figure({"operation": "sum", "stated": "13,000", "columns": ["v"], "significant": 2}, big)
         self.assertEqual((r.finding, r.detail["decimals"]), ("computed-matches", -3))
 
+    def test_zeros_written_after_the_point_are_written_digits(self):  # trilix F2b on fa6660f
+        r = figure({"operation": "sum", "stated": "28.0", "columns": ["v"], "decimals": 0}, b"k,v\na,10\nb,18.3\n")
+        self.assertEqual((r.finding, r.detail["decimals"]), ("computed-differs", 1), r.detail)
+        r = figure({"operation": "sum", "stated": "1.50", "columns": ["v"], "decimals": 1}, b"k,v\na,1\nb,0.54\n")
+        self.assertEqual((r.finding, r.detail["decimals"]), ("computed-differs", 2), r.detail)
+        r = figure({"operation": "sum", "stated": "0.0280", "columns": ["v"], "significant": 2},
+                   b"k,v\na,0.02\nb,0.0083\n")
+        self.assertEqual((r.finding, r.detail["decimals"]), ("computed-differs", 4), r.detail)
+
+    def test_an_integer_still_matches_at_its_written_units(self):
+        r = figure({"operation": "sum", "stated": "28", "columns": ["v"], "decimals": 0}, b"k,v\na,10\nb,18.3\n")
+        self.assertEqual((r.finding, r.detail["decimals"]), ("computed-matches", 0), r.detail)
+
     def test_a_finer_chosen_place_still_narrows(self):
         self.assertEqual(figure({"operation": "sum", "stated": "28", "columns": ["v"], "decimals": 2}, SUM28).finding,
                          "computed-matches")
