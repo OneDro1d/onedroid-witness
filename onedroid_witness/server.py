@@ -49,8 +49,9 @@ class RateLimit:
 
 def make_handler(cfg):
     """cfg: store, worker, models_cfg (list), prices, ledger, keystore, private_mode, version; optional profiles_served, models_not_served
-    ({model id: reason}, 0.1.7), catalogue_lookup, fetch (tests only)."""
-    rate = RateLimit()
+    ({model id: reason}, 0.1.7), catalogue_lookup, fetch (tests only), rate_per_minute (default RATE_PER_MINUTE; a test server
+    that lives for a whole class sets a higher one, or a fast runner trips the limit)."""
+    rate = RateLimit(cfg.get("rate_per_minute", RATE_PER_MINUTE))
 
     class Handler(BaseHTTPRequestHandler):
         server_version = "onedroid-witness/" + cfg["version"]
