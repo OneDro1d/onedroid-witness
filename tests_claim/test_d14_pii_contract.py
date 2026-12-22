@@ -158,6 +158,18 @@ class GateFix(unittest.TestCase):
         for text in ("ISBN 978-3-16-148410-0", "isbn=9783161484100", "ISBN-10: 0-306-40615-2", "ISBN 0 306 40615 2"):
             self.assertEqual(screen.personal_data_hits(text), [], text)
 
+    def test_f1_thirteen_digits_failing_the_check_are_screened(self):  # mutant S2
+        self.assertIn("phone", screen.personal_data_hits("ISBN 978-3-16-148410-1"))
+
+    def test_f1_a_phone_right_after_an_isbn_10_is_hit(self):  # mutant S3: the mask ends where the ISBN ends
+        self.assertIn("phone", screen.personal_data_hits("ISBN 0-306-40615-2 820 416 130"))
+
+    def test_f2_a_phone_shaped_article_id_is_not_masked(self):  # mutant S6
+        self.assertIn("phone", screen.personal_data_hits("https://example.com/u/tel4882-820-416-130"))
+
+    def test_f2_two_digits_after_letters_is_no_article_id(self):  # mutant S7: not phone-shaped, still no article id
+        self.assertIn("phone", screen.personal_data_hits("https://example.com/p/ab12-34567-8901"))
+
     def test_f2_a_doi_with_a_phone_run_is_not_masked(self):
         self.assertIn("phone", screen.personal_data_hits("see 10.1234/48820416130 for details"))
 
