@@ -3493,3 +3493,13 @@ Secret) is loom-armarium's.
      at most SETTLED_RETRY_BATCHES per round, one attempt each, the left-out ones next; not asked after SETTLED_RETRY_DAYS;
      a Base batch charged once and never again; prod base mainnet settles; own and no-public results unchanged; all_final
      skips only the pending chains).
+278. **A reader pins the key list from outside our servers (an outside tester's finding F3, 22 Dec 2026).** A bundle's
+     key list is signed only by the keys inside it, so a forged bundle with the forger's own key verifies unless the reader
+     pins the witness's key from somewhere else, and we published it only on our own servers. (1) The production key lists
+     are now published in `trust/` of this public repository, byte for byte as `GET /v1/key-lists/<seq>` serves them, with
+     their file and key fingerprints in `trust/README.md` (seq 4 first; each rotation adds its list, old ones stay).
+     (2) `witness-verify` adds `NOTE key-list: not pinned: ...` after the key-list check whenever the list came from
+     `--keys` or a bundle's `keys.json`, naming `--trust` and `trust/`; with `--trust` there is no such note. A NOTE is no
+     FAIL: exit codes and results do not change. (3) Limits: GitHub is a second place, not an independent authority (whoever
+     controls both could change both); `--trust` takes one list, so a reader pins the list in force at the record's time.
+     No method, tarball or vector changes. Tests (RED first, 665fe0a): `tests_claim/test_key_list_pinning.py`.
