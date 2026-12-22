@@ -1187,6 +1187,7 @@ def condition_check(statement, runs, items):
         # W1 gate F11 floor: a scale the context gives a quoted quantity is kept by the statement
         for qa, qb in quote_spans.get((src, cs, ce), []):
             drops += cmq._scale_drops(ctx, qa, qb, st, st_numbers)
+        drops += cmq._vague_range_drops(ctx, st)  # W1 gate F19: a vague range the statement does not hold whole
         for _, phrase in sorted(drops):
             if phrase not in dropped:
                 dropped.append(phrase)
