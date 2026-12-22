@@ -1138,25 +1138,56 @@ def _agree(*units):
     return all(cmq.units_agree(a, b) for i, a in enumerate(units) for b in units[i + 1:])
 
 
-def _derived(value, half, unit, approx, have):
+# W3 gate F21: the counted noun after a number, past a scale word or letter; a function word or a unit word is no noun
+COUNTED_AFTER = re.compile(r"\s*(?:(?:thousand|million|billion|trillion|bn|mn|m|k)(?![A-Za-z])\s*)?([A-Za-z][A-Za-z'-]*)",
+                           re.IGNORECASE)
+NOT_COUNTED = frozenset((
+    "and or but to from in on at by for of per than the a an with between versus vs over under this that its their "
+    "percent cent point points times fold").split())
+
+
+def _counted(text, entry):
+    """F21: the noun a number counts ("12 engineers" -> "engineer", "$5 million users" -> "user"), plural folded, or None
+    when the next word is a function word, a unit word, or no word ("from $40m to", "86.8% and", "$50m.")."""
+    m = COUNTED_AFTER.match(text, entry[0] + len(entry[1]))
+    if not m:
+        return None
+    w = m.group(1).lower()
+    if w in NOT_COUNTED:
+        return None
+    return w[:-1] if w.endswith("s") and not w.endswith("ss") and len(w) > 3 else w
+
+
+def _derived(value, half, unit, approx, have, noun=None, pair_ends=frozenset()):
     """The first operation over two numbers of the contexts (difference, percent-change, ratio, sum) whose result is the
-    claim's number, or None. `have` is [(value, unit)]. A difference and a percent change are sizes: a signed claim
-    number (W1 gate F1) is compared by its absolute value."""
-    pairs = [(a, b) for i, a in enumerate(have) for j, b in enumerate(have) if i != j]
+    claim's number, or None. `have` is [(value, unit, counted noun or None, key)], key = (context, position). A difference
+    and a percent change are sizes: a signed claim number (W1 gate F1) is compared by its absolute value. W3 gate F21:
+    (a) the two operands count the same thing (their nouns match when both have one; never one number with itself), and
+    for a sum or a difference the claim's noun matches theirs when it has one; (b) a sum never adds the two ends of a range
+    or a from-to change (pair_ends: {frozenset of two keys}), while difference, percent change and ratio over them stay."""
+    def same_thing(a, b):
+        return a[3] != b[3] and not (a[2] and b[2] and a[2] != b[2])
+
+    def claim_counts(a, b):
+        return not noun or all(n is None or n == noun for n in (a[2], b[2]))
+
+    pairs = [(a, b) for i, a in enumerate(have) for j, b in enumerate(have) if i != j and same_thing(a, b)]
     size = abs(value)
-    for (a, ua), (b, ub) in pairs:  # difference: same unit; a difference of percentages may be written as points
-        if ((_agree(unit, ua, ub) or (ua == ub == "%" and unit == "")) and _close(size, abs(a - b), half, approx)):
+    for a, b in pairs:  # difference: same unit; a difference of percentages may be written as points
+        if ((_agree(unit, a[1], b[1]) or (a[1] == b[1] == "%" and unit == "")) and claim_counts(a, b)
+                and _close(size, abs(a[0] - b[0]), half, approx)):
             return "difference"
     if unit == "%":
-        for (a, ua), (b, ub) in pairs:
-            if _agree(ua, ub) and a != 0 and _close(size, abs((b - a) / a * 100), half, approx):
+        for a, b in pairs:
+            if _agree(a[1], b[1]) and a[0] != 0 and _close(size, abs((b[0] - a[0]) / a[0] * 100), half, approx):
                 return "percent-change"
     if unit == "x":
-        for (a, ua), (b, ub) in pairs:
-            if _agree(ua, ub) and a != 0 and _close(value, b / a, half, approx):
+        for a, b in pairs:
+            if _agree(a[1], b[1]) and a[0] != 0 and _close(value, b[0] / a[0], half, approx):
                 return "ratio"
-    for (a, ua), (b, ub) in pairs:
-        if _agree(unit, ua, ub) and _close(value, a + b, half, approx):
+    for a, b in pairs:
+        if (_agree(unit, a[1], b[1]) and claim_counts(a, b) and frozenset((a[3], b[3])) not in pair_ends
+                and _close(value, a[0] + b[0], half, approx)):
             return "sum"
     return None
 
@@ -1192,7 +1223,12 @@ def condition_check(statement, runs, items):
             if phrase not in dropped:
                 dropped.append(phrase)
     # W1 gate F6 words in the contexts too, and F5: a pair's second unit carries to a first written without one
-    have = [(v, u) for _, _, _, ctx in contexts for _, _, v, _, u in cmq._carry_range_units(ctx, cmq._all_numbers(ctx))]
+    # W3 gate F21: each number with its counted noun and its place, and the two ends of each range or change (cmq._pairs)
+    have, pair_ends = [], set()
+    for ci, (_, _, _, ctx) in enumerate(contexts):
+        raw = cmq._all_numbers(ctx)
+        pair_ends |= {frozenset(((ci, lo[0]), (ci, hi[0]))) for lo, hi, _ in cmq._pairs(ctx, raw)}
+        have += [(e[2], e[4], _counted(ctx, e), (ci, e[0])) for e in cmq._carry_range_units(ctx, raw)]
     unbacked, derived = [], []
     # a number inside a name is the name's, and one inside a fact already not shown is uncovered already
     spans = [(a, b) for a, b, _ in cmq._names(st)] + uncovered_spans(runs)
@@ -1206,10 +1242,10 @@ def condition_check(statement, runs, items):
         if value is None:
             unbacked.append(written)
             continue
-        same = [v for v, u in have if cmq.units_agree(unit, u)]
+        same = [h[0] for h in have if cmq.units_agree(unit, h[1])]
         if value in same or any(abs(v - value) <= half for v in same):
             continue
-        op = _derived(value, half, unit, _approx_before(st, pos), have)
+        op = _derived(value, half, unit, _approx_before(st, pos), have, _counted(st, (pos, written)), frozenset(pair_ends))
         if op is None:
             unbacked.append(written)
         else:

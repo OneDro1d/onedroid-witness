@@ -394,6 +394,20 @@ class W3GateF21DerivedOperands(unittest.TestCase):
             self.assertEqual(out["finding"], "judged-supports", statement)
             self.assertEqual(out["condition_check"]["derived"], [{"number": number, "op": op}], statement)
 
+    def test_a_number_never_pairs_with_its_own_carried_reading(self):  # mutant W33: 5 and its carried $5 make no $10
+        self.assertUnbacked("Seats cost between 5 and $8 each.", "Seats cost $10 each.", "Seats cost between 5 and $8 each",
+                            "$10")
+
+    def test_singular_and_plural_count_the_same_thing(self):  # mutant W34
+        out = decide("The team has 1 engineer in Paris and 16 engineers in Rome.", "The team has 17 engineers.",
+                     "The team has 1 engineer in Paris and 16 engineers in Rome")
+        self.assertEqual(out["finding"], "judged-supports")
+        self.assertEqual(out["condition_check"]["derived"], [{"number": "17", "op": "sum"}])
+
+    def test_the_noun_is_read_past_a_scale_letter(self):  # mutant W36: the "m" the reader leaves is no counted thing
+        self.assertUnbacked("The site has 5m users and 3m bots.", "The site has 8m users.",
+                            "The site has 5m users and 3m bots", "8")
+
     def test_a_ratio_over_a_change_of_one_counted_thing_stands(self):
         out = decide("Output went from 20 units to 60 units.", "Output grew 3x.", "Output went from 20 units to 60 units")
         self.assertEqual(out["finding"], "judged-supports")

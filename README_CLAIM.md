@@ -3431,8 +3431,18 @@ Secret) is loom-armarium's.
      unbacked. (8) And as decision 274 (11) reads them (W1's fourth gate, RED 3c850f5): a range is read with each end's
      unit and scale ("5 million to 10 million", "$5 to $10"); "scores of" is vague; and a quantity phrase with a scale
      inside a verified quote or right before it must have that scale in the statement, else the condition "scale" is
-     dropped (each quote's place in its sentence is kept for this, `_context_quotes`). Tests (RED first, 0046416):
-     `tests_claim/test_judge_w3_conditions.py`.
+     dropped (each quote's place in its sentence is kept for this, `_context_quotes`). (9) trilix's gate of #90 at d2d21bb
+     (FIX F21; RED 3fd27e3): a derivation's two operands count the same thing. Each number's counted noun is the word after
+     it, past a scale word or a scale letter the reader left ("12 engineers" -> engineer, "5m users" -> user; plural folded;
+     a function or unit word such as to, and, of, percent, points is none). When both operands have one they must match, a
+     number never pairs with itself (or its own carried reading), and for a sum or a difference the statement number's noun
+     must match theirs when it has one; a percent change and a ratio describe the change, so their claim noun is not
+     compared. A sum never adds the two ends of a range or a from-to change (claim_matches_quote._pairs), while difference,
+     percent change and ratio over them stay. So "Revenue rose from $40m to $50m" backs $10m and 25% but not $90m, and "12
+     engineers and 5 designers" backs neither 7 engineers, 17 engineers nor 140%, while "12 engineers in Paris and 5
+     engineers in Rome" still backs 17 engineers. Changed behaviour, on the strict side (trilix's floor: operands that count
+     different things back nothing): "12 engineers and 8 designers" no longer backs "20 people" by a sum. Tests (RED first,
+     0046416): `tests_claim/test_judge_w3_conditions.py`.
 
 276. **A public batch settles on its public chain; lab-qbft is asked again behind it (trilix, 21 Dec 2026, after the
      lab-qbft outage).** At ~17:03Z the homelab restarted and one of the three lab-qbft nodes lost its peers; the notary's
