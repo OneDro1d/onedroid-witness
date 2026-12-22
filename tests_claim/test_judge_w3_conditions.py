@@ -254,6 +254,18 @@ class W1GateF7F9Carry(unittest.TestCase):
         self.assertEqual(out["condition_check"]["dropped"], [])
         self.assertEqual(out["condition_check"]["unbacked"], [])
 
+    def test_the_statements_range_low_end_is_read_at_its_scale(self):  # mutant W25: "5" of "5 and 10 million" is never 5
+        out = decide("The app has 5 million to 10 million users.", "Between 5 and 10 million people use the app.",
+                     "has 5 million to 10 million users")
+        self.assertEqual(out["finding"], "judged-supports")
+        self.assertEqual(out["condition_check"]["unbacked"], [])
+
+    def test_the_statements_range_low_end_takes_its_unit(self):  # mutant W25: "5" of "5-10%" is 5%, never a bare 5
+        out = decide("Churn is 5% to 10% of users.", "Between 5-10% of the users churn.", "Churn is 5% to 10% of users")
+        self.assertEqual(out["finding"], "judged-supports")
+        self.assertEqual(out["condition_check"]["unbacked"], [])
+        self.assertEqual(out["condition_check"]["derived"], [])
+
     def test_the_low_end_keeps_the_high_end_scale(self):
         out = decide("It has 5-10 million users.", "It has 5 million users.", "5-10 million")
         self.assertEqual(out["finding"], js.PARTLY)
