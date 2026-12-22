@@ -6,7 +6,7 @@ F12 (blocking) "from a to b" is a change only after a change verb (rose, fell, g
 F13 (blocking) a suffix the number reader leaves (the "m" of "EUR 5m") does not break a pair when the high end carries the
     same suffix: "€5m–€10m" is a range.
 F14 the year guard: a bare 1900-2099 is a year only after in, since, from, by, until, till, during, through, before or
-    after, or before a month; "It has 1999 to 5,000 users" is a range.
+    after; "It has 1999 to 5,000 users" is a range.
 F15 the front-currency guard is gone: "between 5 and $10" is a range from $5 to $10.
 F16 a vague range is one vague phrase: "a few to several thousand", "tens to hundreds of thousands"."""
 import unittest
@@ -66,8 +66,10 @@ class F14YearGuard(unittest.TestCase):
         self.assertEqual(run("Sales grew in 2025.", "Sales grew in 2025", "Sales grew in 2025 to 4,000 million.").finding,
                          "claim-matches")
 
-    def test_a_year_before_a_month_does_not_pair(self):
-        self.assertEqual(run("Its 2025 March report", "report", "Its 2025 March report to 300 readers.").finding,
+    def test_a_year_after_by_or_since_does_not_pair(self):
+        self.assertEqual(run("It shipped by 2025", "It shipped", "It shipped by 2025 to 4,000 stores.").finding,
+                         "claim-matches")
+        self.assertEqual(run("It has run since 2020", "It has run", "It has run since 2020 to 300 sites.").finding,
                          "claim-matches")
 
 

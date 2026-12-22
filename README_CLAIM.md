@@ -3352,6 +3352,15 @@ Secret) is loom-armarium's.
      floor that does not hang on that list: a quantity phrase with a scale (thousand, million, billion, trillion) inside the
      quote or right before it (only spaces and "of" between) must have that scale in the claim, else condition-dropped
      "scale" ("Oodles of users" against "Oodles of thousands of users").
+     (12) trilix's gate of 3ef3983 (FAIL; RED b8f0a65): F12 "from a to b" is a change only after a change verb (rose,
+     fell, grew, increased, went, climbed, dropped, jumped, cut, declined and their forms, within the three words before
+     "from"); after any other word it is a range ("It has from five to ten million users", "costs from $5 to $10"). This
+     replaces F3b's range-word rule. F13 letters the number reader leaves after the low end (the "m" of "EUR 5m") do not
+     break a pair when the high end carries the same letters ("EUR 5m-EUR 10m"; "5am-10pm" is no pair). F14 the year guard
+     is narrower: a bare 1900-2099 is a year only after in, since, from, by, until, till, during, through, before or after
+     ("in 2025 to $4,000 million" is no pair, "It has 1999 to 5,000 users" is a range). F15 the front-currency guard is
+     gone: "between 5 and $10" is a range from $5 to $10. F16 a vague range is one phrase: "a few to several thousand",
+     "tens to hundreds of thousands".
      Limits, stated on every record: common words are not compared
      ("molecular biology" against "biology" matches, a test says so), a decimal comma ("52,5%") is not read as a decimal
      point, and whether the claim is true was not judged.
