@@ -21,6 +21,8 @@ older records are checked against the keys valid at their time.
 
 - file sha256: `895c5ba7100a547d74181d6e6f74d56074c68c37aa0bf259a3a1a7ed899ce267`
 - key list fingerprint (statement subject): `73df5a4fd1d80ced4495e5250c0c28d82942299a4d039a01a0127177e97ea263`
+- `key_list_sha256` in the live `/api/witness/keys` answer (sha256 of the decoded payload):
+  `3be5f558a0473d0dfda180c9e6e22f54ba7c32b0d2fadcf741ff821dd6a24cd1`
 - signed by `witness:onedroid:20261130-1` and `witness:onedroid:20261204-1`
 
 | key id | ed25519 public key (base64) | sha256 of the 32 raw bytes | valid from | valid to |
