@@ -3370,6 +3370,13 @@ Secret) is loom-armarium's.
      vague range ("a few to many thousands", "some to many users"), never a quantity alone; a vague range of the context
      that the claim does not hold whole drops the condition "range". Changed behaviour, by F12: "From 2023 to 2025 revenue
      grew 5%" against "Revenue grew 5%" is condition-dropped "range", as "Between 2023 and 2025" already was.
+     (14) trilix's gate of 3e1a1b8 (PASS, SHOULD-FIX F20; RED 52a1c9f): a word spelled like a change verb is a noun when
+     the word before it is a determiner (the, a, an, this, that, these, those, its, our, their, his, her, my, your, each,
+     every) or when a finite verb (has, have, is, are, was, holds, contains, offers, spans, includes ...) stands between
+     it and "from": "The rose garden has from 5 to 10 beds", "The cut has from 5 to 10 layers" and "The drop zone holds
+     from 5 to 10 people" are ranges, so a claim of one end is condition-dropped. Accepted false flag, on the strict
+     side: a change written as a noun ("Revenue saw a rise from 5 to 10 percent", "The increase was from 5 to 10%") is
+     read as a range too, so a claim of its end value is condition-dropped, not claim-matches.
      Limits, stated on every record: common words are not compared
      ("molecular biology" against "biology" matches, a test says so), a decimal comma ("52,5%") is not read as a decimal
      point, and whether the claim is true was not judged.
