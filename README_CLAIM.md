@@ -3493,3 +3493,24 @@ Secret) is loom-armarium's.
      at most SETTLED_RETRY_BATCHES per round, one attempt each, the left-out ones next; not asked after SETTLED_RETRY_DAYS;
      a Base batch charged once and never again; prod base mainnet settles; own and no-public results unchanged; all_final
      skips only the pending chains).
+277. **An outside tester's findings (22 Dec 2026): tests.pass 1.1.0, compute.figure 1.2.0, library 1.35.0.** An outside
+     tester ran 34 private checks on prod and reported three false SUPPORTED results and one unclear reason. (1) **F1,
+     tests.pass and a cut-down JUnit file.** The parser counted only the `<testcase>` elements, so a real report cut down to
+     one passing suite was a pass although its own root still declared tests="528" failures="6". Now every `<testsuites>`
+     or `<testsuite>` that declares totals is compared with the test cases under it: declared failures + errors above the
+     counted ones is tests-failed, with detail `declared_failures`; declared tests that match neither the cases run nor the
+     cases run plus skipped (generators differ on whether skipped tests count) give no finding, reason unreadable, detail
+     `totals` "inconsistent". A file that declares no totals is read as before. (2) **F2, compute.figure and a chosen
+     rounding.** `decimals` or `significant` set the tolerance even when they were coarser than the stated number's own
+     digits, so "27.6" with decimals 0 and "25" with 1 significant figure both matched a true 28 (the second record's detail
+     even showed computed_scaled 3 against stated_scaled 2). Now the chosen place is honoured only down to the stated
+     number's last non-zero digit: "13,000" with 2 significant figures is still read at thousands, "30" with 1 at tens, but
+     "25" is read at units and "27.6" at tenths, so both differ from 28. A finer chosen place still narrows ("28" with
+     decimals 2). Changed detail: "+24.198%" with decimals 2 is read at its 3 written decimals (computed_scaled 24198, still a
+     match). The tester's own proposal (round both values to the chosen place) would still pass "27.6" against 28, so this
+     rule is the stricter one. (3) **F4, why a log is unreadable.** A readable log that holds no test report (Playwright's
+     text output, a deploy log) and bytes that are not UTF-8 both gave reason unreadable with an empty detail. The reason
+     stays (no outcome or price changes), and detail `log` now says which: "no-test-report" or "not-utf-8". Reading
+     Playwright's text reporter is not added. (4) **F3, the key list a reader pins**, is not a method change and is answered
+     separately (the bundle's key list is signed by its own keys, so a reader must pin a key from outside our servers).
+     Tests (RED first, 71deafd): `tests_claim/test_external_findings_dec22.py`.
