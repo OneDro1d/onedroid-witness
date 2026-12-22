@@ -83,6 +83,14 @@ class F10RangeAfterUnits(unittest.TestCase):
         self.assertEqual(r.finding, "condition-dropped")
         self.assertEqual(dropped(r), (1, "range"))
 
+    def test_a_longer_hyphenated_run_is_no_range(self):  # mutant G11
+        self.assertEqual(run("It needs 4 parts", "It needs", "It needs 4-10-2 parts.").finding, "claim-matches")
+
+    def test_a_scale_in_words_carries(self):  # mutant G43: "ten million" carries its million to "five"
+        r = run("It has five million users", "users", "It has five to ten million users.")
+        self.assertEqual(r.finding, "condition-dropped")
+        self.assertEqual(dropped(r), (1, "range"))
+
     def test_a_wrong_end_is_still_a_missing_number(self):
         c = "It costs $7"
         r = run(c, "$5 to $10", "It costs $5 to $10.")
@@ -124,6 +132,14 @@ class F11ScaleFloor(unittest.TestCase):
         r = run("Oodles of users signed up", "of millions of users", "Oodles of millions of users signed up.")
         self.assertEqual(r.finding, "condition-dropped")
         self.assertEqual(dropped(r), (1, "scale"))
+
+    def test_a_scale_further_before_the_quote_is_not_this_floor(self):  # mutant G57
+        self.assertEqual(run("Then users signed up", "users signed up",
+                             "Thousands of fans came and then users signed up.").finding, "claim-matches")
+
+    def test_a_claim_number_at_that_scale_keeps_it(self):  # mutant G59: 5k is at the thousands' scale
+        self.assertEqual(run("5k users signed up", "users signed up", "Thousands of users signed up, 5k in all.").finding,
+                         "claim-matches")
 
     def test_a_scale_away_from_the_quote_is_not_this_floor(self):
         self.assertEqual(run("It has 5 million users", "5 million users", "It has 5 million users and thousands of fans.")
