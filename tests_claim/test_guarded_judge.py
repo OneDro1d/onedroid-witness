@@ -81,6 +81,27 @@ class TheChildPrepares(unittest.TestCase):
             g.prepare("a", "a", True, [(b"a " * 131000, "text/plain")])
         self.assertEqual(g.prepare("a", "a b c", True, [(b"a b c x " * 32000, "text/plain")])["detail"]["evidence_items"], 1)
 
+    def test_small_evidence_is_prepared_one_at_a_time(self):
+        import time
+        g, now, most, real = guarded.Guard(), [0], [0], judge.prepare
+        self.addCleanup(setattr, judge, "prepare", real)
+
+        def prepare(*args):
+            now[0] += 1
+            most[0] = max(most[0], now[0])
+            time.sleep(0.05)
+            now[0] -= 1
+            return real(*args)
+        judge.prepare = prepare
+        out = []
+        threads = [threading.Thread(target=lambda: out.append(g.prepare("a", ST, True, [(b"Sales rose.", "text/plain")])["stop"]))
+                   for _ in range(6)]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join(10)
+        self.assertEqual((out, most[0]), ([None] * 6, 1))  # all answered: a small check is never refused as busy
+
     def test_not_text_is_a_value_error_as_in_the_service(self):
         with self.assertRaises(ValueError):
             guarded.Guard().prepare("a", ST, True, [(b"\xff" * 400000, "text/plain")])

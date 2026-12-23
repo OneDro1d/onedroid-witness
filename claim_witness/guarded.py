@@ -60,6 +60,7 @@ class Guard:
     def __init__(self, small=SMALL, memory=MEMORY, cpu_s=CPU_S, wall_s=WALL_S, wait_s=WAIT_S):
         self.small, self.memory, self.cpu_s, self.wall_s, self.wait_s = small, memory, cpu_s, wall_s, wait_s
         self.one = threading.Lock()
+        self.here = threading.Lock()  # one preparation at a time in the service itself: eight at once held eight times the memory
         self.accounts, self.accounts_lock = set(), threading.Lock()
 
     def run(self, account, method_id, params, evidence):
@@ -84,10 +85,11 @@ class Guard:
         the items."""
         if not self.large(entries):
             from . import judge
-            out = judge.prepare(statement, assertion, entries)
-            if _too_long(out):
-                raise TooCostly
-            return out
+            with self.here:
+                out = judge.prepare(statement, assertion, entries)
+                if _too_long(out):
+                    raise TooCostly
+                return out
         entries = [dict(e, files={k: e["files"][k] for k in JUDGE_READS if k in e["files"]}) if isinstance(e, dict)
                    else (bytes(e[0]), e[1]) for e in entries]
         try:
