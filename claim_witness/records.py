@@ -507,7 +507,7 @@ class Records:
                 since_t = parse_iso(since)
             except ValueError:
                 raise WitnessError(422, "invalid-request", "since: like 2026-11-24T10:41:07Z") from None
-        rows = [r for r in self.st.kept_list(account=account, visibility="private") if r["deleted_at"] is None]
+        rows = [r for r in self.st.kept_rows(account=account, visibility="private") if r["deleted_at"] is None]
         rows = [r for r in rows if (method is None or r["method"] == method) and (outcome is None or r["outcome"] == outcome)]
         if since_t is not None:
             from .service import parse_iso
@@ -520,7 +520,8 @@ class Records:
             rows = [r for r in rows if r["record_id"] in hits]
         out = []
         for r in sorted(rows, key=lambda r: (-r["kept_at"], r["record_id"])):
-            d = self._disclosure(r)
+            full = self.st.get_kept(r["record_id"])  # decision 281: one body open at a time
+            d = self._disclosure(full) if full is not None and full["deleted_at"] is None else None
             if d is None:
                 continue
             if q and _norm(q) not in _norm(searchable(d["body"])):
@@ -750,8 +751,8 @@ class Records:
 
     def purge(self, now):
         """Kept evidence past its keep_evidence_days: its files and its key are deleted (the record stays)."""
-        for r in self.st.kept_list():
-            if r["evidence_key_box"] is not None and r["evidence_expires_at"] is not None and r["evidence_expires_at"] <= now:
+        for r in self.st.kept_rows():
+            if r["has_evidence_key"] and r["evidence_expires_at"] is not None and r["evidence_expires_at"] <= now:
                 self.st.delete_kept_evidence(r["record_id"])
                 self.st.update_kept(r["record_id"], evidence_key_box=None, evidence_deleted_at=now)
 
@@ -846,7 +847,7 @@ class Records:
         if arm is None:
             return
         now = self.now()
-        due = [r for r in self.st.kept_list() if self._ndim_due(r, now)]
+        due = [r for r in self.st.kept_rows() if self._ndim_due(r, now)]
         seen = set()
         for r in due:
             if r["account"] in seen or not self._needs_chain(r):
@@ -863,7 +864,7 @@ class Records:
         for c in self.st.ndim_chains():
             if c["state"] == "failed":
                 self.st.update_ndim_chain(c["owner_tag"], state="pending", attempts=0, next_try_at=0, last_error=None)
-        for r in self.st.kept_list():
+        for r in self.st.kept_rows():
             n = r["ndim"] or {}
             if n.get("failed"):
                 n = json.loads(json.dumps(n))

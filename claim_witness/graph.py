@@ -122,10 +122,13 @@ class Graph:
         import json
         rec = self.w.records
         done, edges = set(), 0
-        for row in self.st.kept_list():
-            rid = row["record_id"]
+        for light in self.st.kept_rows():  # decision 281: one record's contents in memory at a time
+            rid = light["record_id"]
             done.add(rid)
             try:
+                row = self.st.get_kept(rid)
+                if row is None:
+                    continue
                 if row["visibility"] == "public":
                     pred = json.loads(dsse.payload_bytes(row["envelope"]))["predicate"]
                 elif row["deleted_at"] is None and (d := rec._disclosure(row)) is not None:
@@ -137,9 +140,18 @@ class Graph:
                 edges += self.record_signed(rid, pred, row["visibility"], row["account"])
             except Exception as e:  # one unreadable row must not stop the rest
                 print(f"graph backfill: {rid[:12]}: {type(e).__name__}", file=sys.stderr, flush=True)
-        for job in self.st.all_jobs():
+        for job_id, job_rid in self.st.answered_jobs():
+            job = {"id": job_id}
             try:
-                if job["state"] != "done" or not job.get("answer") or not job.get("record_id") or job["record_id"] in done:
+                if job_rid in done:
+                    continue
+                have = [e for e in self.st.edges_touching([job_rid]) if e["src"] == job_rid]
+                if have:  # written when it was signed, all together: its answer, megabytes at most, is not opened again
+                    done.add(job_rid)
+                    edges += len(have)
+                    continue
+                job = self.st.get_job(job_id)
+                if job is None or not job.get("answer"):
                     continue
                 ans = self.w._answer_of(job)
                 rid = ans.get("record_id")
