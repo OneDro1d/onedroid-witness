@@ -6,7 +6,8 @@ o commit-absent; no runner output recognised: no finding (unreadable).
 
 A report must agree with itself (external F1, 1.1.0 JUnit; 1.2.0 every format, decision 279). A failure it shows in one place
 and not in another is tests-failed where the format says so itself (a listed failed test, a declared failure, a suite that
-failed to run); any other disagreement is no finding, detail totals "inconsistent".
+failed to run); any other disagreement, or a mark of failure where the counts do not look (_junit_stray, PYTEST_STRAY,
+_go_whole), is no finding, detail totals "inconsistent". A JSON report that writes a key twice is no report.
 
 A log "names a commit" when it carries a JUnit <property> called commit, git_commit, git.commit, vcs.revision, revision,
 GIT_COMMIT or sha with a 7-40 hex value, or a line of the form `commit: <hex>` / `git_commit=<hex>` (any of those names,
@@ -27,7 +28,18 @@ PYTEST_FINAL = re.compile(r"^=+ (.*?) in [0-9.]+s(?: \([^)]*\))? =+$")
 PYTEST_COUNT = re.compile(r"(\d+) (passed|failed|errors?|skipped|xfailed|xpassed|deselected|warnings?)")
 PYTEST_LINE = re.compile(r"^(PASSED|FAILED|ERROR|SKIPPED|XFAIL|XPASS) (\S+)")
 PYTEST_NODE = re.compile(r"::|\.py$")  # a test or a file, not a word of captured output ("FAILED to reach the cache")
+PYTEST_STRAY = re.compile(
+    r"^(?:\S+::.* (?:FAILED|ERROR)\s+\[ *\d+%\]"        # -v: t.py::test_x FAILED   [ 50%]
+    r"|\[gw\d+\] \[ *\d+%\] (?:FAILED|ERROR) .*"        # xdist -v
+    r"|\S+\.py [.sxXRFE]*[FE][.sxXRFE]*(?:\s+\[ *\d+%\])?"  # t.py .F   [100%]
+    r"|=+ (?:FAILURES|ERRORS) =+"
+    r"|!+ (?:Interrupted|stopping after)\b.* !+)$")
+MAX_STRAY_LINE = 2000  # PYTEST_STRAY backtracks: a longer line is not a result line
+PYTEST_PLAIN = re.compile(r"^(\d+ [a-z]+(?:, \d+ [a-z]+)*) in [0-9.]+s(?: \([^)]*\))?$")  # the last line of -q
+PYTEST_COLLECTED = re.compile(r"^collected (\d+) items?\b")
 GO_FAIL_LINE = re.compile(r"^\s*--- FAIL: (\S+)")
+GO_PACKAGE_FAIL = re.compile(r"^FAIL(?:\s|$)")
+JUNIT_FAILED_WORDS = ("failed", "failure", "fail", "error", "broken")
 
 
 def _counts(fmt, passed, failed, errors, skipped):
@@ -40,9 +52,19 @@ def _inconsistent(detail):
     return detail
 
 
+def _once(pairs):
+    if len({k for k, _ in pairs}) != len(pairs):
+        raise ValueError("a key written twice")
+    return dict(pairs)
+
+
+def _loads(text):
+    return json.loads(text, object_pairs_hook=_once)
+
+
 def parse_jest(text):
     try:
-        doc = json.loads(text)
+        doc = _loads(text)
     except ValueError:
         return None
     if not isinstance(doc, dict) or "numTotalTests" not in doc or "testResults" not in doc:
@@ -75,7 +97,7 @@ def parse_jest(text):
         return _counts("jest-json", passed, failed, errors, skipped), failed_names
     # external round 2 a (1.2.0): the totals are compared with the listed tests; some runners count skipped tests as passed
     if (total != sum(listed.values()) or passed not in (listed["passed"], listed["passed"] + listed["skipped"])
-            or doc.get("success") is False):
+            or doc.get("success") is False or doc.get("wasInterrupted") is True):
         return _inconsistent(_counts("jest-json", passed, 0, 0, skipped)), failed_names
     return _counts("jest-json", listed["passed"], 0, 0, listed["skipped"]), failed_names
 
@@ -87,7 +109,7 @@ def parse_go(text):
         if not line:
             continue
         try:
-            e = json.loads(line)
+            e = _loads(line)
         except ValueError:
             return None
         if not isinstance(e, dict) or "Action" not in e:
@@ -119,7 +141,8 @@ def parse_go(text):
 
 
 def _go_whole(events):
-    """Whether each test and package that starts also ends, and no test's own output says it failed (1.2.0)."""
+    """Whether each test and package that starts also ends, and nothing in the log says a test, a package or a build failed
+    (1.2.0; asked only when no failure was counted)."""
     open_ = set()
     for e in events:
         act, test, key = e.get("Action"), e.get("Test"), (e.get("Package"), e.get("Test"))
@@ -127,10 +150,12 @@ def _go_whole(events):
             open_.add(key)
         elif act in ("pass", "fail", "skip"):
             open_.discard(key)
-        elif act == "output" and test:
-            m = GO_FAIL_LINE.match(str(e.get("Output") or ""))
-            if m and m.group(1) == test:
+        elif act == "output":
+            m = (GO_FAIL_LINE if test else GO_PACKAGE_FAIL).match(str(e.get("Output") or ""))
+            if m and (not test or m.group(1) == test):
                 return False
+        elif str(act).lower() in ("fail", "build-fail"):
+            return False
     return not open_
 
 
@@ -155,7 +180,26 @@ def parse_junit(text):
         run = s_passed + s_failed + s_errors
         if tests is not None and tests not in (run, run + s_skipped):
             return _inconsistent(detail), failed_names
+    if not failed and not errors and _junit_stray(root):
+        _inconsistent(detail)
     return detail, failed_names
+
+
+def _junit_stray(root):
+    """Whether a file with no counted failure still marks one: a failure or error element under another parent, name space or
+    letter case, a case whose own status says failed, or declared failures that are not a whole number (1.2.0)."""
+    for el in root.iter():
+        name = el.tag.rsplit("}", 1)[-1].lower()
+        if name in ("failure", "error"):
+            return True
+        if name == "testcase" and any((el.get(a) or "").strip().lower() in JUNIT_FAILED_WORDS for a in ("status", "result")):
+            return True
+        if name in ("testsuite", "testsuites"):
+            for a in ("failures", "errors", "failed"):
+                v = (el.get(a) or "").strip()
+                if v and (not v.isdigit() or (a == "failed" and int(v))):
+                    return True
+    return False
 
 
 def _declared(suite, name):
@@ -188,6 +232,8 @@ def _tally(node):
 def parse_pytest_summary(text):
     final = None
     finals = []
+    stray = False
+    collected = []
     names = {"FAILED": [], "ERROR": []}
     for line in text.splitlines():
         line = line.strip()
@@ -195,23 +241,33 @@ def parse_pytest_summary(text):
         if m and PYTEST_COUNT.search(m.group(1)):
             final = m.group(1)
             finals.append(_pytest_counts(final))
+        m = PYTEST_PLAIN.match(line)
+        if m:
+            c = _pytest_counts(m.group(1))
+            stray = stray or bool(c["failed"] or c["error"])
+        m = PYTEST_COLLECTED.match(line)
+        if m:
+            collected.append(int(m.group(1)))
+        stray = stray or (len(line) <= MAX_STRAY_LINE and PYTEST_STRAY.match(line) is not None)
         m = PYTEST_LINE.match(line)
         if m and m.group(1) in names:
             names[m.group(1)].append(m.group(2))
     if final is None:
         return None
     c = finals[-1]
+    if len(collected) == 1 and len(finals) == 1 and collected[0] > sum(c.values()):
+        stray = True  # tests that were collected and are in no count
     detail, failing = _counts("pytest-summary", c["passed"], c["failed"], c["error"], c["skipped"]), names["FAILED"] + names["ERROR"]
     # external round 2 b (1.2.0): a failure an earlier summary or a result line shows and the last summary does not. Captured
     # output can hold such a line too, so it is no finding, not a failure
-    if not c["failed"] and not c["error"] and (any(f["failed"] or f["error"] for f in finals)
+    if not c["failed"] and not c["error"] and (stray or any(f["failed"] or f["error"] for f in finals)
                                                or any(PYTEST_NODE.search(n) for n in failing)):
         _inconsistent(detail)
     return detail, failing
 
 
 def _pytest_counts(final):
-    c = {"passed": 0, "failed": 0, "error": 0, "skipped": 0}
+    c = {"passed": 0, "failed": 0, "error": 0, "skipped": 0, "deselected": 0}
     for n, word in PYTEST_COUNT.findall(final):
         word = word.rstrip("s") if word.startswith("error") else word
         if word in c:

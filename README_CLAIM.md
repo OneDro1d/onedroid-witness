@@ -3548,7 +3548,14 @@ Secret) is loom-armarium's.
      ("3%" kept "3.5%") and uses the same function. (5) **F3 again.** `witness-verify` ends with
      `RESULT: PASS (key list not pinned)` when the list came from `--keys` or a bundle, so a script that compares the last line
      with `RESULT: PASS` sees it. The exit code stays 0; a search for the words "RESULT: PASS" still finds it.
-     (6) Limits, known: a doctored report that agrees with itself still passes (the method says the log's origin was not
+     (6) **Marks of failure where the counts do not look, found by our own sweep.** With no failure counted, these give no
+     finding, "inconsistent": in JUnit a failure or error element under another parent, name space or letter case, a case
+     whose status or result says failed, and declared failures that are not a whole number (or a `failed` attribute above 0);
+     in pytest a verbose or progress line, a FAILURES or ERRORS section, an interrupted run or a plain -q summary that shows a
+     failure, and more tests collected than counted (one run in the log); in Go a package that prints FAIL, or a build-fail;
+     in Jest `wasInterrupted`. A JSON report that writes a key twice is no report ("no-test-report"). Left alone, because
+     honest reports have them: failure messages on a passed Vitest test (a retry), `flakyFailure`, a panic text in Go output.
+     (7) Limits, known: a doctored report that agrees with itself still passes (the method says the log's origin was not
      verified). judge.supports' own number check still takes a half inclusively; there a model has judged the
      sentence first, and changing it needs a judge version of its own. Not changed here.
      Tests (RED first): `tests_claim/test_external_findings_dec23.py`, with honest reports as Jest 30, Vitest, pytest 9 and Go

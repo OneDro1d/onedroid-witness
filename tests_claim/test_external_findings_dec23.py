@@ -11,6 +11,7 @@ Found by us in the same class: a go test -json test that starts and never ends, 
 claim.matches-quote had c's rule too ("3%" kept "3.5%").
 The honest reports below are what the real runners printed (jest 30, vitest 4, pytest 9, go), shortened."""
 import json
+import time
 import unittest
 
 from claim_witness import methods
@@ -219,6 +220,12 @@ class StrayFailureMarks(unittest.TestCase):
         self.assertEqual(log("collected 5 items / 3 deselected / 2 selected\n=== 2 passed, 3 deselected in 0.1s ===\n").finding,
                          "tests-passed")
         self.assertEqual(log("collected 2 items\n" + FINAL + "\ncollected 2 items\n" + FINAL + "\n").finding, "tests-passed")
+
+    def test_a_very_long_line_is_read_quickly(self):
+        start = time.monotonic()
+        for x in ("a::" * 200000, "! " * 200000, "1 a, " * 100000, "x.py " + "." * 400000):
+            self.assertEqual(log(x + "\n" + FINAL + "\n").finding, "tests-passed")
+        self.assertLess(time.monotonic() - start, 5)
 
     def test_go(self):
         a, end = SameClassGo.A, SameClassGo.END
