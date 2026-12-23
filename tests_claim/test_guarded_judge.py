@@ -102,6 +102,11 @@ class TheChildPrepares(unittest.TestCase):
             t.join(10)
         self.assertEqual((out, most[0]), ([None] * 6, 1))  # all answered: a small check is never refused as busy
 
+    def test_hidden_text_is_not_sent_back(self):
+        page = b"<p>Sales rose.</p><p hidden>" + b"secret word " * 40000 + b"</p>"
+        prep = guarded.Guard().prepare("a", ST, True, [(page, "text/html")])
+        self.assertEqual(prep["items"], [{"visible": "Sales rose."}])
+
     def test_not_text_is_a_value_error_as_in_the_service(self):
         with self.assertRaises(ValueError):
             guarded.Guard().prepare("a", ST, True, [(b"\xff" * 400000, "text/plain")])
