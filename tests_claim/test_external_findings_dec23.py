@@ -168,6 +168,70 @@ class SameClassGo(unittest.TestCase):
         self.assertEqual(r.finding, "tests-failed")
 
 
+class StrayFailureMarks(unittest.TestCase):
+    """Our own sweep after the tester's cases: a mark of failure where the counts do not look. Never a pass, no finding."""
+
+    def test_junit(self):
+        tc = '<testcase classname="a" name="one"/>'
+        for x in ('<testsuite tests="1" failures="0"><testcase name="a" status="failed"/></testsuite>',
+                  '<testsuite tests="1" failures="0"><testcase name="a" result="Failure"/></testsuite>',
+                  '<testsuite><testcase name="a"><x:failure xmlns:x="urn:x"/></testcase></testsuite>',
+                  '<testsuite><testcase name="a"><Failure/></testcase></testsuite>',
+                  f'<testsuite>{tc}<failure message="x"/></testsuite>',
+                  f'<testsuite>{tc}<error message="setup"/></testsuite>',
+                  f'<testsuite tests="1" failures="6.0">{tc}</testsuite>',
+                  f'<testsuite tests="1" errors="-1">{tc}</testsuite>',
+                  f'<testsuites failed="3"><testsuite>{tc}</testsuite></testsuites>'):
+            with self.subTest(x):
+                no_finding(self, log(x, "application/xml"))
+
+    def test_junit_honest_attributes_stand(self):
+        for x in ('<testsuite tests="1" failures="0"><testcase name="a" status="run" result="completed"/></testsuite>',
+                  '<testsuite tests="1" failures="" failed="0"><testcase name="a" status="passed"/></testsuite>',
+                  '<testsuite tests="1"><testcase name="a"><flakyFailure message="x"/><system-out>error</system-out></testcase></testsuite>'):
+            with self.subTest(x):
+                self.assertEqual(log(x, "application/xml").finding, "tests-passed")
+
+    def test_jest_interrupted(self):
+        no_finding(self, log(jest(["passed"], wasInterrupted=True)))
+
+    def test_a_key_written_twice_is_no_report(self):
+        r = log(jest(["passed"]).replace('"numFailedTests": 0', '"numFailedTests": 3, "numFailedTests": 0'))
+        self.assertEqual((r.finding, r.detail), (None, {"log": "no-test-report"}))
+        r = log('{"Action":"fail","Action":"pass","Package":"x","Test":"A"}\n')
+        self.assertEqual((r.finding, r.detail), (None, {"log": "no-test-report"}))
+
+    def test_pytest(self):
+        for x in ("tests/t.py::test_x FAILED                          [ 50%]", "tests/t.py::test_x[a b] ERROR      [100%]",
+                  "[gw0] [ 50%] FAILED tests/t.py::test_x", "tests/t.py .F                     [100%]", "tests/t.py E.",
+                  "=================== FAILURES ===================", "==== ERRORS ====",
+                  "!!!!!!!! Interrupted: 1 error during collection !!!!!!!!", "!!!!!!! stopping after 1 failures !!!!!!!",
+                  "1 failed, 1 passed in 0.02s", "1 error in 0.02s", "collected 5 items"):
+            with self.subTest(x):
+                no_finding(self, log(x + "\n" + FINAL + "\n"))
+
+    def test_pytest_honest_lines_stand(self):
+        for x in ("tests/t.py::test_x PASSED                          [ 50%]", "[gw0] [ 50%] PASSED tests/t.py::test_x",
+                  "tests/t.py ..                     [100%]", "tests/t.py .RxsX", "2 passed in 0.02s", "collected 2 items",
+                  "==================== PASSES ====================", "the run FAILED [ 50%] of the time"):
+            with self.subTest(x):
+                self.assertEqual(log(x + "\n" + FINAL + "\n").finding, "tests-passed")
+        self.assertEqual(log("collected 5 items / 3 deselected / 2 selected\n=== 2 passed, 3 deselected in 0.1s ===\n").finding,
+                         "tests-passed")
+        self.assertEqual(log("collected 2 items\n" + FINAL + "\ncollected 2 items\n" + FINAL + "\n").finding, "tests-passed")
+
+    def test_go(self):
+        a, end = SameClassGo.A, SameClassGo.END
+        for x in (go(*a, {"Action": "output", "Output": "FAIL\n"}, end),
+                  go(*a, {"Action": "output", "Output": "FAIL\texample.com/s\t0.01s\n"}, end),
+                  go(*a, end, {"ImportPath": "example.com/t", "Action": "build-fail"}),
+                  go(*a, {"Action": "FAIL", "Test": "TestA"}, end)):
+            with self.subTest(x):
+                no_finding(self, log(x))
+        self.assertEqual(log(go(*a, {"Action": "output", "Test": "TestA", "Output": "FAIL is a word\n"}, end)).finding,
+                         "tests-passed")
+
+
 class CFigureTies(unittest.TestCase):
     def differs(self, *a, **k):
         r = figure(*a, **k)
