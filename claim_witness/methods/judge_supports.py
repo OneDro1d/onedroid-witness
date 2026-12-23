@@ -200,6 +200,7 @@ The witness's model backend (claim_witness/judge.py) calls the models; everythin
      condition_check {dropped, unbacked, derived}. No model, no charge; without the second question nothing changes. The
      seven prompts are 1.17.0's byte for byte, renamed.
 """
+import collections
 import hashlib
 import html.parser
 import json
@@ -567,11 +568,41 @@ _SR_FORMAT_RE = re.compile(f"[{_SR_FORMAT}]")
 
 
 def _sr_tokens(text):
-    """[(casefolded token, start, end)] of a text, the datamark read as a space (it is one character, so offsets hold): a
+    """(casefolded token, start, end) of a text, in order, the datamark read as a space (it is one character, so offsets hold): a
     word ([^\\W_]+, format characters inside it dropped from the token but kept in its offsets), or one character of a
     no-space script."""
-    return [(_SR_FORMAT_RE.sub("", m.group()).casefold(), m.start(), m.end())
-            for m in _SR_TOKEN.finditer(text.replace(MARK, " "))]
+    for m in _SR_TOKEN.finditer(text.replace(MARK, " ")):
+        yield _SR_FORMAT_RE.sub("", m.group()).casefold(), m.start(), m.end()
+
+
+def _sr_automaton(words):
+    """The suffix automaton of a word list, [(next state by word, link, length)]: one step per word of a text gives the longest
+    run of `words` that ends there, whatever words repeat."""
+    nxt, link, length, last = [{}], [-1], [0], 0
+    for w in words:
+        cur = len(nxt)
+        nxt.append({})
+        link.append(0)
+        length.append(length[last] + 1)
+        p = last
+        while p >= 0 and w not in nxt[p]:
+            nxt[p][w] = cur
+            p = link[p]
+        if p >= 0:
+            q = nxt[p][w]
+            if length[p] + 1 == length[q]:
+                link[cur] = q
+            else:
+                clone = len(nxt)
+                nxt.append(dict(nxt[q]))
+                link.append(link[q])
+                length.append(length[p] + 1)
+                while p >= 0 and nxt[p].get(w) == q:
+                    nxt[p][w] = clone
+                    p = link[p]
+                link[q] = link[cur] = clone
+        last = cur
+    return nxt, link, length
 
 
 def self_reference_threshold(n):
@@ -586,28 +617,29 @@ def self_reference_spans(statement, visible):
     characters inside a word ignored), so case, quote style, dashes, punctuation, line breaks and extra spaces do not matter
     and a claim inside a longer sentence is found in any script. An occurrence is
     a contiguous run of the statement's words of at least self_reference_threshold(len(S)) words; a span runs from its first
-    word's start to its last word's end."""
+    word's start to its last word's end. The text is read once and its words are not kept (README decision 280)."""
     sw = [w for w, _, _ in _sr_tokens(canon.normalise((statement or "").replace(MARK, " ")))]
     if not sw:
         return []
     need = self_reference_threshold(len(sw))
-    where = {}
-    for j, w in enumerate(sw):
-        where.setdefault(w, []).append(j)
-    toks = _sr_tokens(visible)
-    runs = []  # (first token index, last token index) of each run of at least `need` words
-    prev = {}  # statement index j -> length of the run ending at the previous item token and statement word j
-    for i, (w, _, _) in enumerate(toks):
-        cur = {j: prev.get(j - 1, 0) + 1 for j in where.get(w, ())}
-        for j, n in prev.items():
-            if j + 1 not in cur and n >= need:
-                runs.append((i - n, i - 1))
-        prev = cur
-    for j, n in prev.items():
+    nxt, link, length = _sr_automaton(sw)
+    starts = collections.deque(maxlen=len(sw))  # where the last words began: a run is never longer than the statement
+    runs = []  # [first word's index, last word's index, start, end], runs that share a word joined
+    at = n = 0  # the automaton's state, and the length of the longest run of statement words that ends at this word
+    for i, (w, start, end) in enumerate(_sr_tokens(visible)):
+        starts.append(start)
+        while at and w not in nxt[at]:
+            at = link[at]
+            n = length[at]
+        if w in nxt[at]:
+            at, n = nxt[at][w], n + 1
         if n >= need:
-            runs.append((len(toks) - n, len(toks) - 1))
+            if runs and i - n + 1 <= runs[-1][1]:
+                runs[-1][1], runs[-1][3] = i, end
+            else:
+                runs.append([i - n + 1, i, starts[-n], end])
     spans = []
-    for a, b in sorted(_widen(visible, toks[a][1], toks[b][2]) for a, b in runs):
+    for a, b in sorted(_widen(visible, r[2], r[3]) for r in runs):
         if spans and a <= spans[-1][1]:
             spans[-1] = (spans[-1][0], max(spans[-1][1], b))
         else:
@@ -634,13 +666,15 @@ def has_text(visible):
     return _SR_WORD.search(visible.replace(MARK, " ")) is not None
 
 
+_NOT_NEWLINE = re.compile(r"[^\n]")
+
+
 def _blank(text, spans):
-    chars = list(text)
+    out, last = [], 0
     for a, b in spans:
-        for k in range(a, b):
-            if chars[k] != "\n":
-                chars[k] = " "
-    return "".join(chars)
+        out += [text[last:a], _NOT_NEWLINE.sub(" ", text[a:b])]
+        last = b
+    return "".join(out) + text[last:]
 
 
 def mask_self_reference(statement, items):
@@ -658,7 +692,7 @@ def mask_self_reference(statement, items):
 def same_document_sources(found, masked):
     """Indices of the items that held an occurrence of the claim and still have other text (D122: the claim is published in
     that document)."""
-    return sorted({f["source"] for f in found if has_text(masked[f["source"]]["visible"])})
+    return sorted(i for i in {f["source"] for f in found} if has_text(masked[i]["visible"]))
 
 
 # ------------------------------------------------------------------------------------------------------------- input

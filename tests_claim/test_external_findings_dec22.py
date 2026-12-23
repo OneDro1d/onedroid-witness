@@ -125,6 +125,6 @@ class F4WhyALogIsUnreadable(unittest.TestCase):
 
 class Versions(unittest.TestCase):
     def test_versions(self):
-        self.assertEqual(methods.get("tests.pass").version, "1.1.0")
-        self.assertEqual(methods.get("compute.figure").version, "1.2.0")
-        self.assertEqual(methods.LIBRARY_VERSION, "1.35.0")
+        self.assertEqual(methods.get("tests.pass").version, "1.2.0")
+        self.assertEqual(methods.get("compute.figure").version, "1.3.0")
+        self.assertEqual(methods.LIBRARY_VERSION, "1.36.0")

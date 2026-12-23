@@ -103,6 +103,9 @@ class Contract:
         self.assertFalse(st.use_nonce("ak1", "n1", at=1050, window=100))
         self.assertTrue(st.use_nonce("ak2", "n1", at=1050, window=100))
         self.assertTrue(st.use_nonce("ak1", "n1", at=1101, window=100))
+        st.free_nonce("ak1", "n1")  # decision 280: its request got no answer
+        self.assertTrue(st.use_nonce("ak1", "n1", at=1102, window=100))
+        self.assertFalse(st.use_nonce("ak2", "n1", at=1102, window=100))
 
     def test_attempts(self):
         st = self.make()

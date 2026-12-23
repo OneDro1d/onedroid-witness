@@ -34,7 +34,7 @@ import uuid
 
 import urllib.parse
 
-from . import (actions, apify as apify_mod, attempts, crypto, dsse, ids, jcs, judge as judge_mod, methods, observation, ocr,
+from . import (actions, apify as apify_mod, attempts, crypto, dsse, guarded, ids, jcs, judge as judge_mod, methods, observation, ocr,
                record, screen, signer as signer_mod, tarball)
 from .fetcher import YOUTUBE_NOTE, FetchFailed, needs_witness_apify_key, resolved_to_youtube
 from .methods import judge_supports, match_image_text, page_live, post_by_author, recordcheck
@@ -336,6 +336,9 @@ class RateLimit:
             self.hits[account] = q
 
 
+LARGE_FILE_BUSY, BUSY_RETRY_S = "large-file-busy", 5  # decision 280; Indie reads "retry after N s" in the detail
+
+
 class Witness:
     def __init__(self, storage, signer, config):
         self.storage, self.signer, self.cfg = storage, signer, config
@@ -348,6 +351,7 @@ class Witness:
         self.events = {}
         self.events_lock = threading.Lock()
         self.slots = threading.BoundedSemaphore(config.workers)
+        self.guard = guarded.Guard()  # decision 280: large evidence is read in a process of its own
         self.last_purge = None
         self.host_limit = HostLimit(config.host_fetches_per_minute)
         self.agent_key_lock = threading.Lock()  # A3: the 20-active count and the insert, one registration at a time
@@ -847,7 +851,7 @@ class Witness:
         ev = threading.Event()
         with self.events_lock:
             self.events[jid] = ev
-        threading.Thread(target=self._run_job, args=(jid, lambda: self._witness(p)), daemon=True, name=f"job-{jid[:8]}").start()
+        threading.Thread(target=self._run_job, args=(jid, lambda: self._witness_or_free(p)), daemon=True, name=f"job-{jid[:8]}").start()
         return self._respond(jid, p.options["wait"])
 
     def _wait_of(self, body):
@@ -862,7 +866,7 @@ class Witness:
         job = self.storage.get_job(jid)
         if job is not None and job["state"] in ("done", "failed"):
             status, out = self._finished(job)
-            return status, out, {}
+            return status, out, {"Retry-After": str(BUSY_RETRY_S)} if out.get("error") == LARGE_FILE_BUSY else {}
         return 202, {"job_id": jid, "state": job["state"] if job else "queued"}, {"Location": f"/v1/jobs/{jid}"}
 
     def _new_job(self, p, now, state="queued", answer=None, answer_ctx=None, record_id=None, plain=None):
@@ -887,7 +891,9 @@ class Witness:
                 try:
                     answer = work()
                 except WitnessError as e:
-                    self.storage.update_job(jid, state="failed", http_status=e.status, error=e.body())
+                    # busy (decision 280) is no answer to the request: its Idempotency-Key is free for the same request again
+                    free = {"idem_key": None} if e.error == LARGE_FILE_BUSY else {}
+                    self.storage.update_job(jid, state="failed", http_status=e.status, error=e.body(), **free)
                     return
                 except (signer_mod.SignerUnavailable, signer_mod.Refused) as e:
                     self.storage.update_job(jid, state="failed", http_status=503,
@@ -906,6 +912,15 @@ class Witness:
                 ev.set()
 
     # ------------------------------------------------------------------------------------------------------- the check
+
+    def _witness_or_free(self, p):
+        """_witness; a busy answer (decision 280) leaves the agent's nonce unused too, so the same signed request can come again."""
+        try:
+            return self._witness(p)
+        except WitnessError as e:
+            if e.error == LARGE_FILE_BUSY and p.agent is not None:
+                self.storage.free_nonce(p.agent["agent_key_id"], p.agent["nonce"])
+            raise
 
     def _witness(self, p):
         m = p.method
@@ -1079,6 +1094,7 @@ class Witness:
             j = self.cfg.judge.no_run(statement, u.reason, len(p.evidence), count, require, **sq)
         else:
             j = None
+        skip["prepare"] = self._prepare_guarded(p)
         # 1.8.0 (options.screenshot): what is sent, and the images in that order; 1.10.0: each image is a (label, bytes) pair,
         # the label (judge_supports.image_label) a text part sent right before it, N = i = the prompt's EVIDENCE number
         shot_items, shots = [], []
@@ -1154,7 +1170,8 @@ class Witness:
             j = self.cfg.judge.no_run(statement, u.reason, len(p.evidence), 0, 1)
             j["judgment"] = self.cfg.judge._cascade_judgment([], [], None, None)
         else:
-            j = self.cfg.judge.run_cascade(statement, assertion, entries, api_key=p.model_key, skip=p.cascade_skip)
+            j = self.cfg.judge.run_cascade(statement, assertion, entries, api_key=p.model_key, skip=p.cascade_skip,
+                                           prepare=self._prepare_guarded(p))
             if j.get("key_rejected") is not None:  # the router refused the key on every call: no record, nothing signed
                 raise WitnessError(422, "model-key-rejected", judge_mod.key_rejected_detail(j["key_rejected"]))
         if p.options["writer"] is not None:  # Q5: the record says the writer's maker was kept out, and how many it skipped
@@ -1233,7 +1250,22 @@ class Witness:
             img["ocr_readability"] = self._ocr().readability(img["data"])
         if m.id == "match.image-text":
             return self._image_text(p, ev, ctx), rec
-        return methods.run(m.id, p.claim["params"], ev), rec
+        return self._guarded(self.guard.run, p.account, m.id, p.claim["params"], ev), rec
+
+    def _prepare_guarded(self, p):
+        """`prepare` for Judge.run and run_cascade (decision 280): judge.supports' evidence read under the guard's limits."""
+        return lambda *args: self._guarded(self.guard.prepare, p.account, *args)
+
+    def _guarded(self, call, *args):
+        """A call of the guard (decision 280), its refusals as the API's: nothing is signed."""
+        try:
+            return call(*args)
+        except guarded.TooCostly:
+            raise WitnessError(413, "too-costly", "reading this evidence needs more memory or time than one check gets; "
+                                                  "send a smaller file, or only the part the claim is about") from None
+        except guarded.Busy:
+            raise WitnessError(429, LARGE_FILE_BUSY, "one large file per account is read at a time; retry after "
+                                                     f"{BUSY_RETRY_S} s") from None
 
     def _image_text(self, p, ev, ctx):
         """match.image-text (NS-11): the transcriber reads the image (the model sees the fixed prompt and the image only, never

@@ -1663,7 +1663,8 @@ def main(argv=None, out=None):
     r.tlog_keys = tlog_keys
     run_checks(r, env, keys_env, trusted, disclosure, agent_key, files, tar_bytes, a.record_id, seal, records, observations,
                actions=actions, agent_keys=agent_keys)
-    r.line("RESULT: " + ("FAIL" if r.failed else "PASS"))
+    # outside tester, 23 Dec 2026: a script that reads only this line must see that the key list is not pinned
+    r.line("RESULT: " + ("FAIL" if r.failed else "PASS" if trusted else "PASS (key list not pinned)"))
     return 1 if r.failed else 0
 
 

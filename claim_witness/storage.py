@@ -63,6 +63,7 @@ class Storage:
     def add_agent_key(self, row): raise NotImplementedError
     def get_agent_key(self, agent_key_id): raise NotImplementedError
     def use_nonce(self, agent_key_id, nonce, at, window): raise NotImplementedError
+    def free_nonce(self, agent_key_id, nonce): raise NotImplementedError  # decision 280: its request got no answer (busy)
     # M-20261128-SIGNER-KEYS: agent key list and revocation (A3), sealed signer keys (C2), action receipts (B)
     def agent_keys_of(self, account): raise NotImplementedError  # newest first, revoked included
     def revoke_agent_key(self, agent_key_id, at): raise NotImplementedError  # True when it was active
@@ -450,6 +451,11 @@ class MemoryStorage(Storage):
             self.nonces[k] = int(at)
             self._changed()
             return True
+
+    def free_nonce(self, agent_key_id, nonce):
+        with self.lock:
+            self.nonces.pop((agent_key_id, nonce), None)
+            self._changed()
 
     def add_attempt(self, tag, outcome, at):
         with self.lock:

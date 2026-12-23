@@ -3528,3 +3528,66 @@ Secret) is loom-armarium's.
      FAIL: exit codes and results do not change. (3) Limits: GitHub is a second place, not an independent authority (whoever
      controls both could change both); `--trust` takes one list, so a reader pins the list in force at the record's time.
      No method, tarball or vector changes. Tests (RED first, 665fe0a): `tests_claim/test_key_list_pinning.py`.
+279. **A report or a figure must agree with itself (the outside tester's second round, 23 Dec 2026): tests.pass 1.2.0,
+     compute.figure 1.3.0, claim.matches-quote 1.1.0, library 1.36.0.** The tester re-tested 277 and 278 and found three more
+     false SUPPORTED results. 277 had fixed the self-contradicting report for JUnit only; this decision covers every format.
+     (1) **a, Jest JSON** (Vitest writes the same shape). The totals are compared with `testResults`: a listed failed test, a
+     declared failure, a suite marked failed with no failed test, a failed or broken suite count is tests-failed. Totals that
+     do not match the listed tests, a status no runner writes ("FAILED", "error"), or `success: false` with no failure shown (a coverage or snapshot rule can do that), give
+     no finding, reason unreadable, detail `totals` "inconsistent". Tests that did not run count as skipped; a runner that
+     counts skipped tests as passed is read by its list. A report cut to its totals (`testResults: []`) is now no finding; the
+     vector sample had that shape and now lists its test. (2) **b, pytest summary.** A FAILED or ERROR result line that names a
+     test or a .py file, or an earlier summary with failures, while the last summary has none: no finding, "inconsistent".
+     Not tests-failed, because captured output can hold the same line; a line of prose ("FAILED to reach the cache") is not a
+     result line. (3) **go test -json, found by us.** With no failure in the log, a test or package that starts and never ends,
+     or a test whose own output says `--- FAIL:` for it or its subtest, is no finding, "inconsistent". A benchmark is
+     left out: without -v go writes no event that ends it. (4) **c, an exact half.** 235 (3)
+     took anything within half a unit, inclusive, so that half-up and half-even writers both match; that also let 3.5 be
+     written as 3, which neither gives. Now an exact half matches only half-up (away from zero: -3.5 is -4) and half-even.
+     A writer who rounds halves toward positive infinity (-3.5 as -3) or down no longer matches. On a match `computed_scaled`
+     is the value that matched, so it equals `stated_scaled` (2.5 as 3 showed 2 and 3). claim.matches-quote had the same rule
+     ("3%" kept "3.5%") and uses the same function. (5) **F3 again.** `witness-verify` ends with
+     `RESULT: PASS (key list not pinned)` when the list came from `--keys` or a bundle, so a script that compares the last line
+     with `RESULT: PASS` sees it. The exit code stays 0; a search for the words "RESULT: PASS" still finds it.
+     (6) **Marks of failure where the counts do not look, found by our own sweep.** With no failure counted, these give no
+     finding, "inconsistent": in JUnit a failure or error element under another parent, name space or letter case, a case
+     whose status or result says failed, and declared failures that are not a whole number (or a `failed` attribute above 0);
+     in pytest a verbose, progress, xdist or SUBFAILED line, a FAILURES or ERRORS section or a plain -q summary that shows a
+     failure, the banner of a run that was stopped (Interrupted, KeyboardInterrupt, pytest.exit), and more tests collected
+     than counted (one run in the log); in Go a package that prints FAIL, or a build-fail;
+     in Jest `wasInterrupted`. A JSON report that writes a key twice is no report ("no-test-report"). Left alone, because
+     honest reports have them: failure messages on a passed Vitest test (a retry), `flakyFailure`, a panic text in Go output.
+     JUnit totals: a failure in a case is tests-failed whatever the totals say, and a file that holds more passing cases than
+     it declares stands (pytest-rerunfailures writes a case for each try); 277 (1) refused both.
+     (7) **Large and damaged input.** Every reader takes time in proportion to the size of the log, also for one very long
+     line. JSON nested too deep, NaN or Infinity, and counts that are not whole numbers up to 999,999,999 are answered
+     (no finding) instead of raising. claim.matches-quote reads a context of at most 50,000 characters and has a limit on its
+     whole work over every place the quote is in; past either: no finding, reason too-large. It compares long numbers digit
+     for digit (at 28 digits two different ones were equal), as compute.figure does up to 64 characters a number. Its answers
+     are otherwise those of 1.0.0: 100,000 random texts gave no difference but the exact half.
+     (8) Limits, known: pytest's own JUnit file with subtests (tests="4", one case) and a pytest-shard log ("collected 7",
+     3 run) are refused, because they read the same as a cut-down report. A doctored report that agrees with itself still passes (the method says the log's origin was not
+     verified). judge.supports' own number check still takes a half inclusively; there a model has judged the
+     sentence first, and changing it needs a judge version of its own. Not changed here.
+     Tests (RED first): `tests_claim/test_external_findings_dec23.py`, with honest reports as Jest 30, Vitest, pytest 9 and Go
+     print them.
+280. **Large evidence is read in a process of its own (`claim_witness/guarded.py`).** The methods are pure Python, and a file
+     of the largest size the API takes can need many times its size to parse. For tests.pass, compute.figure,
+     claim.matches-quote, quote.in-source and match.text, evidence over 256 KiB is read in a child process with at most
+     448 MiB of address space, 30 s of processor time and 60 s in all; the method code, and so the answer, is the same.
+     A file that needs more, or whose answer is over 3 MiB besides the text for a model (a list of every place a short claim stands in a text that repeats
+     it), is refused with **413 `too-costly`**: nothing is signed, because the limit is the service's and
+     not the method's, so a record would not re-run to it. For judge.supports everything done before a model is asked (each
+     item's text, the search for the claim's own words, the size and injection checks, the input) happens in the child when its
+     evidence, objects and captures together, is over 256 KiB; the service gets back the prepared input. That search now reads a
+     text once and keeps none of its words: the same places are found, and a claim that repeats one word costs no more than
+     another (it took 24 s for 200 KB); a text that is nothing but the claim is looked through once, not once for each place.
+     The 3 MiB hold for judge.supports in the service itself too. One large file is read at a time, and one account has at most one in hand:
+     **429 `large-file-busy`**, with "retry after 5 s" in the detail and a Retry-After header. It is no answer to the request, so
+     the request's Idempotency-Key and its agent's nonce stay free and the same request can be sent again with them. Of a capture only the files a
+     method parses count towards the 256 KiB, never its screenshot. Not covered: pages the fetcher captured are read in the
+     service when they are observed, and images. The api container's memory limit must hold the service and one child: 1 GiB on dev. The image sets
+     `MALLOC_ARENA_MAX=2`, because each request runs in a new thread and glibc's per-thread pools are seldom given back.
+     Honest files of 20 MB (JUnit, Jest, CSV, HTML, a text log) are answered in 0.5 to 16 s; judge.supports says too-large for a
+     20 MB log or page as before, but a text of that size made of very short or very long words, or with one emoji in it, can be
+     413. Tests: `tests_claim/test_guarded.py`, `tests_claim/test_guarded_judge.py`.

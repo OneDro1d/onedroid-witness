@@ -774,6 +774,11 @@ def item_of(entry):
     return js.item_from_object(data, media_type)
 
 
+def prepare(statement, assertion, entries):
+    """js.prepare over evidence entries; ValueError when one of them is not UTF-8 text."""
+    return js.prepare(statement, assertion, [item_of(e) for e in entries])
+
+
 class Judge:
     def __init__(self, backend, models, check_model=None, cascade=None, deadline_s=DEADLINE_DEFAULT_S, agree_model=None,
                  contradicted_check_on=False):
@@ -810,7 +815,7 @@ class Judge:
         c = self.cascade
         return [("stage1", i, m) for i, m in enumerate(c["stage1"])] + [("stage2", 0, c["stage2"]), ("stage3", 0, c["stage3"])]
 
-    def run_cascade(self, statement, assertion, objects, api_key=None, skip=()):
+    def run_cascade(self, statement, assertion, objects, api_key=None, skip=(), prepare=prepare):
         """options.cascade (judge.supports 1.4.0): the measured D119/D120 cascade (js.run_cascade) over evidence entries, as
         run() takes them. Stage 1's three decision models are asked in parallel, then the check (the check model), then
         Stage 2 and Stage 3 only when the cascade reaches them. `skip` holds model ids never asked (the writer's maker, Q5).
@@ -823,12 +828,11 @@ class Judge:
         vars_ = {"statement": statement}
         skip = set(skip)
         try:
-            items = [item_of(o) for o in objects]
+            prep = prepare(statement, assertion, objects)
         except ValueError:
             j = self.no_run(statement, "unreadable", len(objects), 0, 1)
             j["judgment"] = self._cascade_judgment([], [], None, None)
             return j
-        prep = js.prepare(statement, assertion, items)
         names = self.cascade_ids()
         skipped = {(st, i) for st, i, m in self.cascade_specs() if m.id in skip}
         if self.check_model.id in skip:  # trilix on #14: a check model of the writer's maker is skipped too
@@ -1000,7 +1004,7 @@ class Judge:
         return estimate_credits(spec.pricing, tokens, self.max_tokens_for(second_question), min_run=floor, run_fee=fee)
 
     def run(self, statement, assertion, objects, count, require, api_key=None, selection=None, max_credits=CAP_DEFAULT,
-            pl=None, second_question=False, fallback=(), skip_check=False, images=None, skip_agree=False):
+            pl=None, second_question=False, fallback=(), skip_check=False, images=None, skip_agree=False, prepare=prepare):
         """One judgment over evidence entries, each an object (bytes, media_type) or an observation as method evidence
         ({"kind": "observation", "files": {...}}: its text.canonical.txt and hidden-nodes.json, SPEC §5.2):
         {finding, reason, detail, vars, judgment, raw, model_runs, key_rejected, over_cap}. `raw` holds each run's (spec,
@@ -1043,7 +1047,8 @@ class Judge:
         check (its spec joins model_runs). judgment.exception_check.agreement records it: no agree model -> "not-configured"
         (fail open); `skip_agree` (the service sets it when the agree model's maker is the writer's) -> "skipped", no call;
         less than DEADLINE_MIN_START_S left -> "not-run-deadline", no call; else agree / disagree / failed with the agree
-        model's kept passages. The finding is js.apply_exception_check's with that agreement."""
+        model's kept passages. The finding is js.apply_exception_check's with that agreement.
+        `prepare` (README decision 280): what reads the entries; the service passes guarded.Guard.prepare for large ones."""
         vars_ = {"statement": statement}
         saw_image = []
         dl = Deadline(self.deadline_s)
@@ -1052,10 +1057,9 @@ class Judge:
         selection = [m.for_run() if m.listed else m for m in selection]
         count = len(selection)
         try:
-            items = [item_of(o) for o in objects]
+            prep = prepare(statement, assertion, objects)
         except ValueError:
             return self.no_run(statement, "unreadable", len(objects), count, require, second_question)
-        prep = js.prepare(statement, assertion, items)
         items = prep["items"]  # 1.3.0: the claim's own text masked; models see these and quotes are verified against them
         selected, results, fell_through, stopped = [], [], False, False
         if prep["stop"] is None:

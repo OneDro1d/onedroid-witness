@@ -332,6 +332,9 @@ class PostgresStorage(Storage):
                     (agent_key_id, nonce, int(at), int(at) - int(window)), fetch="one")
         return r is not None
 
+    def free_nonce(self, agent_key_id, nonce):
+        self._q("UPDATE nonces SET at = 0 WHERE agent_key_id = %s AND nonce = %s", (agent_key_id, nonce))
+
     def add_attempt(self, tag, outcome, at):
         self._q("INSERT INTO attempts (tag, outcome, at) VALUES (%s, %s, %s)", (tag, outcome, int(at)))
 

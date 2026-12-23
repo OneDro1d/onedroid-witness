@@ -1,4 +1,4 @@
-"""compute.figure 1.1.0 (brief-gaps W2, R16a; 1.1.0 percent-change, verification-tools scan 21 Dec 2026): does a stated figure
+"""compute.figure 1.3.0 (brief-gaps W2, R16a; 1.1.0 percent-change, verification-tools scan 21 Dec 2026): does a stated figure
 follow from the selected cells of a table? Findings: + computed-matches, - computed-differs. No model: the figure is recomputed
 by code with exact decimals.
 
@@ -13,9 +13,10 @@ exactly two cells a, b: a - b, a / b, a / b * 100, (b - a) / a * 100 (the change
 division by zero; a < 0 gives no finding, detail {"base": "negative"}, as writers differ on its sign: the signed formula or
 |a|); sum and average add the cells; count counts them (they need not be numbers). Rounding is
 `decimals`, else `significant` figures of `stated`, else the decimals of `stated` as written. The figure matches when the
-recomputed value is within half a unit of that last place (round-half-up and round-half-even writers both match). detail:
+recomputed value rounds to it at that last place; an exact half may be rounded up (away from zero) or to even, and nothing
+else (1.3.0, rounds_to). detail:
 operation, cells, decimals (negative for significant figures above the units place), computed_scaled and stated_scaled
-(the values times 10^decimals, rounded half-even). A cell that is not a number or is empty, an unknown column, a row out of
+(the values times 10^decimals, rounded half-even, or half-up where that is the one that matches). A cell that is not a number or is empty, an unknown column, a row out of
 range, a two-cell operation over another number of cells, a division by zero, a negative percent-change base or a table
 that is not UTF-8 CSV: no finding,
 reason unreadable."""
@@ -27,12 +28,24 @@ import re
 from . import observed
 from .result import Result
 
-VERSION = "1.2.0"  # 1.1.0 (library 1.32.0): percent-change, (b - a) / a * 100. 1.2.0 (library 1.35.0): external F2
+VERSION = "1.3.0"  # 1.1.0 (library 1.32.0): percent-change, (b - a) / a * 100. 1.2.0 (library 1.35.0): external F2
+# 1.3.0 (library 1.36.0): external round 2 c, a tie matches half-up and half-even only
 OPERATIONS = ("sum", "difference", "ratio", "percentage", "average", "count", "percent-change")
 TWO_CELL = ("difference", "ratio", "percentage", "percent-change")
 PERCENT = ("percentage", "percent-change")  # the operations whose `stated` may end in %
+MAX_NUMBER = 64  # characters of a number, in the claim and in a cell: exact at the precision run() sets
 MAX_COLUMNS, MAX_ROWS, MAX_DECIMALS, MAX_SIGNIFICANT = 20, 1000, 10, 15
 NUMBER = re.compile(r"^[+-]?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.(\d+))?$", re.ASCII)  # ASCII digits only (holdout F5)
+
+
+def rounds_to(value, stated, unit):
+    """Whether value, rounded to a whole number of units, is stated. Off a tie there is one answer (within half a unit); an
+    exact half may be rounded away from zero (half-up) or to the even unit, the two rules writers use, never the third way
+    (3.5 is 4 under both, never 3; 2.5 is 3 or 2)."""
+    off, half = abs(value - stated), unit / 2
+    if off != half:
+        return off < half
+    return abs(stated) > abs(value) or (stated / unit) % 2 == 0
 
 
 def parse_number(text, percent=False):
@@ -40,6 +53,8 @@ def parse_number(text, percent=False):
     if not isinstance(text, str):
         return None
     t = text.strip()
+    if len(t) > MAX_NUMBER:
+        return None
     if percent and t.endswith("%"):
         t = t[:-1].rstrip()
     m = NUMBER.match(t)
@@ -134,7 +149,7 @@ def run(params, evidence):
     if not cells and op in ("sum", "average"):  # a figure over no cells says nothing about the table (holdout F4)
         return Result(None, {"cells": 0}, vars_, reason="unreadable")
     with decimal.localcontext() as ctx:
-        ctx.prec = 60
+        ctx.prec = 200
         if op == "count":
             value = decimal.Decimal(len(cells))
         else:
@@ -159,9 +174,10 @@ def run(params, evidence):
             places = max(places, written)
         elif stated != 0:
             places = max(places, -stated.normalize().as_tuple().exponent)
-        half = decimal.Decimal(5).scaleb(-places - 1)
-        matches = abs(value - stated) <= half
+        matches = rounds_to(value, stated, decimal.Decimal(1).scaleb(-places))
+        stated_scaled = int(stated.scaleb(places).to_integral_value(decimal.ROUND_HALF_EVEN))
         detail = {"operation": op, "cells": len(cells), "decimals": places,
-                  "computed_scaled": int(value.scaleb(places).to_integral_value(decimal.ROUND_HALF_EVEN)),
-                  "stated_scaled": int(stated.scaleb(places).to_integral_value(decimal.ROUND_HALF_EVEN))}
+                  "computed_scaled": stated_scaled if matches
+                  else int(value.scaleb(places).to_integral_value(decimal.ROUND_HALF_EVEN)),
+                  "stated_scaled": stated_scaled}
     return Result("computed-matches" if matches else "computed-differs", detail, vars_)

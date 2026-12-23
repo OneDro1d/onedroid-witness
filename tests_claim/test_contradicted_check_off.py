@@ -44,7 +44,7 @@ def words_ans(*entries):
 class Versions(unittest.TestCase):
     def test_versions(self):
         self.assertEqual(js.VERSION, "1.18.0")
-        self.assertEqual(methods.LIBRARY_VERSION, "1.35.0")
+        self.assertEqual(methods.LIBRARY_VERSION, "1.36.0")
         self.assertEqual(methods.get("judge.supports").version, "1.18.0")
 
     def test_the_limits_no_longer_promise_a_quoting_reader(self):
