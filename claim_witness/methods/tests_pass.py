@@ -1,8 +1,12 @@
-"""tests.pass 1.0.0 (SPEC §4): does a test runner's output report at least one test run and no failures?
+"""tests.pass 1.2.0 (SPEC §4): does a test runner's output report at least one test run and no failures?
 
 Parsers, tried in this order: Jest JSON, `go test -json`, JUnit XML (pytest's --junitxml is JUnit XML), the pytest `-rA`
 summary. Findings: + tests-passed (at least one test run, none failed or errored), - tests-failed, o commit-mismatch,
 o commit-absent; no runner output recognised: no finding (unreadable).
+
+A report must agree with itself (external F1, 1.1.0 JUnit; 1.2.0 every format, decision 279). A failure it shows in one place
+and not in another is tests-failed where the format says so itself (a listed failed test, a declared failure, a suite that
+failed to run); any other disagreement is no finding, detail totals "inconsistent".
 
 A log "names a commit" when it carries a JUnit <property> called commit, git_commit, git.commit, vcs.revision, revision,
 GIT_COMMIT or sha with a 7-40 hex value, or a line of the form `commit: <hex>` / `git_commit=<hex>` (any of those names,
@@ -22,11 +26,18 @@ HEX = re.compile(r"^[0-9a-fA-F]{7,40}$")
 PYTEST_FINAL = re.compile(r"^=+ (.*?) in [0-9.]+s(?: \([^)]*\))? =+$")
 PYTEST_COUNT = re.compile(r"(\d+) (passed|failed|errors?|skipped|xfailed|xpassed|deselected|warnings?)")
 PYTEST_LINE = re.compile(r"^(PASSED|FAILED|ERROR|SKIPPED|XFAIL|XPASS) (\S+)")
+PYTEST_NODE = re.compile(r"::|\.py$")  # a test or a file, not a word of captured output ("FAILED to reach the cache")
+GO_FAIL_LINE = re.compile(r"^\s*--- FAIL: (\S+)")
 
 
 def _counts(fmt, passed, failed, errors, skipped):
     return {"format": fmt, "tests": passed + failed + errors, "passed": passed, "failed": failed, "errors": errors,
             "skipped": skipped}
+
+
+def _inconsistent(detail):
+    detail["totals"] = "inconsistent"
+    return detail
 
 
 def parse_jest(text):
@@ -38,17 +49,35 @@ def parse_jest(text):
         return None
     try:
         failed_names = []
+        listed = {"passed": 0, "failed": 0, "skipped": 0}
+        broken = 0  # suites marked failed that list no failed test: they did not run to the end
         for suite in doc.get("testResults") or []:
+            before = listed["failed"]
             for a in suite.get("assertionResults") or []:
-                if a.get("status") == "failed":
+                status = a.get("status")
+                listed[status if status in ("passed", "failed") else "skipped"] += 1
+                if status == "failed":
                     failed_names.append(str(a.get("fullName") or a.get("title")))
-        failed = int(doc.get("numFailedTests") or 0)
+            if suite.get("status") == "failed" and listed["failed"] == before:
+                broken += 1
+        total = int(doc.get("numTotalTests") or 0)
+        failed = max(int(doc.get("numFailedTests") or 0), listed["failed"])
         passed = int(doc.get("numPassedTests") or 0)
         skipped = int(doc.get("numPendingTests") or 0) + int(doc.get("numTodoTests") or 0)
-        errors = int(doc.get("numRuntimeErrorTestSuites") or 0)
+        errors = max(int(doc.get("numRuntimeErrorTestSuites") or 0), broken)
+        if not failed and not errors:
+            errors = int(doc.get("numFailedTestSuites") or 0)
     except (TypeError, ValueError, AttributeError):
         return None
-    return _counts("jest-json", passed, failed, errors, skipped), failed_names
+    if listed["failed"] and passed + failed > total:  # the totals call the failed test a pass
+        passed = listed["passed"]
+    if failed or errors:
+        return _counts("jest-json", passed, failed, errors, skipped), failed_names
+    # external round 2 a (1.2.0): the totals are compared with the listed tests; some runners count skipped tests as passed
+    if (total != sum(listed.values()) or passed not in (listed["passed"], listed["passed"] + listed["skipped"])
+            or doc.get("success") is False):
+        return _inconsistent(_counts("jest-json", passed, 0, 0, skipped)), failed_names
+    return _counts("jest-json", listed["passed"], 0, 0, listed["skipped"]), failed_names
 
 
 def parse_go(text):
@@ -83,7 +112,26 @@ def parse_go(text):
             if not any(x.get("Action") == "fail" and x.get("Test") and x.get("Package") == e.get("Package") for x in events):
                 errors += 1
                 failed_names.append(pkg or "(package)")
-    return _counts("go-test-json", passed, failed, errors, skipped), failed_names
+    detail = _counts("go-test-json", passed, failed, errors, skipped)
+    if not failed and not errors and not _go_whole(events):
+        _inconsistent(detail)
+    return detail, failed_names
+
+
+def _go_whole(events):
+    """Whether each test and package that starts also ends, and no test's own output says it failed (1.2.0)."""
+    open_ = set()
+    for e in events:
+        act, test, key = e.get("Action"), e.get("Test"), (e.get("Package"), e.get("Test"))
+        if act in ("run", "start"):
+            open_.add(key)
+        elif act in ("pass", "fail", "skip"):
+            open_.discard(key)
+        elif act == "output" and test:
+            m = GO_FAIL_LINE.match(str(e.get("Output") or ""))
+            if m and m.group(1) == test:
+                return False
+    return not open_
 
 
 def parse_junit(text):
@@ -106,8 +154,7 @@ def parse_junit(text):
             return detail, failed_names
         run = s_passed + s_failed + s_errors
         if tests is not None and tests not in (run, run + s_skipped):
-            detail["totals"] = "inconsistent"
-            return detail, failed_names
+            return _inconsistent(detail), failed_names
     return detail, failed_names
 
 
@@ -140,17 +187,30 @@ def _tally(node):
 
 def parse_pytest_summary(text):
     final = None
+    finals = []
     names = {"FAILED": [], "ERROR": []}
     for line in text.splitlines():
         line = line.strip()
         m = PYTEST_FINAL.match(line)
         if m and PYTEST_COUNT.search(m.group(1)):
             final = m.group(1)
+            finals.append(_pytest_counts(final))
         m = PYTEST_LINE.match(line)
         if m and m.group(1) in names:
             names[m.group(1)].append(m.group(2))
     if final is None:
         return None
+    c = finals[-1]
+    detail, failing = _counts("pytest-summary", c["passed"], c["failed"], c["error"], c["skipped"]), names["FAILED"] + names["ERROR"]
+    # external round 2 b (1.2.0): a failure an earlier summary or a result line shows and the last summary does not. Captured
+    # output can hold such a line too, so it is no finding, not a failure
+    if not c["failed"] and not c["error"] and (any(f["failed"] or f["error"] for f in finals)
+                                               or any(PYTEST_NODE.search(n) for n in failing)):
+        _inconsistent(detail)
+    return detail, failing
+
+
+def _pytest_counts(final):
     c = {"passed": 0, "failed": 0, "error": 0, "skipped": 0}
     for n, word in PYTEST_COUNT.findall(final):
         word = word.rstrip("s") if word.startswith("error") else word
@@ -160,7 +220,7 @@ def parse_pytest_summary(text):
             c["passed"] += int(n)
         elif word == "xfailed":
             c["skipped"] += int(n)
-    return _counts("pytest-summary", c["passed"], c["failed"], c["error"], c["skipped"]), names["FAILED"] + names["ERROR"]
+    return c
 
 
 PARSERS = (parse_jest, parse_go, parse_junit, parse_pytest_summary)
@@ -207,7 +267,7 @@ def run(params, evidence):
     if got is None:
         return Result(None, {"log": "no-test-report"}, vars_, reason="unreadable")
     detail, failing = got
-    if detail.get("totals") == "inconsistent":  # external F1: declared totals the file does not hold
+    if detail.get("totals") == "inconsistent":  # external F1 and round 2: the report does not agree with itself
         return Result(None, detail, vars_, reason="unreadable")
     if "declared_failures" in detail:  # external F1: a suite declares failures its cases do not show
         return Result("tests-failed", detail, vars_, failing_tests=failing)

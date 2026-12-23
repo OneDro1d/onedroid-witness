@@ -3528,3 +3528,28 @@ Secret) is loom-armarium's.
      FAIL: exit codes and results do not change. (3) Limits: GitHub is a second place, not an independent authority (whoever
      controls both could change both); `--trust` takes one list, so a reader pins the list in force at the record's time.
      No method, tarball or vector changes. Tests (RED first, 665fe0a): `tests_claim/test_key_list_pinning.py`.
+279. **A report or a figure must agree with itself (the outside tester's second round, 23 Dec 2026): tests.pass 1.2.0,
+     compute.figure 1.3.0, claim.matches-quote 1.1.0, library 1.36.0.** The tester re-tested 277 and 278 and found three more
+     false SUPPORTED results. 277 had fixed the self-contradicting report for JUnit only; this decision covers every format.
+     (1) **a, Jest JSON** (Vitest writes the same shape). The totals are compared with `testResults`: a listed failed test, a
+     declared failure, a suite marked failed with no failed test, a failed or broken suite count is tests-failed. Totals that
+     do not match the listed tests, or `success: false` with no failure shown (a coverage or snapshot rule can do that), give
+     no finding, reason unreadable, detail `totals` "inconsistent". Tests that did not run count as skipped; a runner that
+     counts skipped tests as passed is read by its list. A report cut to its totals (`testResults: []`) is now no finding; the
+     vector sample had that shape and now lists its test. (2) **b, pytest summary.** A FAILED or ERROR result line that names a
+     test or a .py file, or an earlier summary with failures, while the last summary has none: no finding, "inconsistent".
+     Not tests-failed, because captured output can hold the same line; a line of prose ("FAILED to reach the cache") is not a
+     result line. (3) **go test -json, found by us.** With no failure in the log, a test or package that starts and never ends,
+     or a test whose own output says `--- FAIL: <its name>`, is no finding, "inconsistent". (4) **c, an exact half.** 235 (3)
+     took anything within half a unit, inclusive, so that half-up and half-even writers both match; that also let 3.5 be
+     written as 3, which neither gives. Now an exact half matches only half-up (away from zero: -3.5 is -4) and half-even.
+     A writer who rounds halves toward positive infinity (-3.5 as -3) or down no longer matches. On a match `computed_scaled`
+     is the value that matched, so it equals `stated_scaled` (2.5 as 3 showed 2 and 3). claim.matches-quote had the same rule
+     ("3%" kept "3.5%") and uses the same function. (5) **F3 again.** `witness-verify` ends with
+     `RESULT: PASS (key list not pinned)` when the list came from `--keys` or a bundle, so a script that compares the last line
+     with `RESULT: PASS` sees it. The exit code stays 0; a search for the words "RESULT: PASS" still finds it.
+     (6) Limits, known: a doctored report that agrees with itself still passes (the method says the log's origin was not
+     verified). judge.supports' own number check still takes a half inclusively; there a model has judged the
+     sentence first, and changing it needs a judge version of its own. Not changed here.
+     Tests (RED first): `tests_claim/test_external_findings_dec23.py`, with honest reports as Jest 30, Vitest, pytest 9 and Go
+     print them.

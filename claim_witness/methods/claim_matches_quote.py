@@ -1,4 +1,4 @@
-"""claim.matches-quote 1.0.0 (D13 W1, README decision 274): does the claim keep what its quote says? Code only, no model.
+"""claim.matches-quote 1.1.0 (D13 W1, README decision 274; 1.1.0 ties, 279): does the claim keep what its quote says? Code only, no model.
 
 The quote must be in the source, as quote.in-source finds it (canon/1 on both, case kept, a line break counts as a space).
 The claim is then compared with the CONTEXT, the sentence or sentences that hold the quote: a sentence ends at a line break,
@@ -46,9 +46,10 @@ import re
 from decimal import Decimal
 
 from . import canon
+from .compute_figure import rounds_to
 from .result import Result
 
-VERSION = "1.0.0"
+VERSION = "1.1.0"  # 1.1.0 (library 1.36.0): an exact half keeps only half-up and half-even (external round 2 c)
 
 MONTHS = ("January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November",
           "December")
@@ -552,7 +553,7 @@ def _compare(text, flat, quote, claim_text, i):
         same = [v for _, _, v, _, u in have if units_agree(unit, u)]
         if value in same:
             continue
-        if any(abs(v - value) <= half for v in same):
+        if any(rounds_to(v, value, half * 2) for v in same):
             rounded.append(written)
         else:
             missing.append((pos, written))

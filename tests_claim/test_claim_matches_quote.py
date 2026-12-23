@@ -61,7 +61,7 @@ class Registered(unittest.TestCase):
     def test_method_is_registered_mechanical_and_pure(self):
         m = methods.get(MID)
         self.assertIsNotNone(m)
-        self.assertEqual((m.id, m.major, m.version), (MID, 1, "1.0.0"))
+        self.assertEqual((m.id, m.major, m.version), (MID, 1, "1.1.0"))
         self.assertEqual(m.slots, {"source": ("object",)})
         self.assertEqual(m.findings, {"claim-matches": "positive", "claim-rounded": "positive", "quote-absent": "negative",
                                       "number-absent": "negative", "negation-differs": "negative",
@@ -69,7 +69,7 @@ class Registered(unittest.TestCase):
         self.assertTrue(m.mechanical)
         self.assertTrue(m.pure)
         self.assertEqual(m.determinism, "pure")
-        self.assertEqual(methods.LIBRARY_VERSION, "1.35.0")
+        self.assertEqual(methods.LIBRARY_VERSION, "1.36.0")
 
     def test_params_are_checked(self):
         methods.get(MID).check_params({"claim": "Revenue grew 20%.", "quote": "Revenue grew 20%"})
@@ -276,7 +276,7 @@ class ThroughTheApi(k.Base, unittest.TestCase):
                           "--evidence", str(d / "card.txt")], out=buf)
         text = buf.getvalue()
         self.assertEqual(rc, 0, text)
-        self.assertIn("PASS method-rerun: claim.matches-quote 1.0.0", text)
+        self.assertIn("PASS method-rerun: claim.matches-quote 1.1.0", text)
         self.assertNotIn("FAIL", text)
 
 

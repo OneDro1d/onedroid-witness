@@ -36,7 +36,8 @@ GO_PASS = (b'{"Action":"run","Package":"example.com/v","Test":"TestA"}\n'
 JUNIT_FAIL = (b'<testsuite name="s" tests="2"><testcase classname="pkg.A" name="ok"/>'
               b'<testcase classname="pkg.A" name="bad"><failure message="x"/></testcase></testsuite>')
 JEST_PASS = json.dumps({"numTotalTests": 1, "numPassedTests": 1, "numFailedTests": 0, "numPendingTests": 0,
-                        "numRuntimeErrorTestSuites": 0, "testResults": []}, sort_keys=True).encode()
+                        "numRuntimeErrorTestSuites": 0, "testResults": [{"name": "a.test.js", "status": "passed",
+                        "assertionResults": [{"fullName": "a", "status": "passed"}]}]}, sort_keys=True).encode()
 SOURCE = "The witness signs one answer.\nIt is “not a judge of truth” — never.".encode("utf-8")
 
 

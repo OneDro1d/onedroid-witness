@@ -57,6 +57,7 @@ class AJest(unittest.TestCase):
     def test_a_listed_failed_test_is_a_failure_whatever_the_totals_say(self):  # the tester's record 4db84fd5
         r = log(jest(["passed", "failed"], numPassedTests=2, numFailedTests=0))
         self.assertEqual((r.finding, r.detail["failed"], r.failing_tests), ("tests-failed", 1, ["t1"]))
+        self.assertEqual((r.detail["tests"], r.detail["passed"]), (2, 1))
 
     def test_declared_failures_the_list_does_not_show_are_still_failures(self):
         r = log(jest(["passed"], numTotalTests=2, numFailedTests=1))
@@ -71,6 +72,7 @@ class AJest(unittest.TestCase):
     def test_totals_the_list_does_not_hold_give_no_finding(self):
         no_finding(self, log(jest(["passed"], numTotalTests=528, numPassedTests=528)))
         no_finding(self, log(jest([], numTotalTests=2, numPassedTests=2)))
+        no_finding(self, log(jest(["passed"], numTotalTests=5)))
         no_finding(self, log(jest(["pending", "passed"], numPassedTests=0, numPendingTests=2)))
 
     def test_an_unsuccessful_run_with_no_failed_test_gives_no_finding(self):

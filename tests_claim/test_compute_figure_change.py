@@ -45,8 +45,8 @@ def change(stated, row, **extra):
 class Versions(unittest.TestCase):
     def test_method_1_1_0_in_library_1_32_0(self):
         m = methods.get(MID)
-        self.assertEqual(m.version, "1.2.0")  # 1.2.0 (library 1.35.0): external F2
-        self.assertEqual(methods.LIBRARY_VERSION, "1.35.0")
+        self.assertEqual(m.version, "1.3.0")  # 1.2.0 (library 1.35.0): external F2
+        self.assertEqual(methods.LIBRARY_VERSION, "1.36.0")
         self.assertIn("percent-change", m.params_schema["properties"]["operation"]["enum"])
 
 
@@ -147,7 +147,7 @@ class ThroughTheApi(k.Base, unittest.TestCase):
                           "--evidence", str(d / "moves.csv")], out=buf)
         text = buf.getvalue()
         self.assertEqual(rc, 0, text)
-        self.assertIn("PASS method-rerun: compute.figure 1.2.0", text)
+        self.assertIn("PASS method-rerun: compute.figure 1.3.0", text)
         self.assertNotIn("FAIL", text)
 
 
