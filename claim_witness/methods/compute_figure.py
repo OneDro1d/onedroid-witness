@@ -33,6 +33,7 @@ VERSION = "1.3.0"  # 1.1.0 (library 1.32.0): percent-change, (b - a) / a * 100. 
 OPERATIONS = ("sum", "difference", "ratio", "percentage", "average", "count", "percent-change")
 TWO_CELL = ("difference", "ratio", "percentage", "percent-change")
 PERCENT = ("percentage", "percent-change")  # the operations whose `stated` may end in %
+MAX_NUMBER = 64  # characters of a number, in the claim and in a cell: exact at the precision run() sets
 MAX_COLUMNS, MAX_ROWS, MAX_DECIMALS, MAX_SIGNIFICANT = 20, 1000, 10, 15
 NUMBER = re.compile(r"^[+-]?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.(\d+))?$", re.ASCII)  # ASCII digits only (holdout F5)
 
@@ -52,6 +53,8 @@ def parse_number(text, percent=False):
     if not isinstance(text, str):
         return None
     t = text.strip()
+    if len(t) > MAX_NUMBER:
+        return None
     if percent and t.endswith("%"):
         t = t[:-1].rstrip()
     m = NUMBER.match(t)
@@ -146,7 +149,7 @@ def run(params, evidence):
     if not cells and op in ("sum", "average"):  # a figure over no cells says nothing about the table (holdout F4)
         return Result(None, {"cells": 0}, vars_, reason="unreadable")
     with decimal.localcontext() as ctx:
-        ctx.prec = 60
+        ctx.prec = 200
         if op == "count":
             value = decimal.Decimal(len(cells))
         else:

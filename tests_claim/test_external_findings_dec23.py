@@ -9,6 +9,7 @@ c. compute.figure: 3.5 stated as 3 with decimals 0 matched, as anything within h
    only the half-up (away from zero) and the half-even result.
 Found by us in the same class: a go test -json test that starts and never ends, or whose own output says --- FAIL, is no pass;
 claim.matches-quote had c's rule too ("3%" kept "3.5%").
+Large or damaged input is answered in linear time.
 The honest reports below are what the real runners printed (jest 30, vitest 4, pytest 9, go), shortened."""
 import json
 import time
@@ -32,8 +33,24 @@ def figure(stated, cells, operation="sum", **params):
                                   "name": "t.csv", "data": csv}})
 
 
-def quote(claim_text, passage):
-    data = passage.encode()
+LARGE = 1000000
+
+
+class Within:
+    """The block ends in so many seconds. A wide margin on purpose: what it catches takes minutes."""
+    def __init__(self, seconds):
+        self.seconds = seconds
+
+    def __enter__(self):
+        self.start = time.monotonic()
+
+    def __exit__(self, kind, *_):
+        if kind is None and time.monotonic() - self.start > self.seconds:
+            raise AssertionError(f"took {time.monotonic() - self.start:.1f} s, more than {self.seconds}")
+
+
+def quote(claim_text, passage, source=None):
+    data = (passage if source is None else source).encode()
     return methods.run("claim.matches-quote", {"claim": claim_text, "quote": passage},
                        {"source": {"slot": "source", "kind": "object", "sha256": sha(data), "media_type": "text/plain",
                                    "name": "s.txt", "data": data}})
@@ -207,36 +224,125 @@ class StrayFailureMarks(unittest.TestCase):
                   "[gw0] [ 50%] FAILED tests/t.py::test_x", "tests/t.py .F                     [100%]", "tests/t.py E.",
                   "=================== FAILURES ===================", "==== ERRORS ====",
                   "!!!!!!!! Interrupted: 1 error during collection !!!!!!!!", "!!!!!!! stopping after 1 failures !!!!!!!",
-                  "1 failed, 1 passed in 0.02s", "1 error in 0.02s", "collected 5 items"):
+                  "1 failed, 1 passed in 0.02s", "1 error in 0.02s", "collected 5 items",
+                  # trilix's gate of 9852bba: the count style, subtests, and the banners of a run that was stopped
+                  "tests/t.py::test_x FAILED                            [1/2]", "collecting ... collected 5 items",
+                  "SUBFAILED(i=1) tests/t.py::T::test_s - AssertionError: 1 == 1", "tests/t.py u,.                     [100%]",
+                  "[gw0] [100%] SUBFAILED(i='1') tests/t.py::T::test_s", "tests/t.py::T::test_s SUBFAILED(i=1)      [100%]",
+                  "!!!!!!!!!!!!!!!! KeyboardInterrupt !!!!!!!!!!!!!!!!", "!!!!!!!! _pytest.outcomes.Exit: enough !!!!!!!!",
+                  "!!!!!! xdist.dsession.Interrupted: stopping after 1 failures !!!!!!"):
             with self.subTest(x):
                 no_finding(self, log(x + "\n" + FINAL + "\n"))
 
     def test_pytest_honest_lines_stand(self):
         for x in ("tests/t.py::test_x PASSED                          [ 50%]", "[gw0] [ 50%] PASSED tests/t.py::test_x",
                   "tests/t.py ..                     [100%]", "tests/t.py .RxsX", "2 passed in 0.02s", "collected 2 items",
-                  "==================== PASSES ====================", "the run FAILED [ 50%] of the time"):
+                  "==================== PASSES ====================", "the run FAILED [ 50%] of the time",
+                  "tests/t.py ,,.                     [100%]", "[gw0] [100%] SUBPASSED(i='0') tests/t.py::T::test_s",
+                  "tests/t.py F[broken text", "see x.py E", "!!!!!! note !!!!!!", "=== 2 passed, 3 subtests passed in 0.1s ==="):
             with self.subTest(x):
                 self.assertEqual(log(x + "\n" + FINAL + "\n").finding, "tests-passed")
         self.assertEqual(log("collected 5 items / 3 deselected / 2 selected\n=== 2 passed, 3 deselected in 0.1s ===\n").finding,
                          "tests-passed")
         self.assertEqual(log("collected 2 items\n" + FINAL + "\ncollected 2 items\n" + FINAL + "\n").finding, "tests-passed")
 
-    def test_a_very_long_line_is_read_quickly(self):
-        start = time.monotonic()
-        for x in ("a::" * 200000, "! " * 200000, "1 a, " * 100000, "x.py " + "." * 400000):
-            self.assertEqual(log(x + "\n" + FINAL + "\n").finding, "tests-passed")
-        self.assertLess(time.monotonic() - start, 5)
-
     def test_go(self):
         a, end = SameClassGo.A, SameClassGo.END
         for x in (go(*a, {"Action": "output", "Output": "FAIL\n"}, end),
                   go(*a, {"Action": "output", "Output": "FAIL\texample.com/s\t0.01s\n"}, end),
                   go(*a, end, {"ImportPath": "example.com/t", "Action": "build-fail"}),
-                  go(*a, {"Action": "FAIL", "Test": "TestA"}, end)):
+                  go(*a, {"Action": "FAIL", "Test": "TestA"}, end),
+                  go(*a, {"Action": "output", "Output": "--- FAIL: TestA (0.00s)\n"}, end),
+                  go(*a, {"Action": "output", "Test": "TestA", "Output": "    --- FAIL: TestA/sub (0.00s)\n"}, end)):
             with self.subTest(x):
                 no_finding(self, log(x))
         self.assertEqual(log(go(*a, {"Action": "output", "Test": "TestA", "Output": "FAIL is a word\n"}, end)).finding,
                          "tests-passed")
+
+
+class Gate(unittest.TestCase):
+    """trilix's gate of 9852bba, and the same questions asked of the readers next to it."""
+
+    def test_a_jest_status_no_runner_writes_is_not_a_skipped_test(self):
+        for status in ("FAILED", "fail", "error", "broken", "focused", None):
+            with self.subTest(status):
+                no_finding(self, log(jest(["passed", status], numPassedTests=2)))
+                no_finding(self, log(jest(["passed", status], numPendingTests=1)))
+        no_finding(self, log(jest(["passed"], suite="FAILED")))
+        self.assertEqual(log(jest(["passed", "disabled", "todo", "pending", "skipped"], numPendingTests=3)).finding, "tests-passed")
+
+    def test_a_go_benchmark_has_no_end_without_v(self):
+        bench = ({"Action": "run", "Test": "BenchmarkB"}, {"Action": "output", "Test": "BenchmarkB", "Output": "BenchmarkB\n"},
+                 {"Action": "run", "Test": "BenchmarkB/sub"})
+        r = log(go({"Action": "start"}, *SameClassGo.A, *bench, SameClassGo.END))
+        self.assertEqual((r.finding, r.detail["tests"]), ("tests-passed", 1), r.detail)
+
+    def test_junit_a_case_for_each_try_stands(self):  # pytest-rerunfailures: tests="2", three cases
+        tc = '<testcase classname="t" name="f"/>'
+        self.assertEqual(log(f'<testsuite tests="2" failures="0">{tc * 3}</testsuite>', "application/xml").finding, "tests-passed")
+
+    def test_junit_a_failure_is_named_also_when_the_total_is_off(self):  # pytest with subtests: tests="4", one case
+        r = log('<testsuite tests="4" failures="1"><testcase name="s"><failure/></testcase></testsuite>', "application/xml")
+        self.assertEqual((r.finding, r.failing_tests), ("tests-failed", ["s"]))
+
+    def test_damaged_reports_are_answered(self):
+        tc = '<testcase name="a"/>'
+        for x in ("[" * 100000, '{"numTotalTests":1,"testResults":' + "[" * 100000 + "]" * 100000 + "}",
+                  '{"numTotalTests":Infinity,"numPassedTests":1,"testResults":[]}', jest(["passed"], numPassedTests=-1), jest(["passed"], numFailedTests=-1),
+                  jest(["passed"], numTotalTests=10 ** 12), f'<testsuite tests="{"9" * 5000}">{tc}</testsuite>',
+                  f'<testsuite tests="\u00b2">{tc}</testsuite>'):
+            with self.subTest(x[:40]):
+                r = log(x)
+                self.assertEqual((r.finding, r.reason), (None, "unreadable"))
+        r = log('{"Package":["x"],"Action":"run","Test":"A"}\n{"Package":["x"],"Action":"pass","Test":"A"}\n')
+        self.assertEqual(r.finding, "tests-passed")
+        self.assertEqual(log("collected " + "9" * 5000 + " items\n" + FINAL).finding, "tests-passed")
+        self.assertIsNone(log("=== " + "9" * 5000 + " passed in 0.02s ===").finding)
+
+    def test_large_logs_take_linear_time(self):
+        def lines(s):
+            return s * (LARGE // len(s))
+        junit = LARGE // 23
+        cases = {"progress": lines("a.py " + "F" * 1990 + "!\n"), "one progress line": "a.py " + "F" * LARGE + "!",
+                 "names": lines("::" * 990 + " FAILED [x\n"), "verbose": lines("t.py::x FAILED" + " " * 1900 + "\n"),
+                 "banner": "!!" + lines(" interrupted") + "!!", "summary": "=" + lines(" in 1s ("),
+                 "summary digits": "= " + "1" * LARGE + " in 1s =", "summaries": lines("= " + "1" * 1980 + " in 1s =\n"),
+                 "plain": lines("1 a, ")}
+        for name, x in cases.items():
+            with self.subTest(name), Within(5):
+                self.assertEqual(log(x + "\n" + FINAL + "\n").finding, "tests-passed")
+        with Within(5):
+            self.assertEqual(log("<testsuite>" * junit + "</testsuite>" * junit).finding, "tests-failed")
+        with Within(5):
+            r = log("".join('{"Package":"p%d","Action":"fail"}\n' % i for i in range(LARGE // 34)))
+            self.assertEqual((r.finding, r.detail["errors"]), ("tests-failed", LARGE // 34))
+
+    def test_large_sources_take_linear_time(self):
+        for unit in ("1,", "1-2 ", "1 ", "Aa ", "up to ", "hundreds ", "one ", "n't ", "9", "from 1 to 2 "):
+            with self.subTest(unit), Within(5):
+                r = quote("the quote is 3.", "the quote", source="the quote " + unit * (LARGE // len(unit)))
+                self.assertEqual((r.finding, r.reason), (None, "too-large"))
+                r = quote("the quote is 3 and 4,000.", "the quote", source="the quote " + unit * (49000 // len(unit)))
+                self.assertIsNotNone(r.finding)
+        with Within(5):
+            r = quote("The 7.", "q", source="q. " * (LARGE // 3))
+            self.assertEqual((r.finding, r.reason), (None, "too-large"))
+        with Within(5):
+            numbers = " ".join(str(n) for n in range(10000, 18000))
+            r = quote(("7 " * 1990).strip(), "the quote", source="the quote " + numbers)
+            self.assertEqual((r.finding, r.detail["numbers_missing"]), ("number-absent", 1990))
+
+    def test_a_quote_in_many_places_keeps_its_count_and_the_best_place(self):
+        r = quote("Sales rose 5%.", "Sales rose", source="Sales rose 4%.\nSales rose 5%.\nSales rose 6%.\n")
+        self.assertEqual((r.finding, r.detail["occurrences"], r.detail["start"]), ("claim-matches", 3, 15))
+
+    def test_long_numbers_are_compared_digit_for_digit(self):
+        n = "9" * 40
+        self.assertEqual(quote(f"The key is {n}.", f"The key is {n}.").finding, "claim-matches")
+        self.assertEqual(quote(f"The key is {n[:-1]}8.", "The key is", source=f"The key is {n}.").finding, "number-absent")
+        self.assertEqual(figure("9" * 62, ["9" * 62]).finding, "computed-matches")
+        self.assertEqual(figure("9" * 61 + "8", ["9" * 62]).finding, "computed-differs")
+        self.assertEqual(figure("1", ["9" * 5000]).reason, "unreadable")
 
 
 class CFigureTies(unittest.TestCase):

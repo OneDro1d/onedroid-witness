@@ -219,7 +219,8 @@ spec:
             capabilities: {drop: ["ALL"]}
           resources:
             requests: {cpu: 100m, memory: 128Mi}
-            limits: {cpu: "1", memory: 512Mi}
+            # the service, plus one child of at most 448 MiB that reads a large file (claim_witness/guarded.py, decision 280)
+            limits: {cpu: "1", memory: 1Gi}
         - name: signer
           image: IMAGE_PLACEHOLDER
           args: ["signer", "serve"]

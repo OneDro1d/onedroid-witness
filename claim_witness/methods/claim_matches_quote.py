@@ -42,8 +42,9 @@ claim-rounded, claim-matches. A quote found more than once is compared at each o
 is kept (FAVOUR; ties: the earliest), with detail.occurrences. detail is scalars only, as the signer requires (schemas._detail): counts, offsets into the source
 text and into the claim (after canon/1's character step, as the claim was compared), booleans, and the first dropped condition in
 the closed list's own words; never text of the source. Exact decimals, never floats."""
+import bisect
 import re
-from decimal import Decimal
+from decimal import Decimal, localcontext
 
 from . import canon
 from .compute_figure import rounds_to
@@ -101,6 +102,9 @@ FINITE_VERBS = frozenset((
     "includes include included covers cover covered serves serve served employs employ employed seats seated takes "
     "took carries carry carried supports support supported counts lasts lasted weighs weighed measures measured "
     "sells sold costs runs ran").split())
+MAX_CONTEXT = 50000  # characters of one sentence; a longer one (a data file on one line) is no sentence: too-large
+MAX_WORK = 200000000  # over every occurrence of the quote, characters of context times characters of claim, each with a
+CONTEXT_COST, CLAIM_COST = 200, 100  # fixed part for the comparison itself: too-large
 FAVOUR = ("claim-matches", "claim-rounded", "subject-missing", "condition-dropped", "negation-differs", "number-absent")
 MONTH = re.compile(r"\b(" + "|".join(MONTHS) + r")\b")
 WORD = re.compile(r"(?<![\w.])(?:[A-Za-z][A-Za-z0-9&'-]*|\d+(?:\.\d+)*)")  # 422B is one number, never the name "B"
@@ -118,6 +122,7 @@ HEDGES = ("might", "could", "expected to", "estimated", "projected", "plans to")
 HEDGE = re.compile(r"\b(" + "|".join(HEDGES) + r")\b|\b(may)\b", re.IGNORECASE)
 EXACT = ("if", "unless", "except", "excluding", "provided that", "as long as", "subject to", "only", "beta", "preview", "pilot")
 EXACT_RE = re.compile(r"\b(" + "|".join(re.escape(p) for p in EXACT) + r")\b", re.IGNORECASE)
+LINE_END = re.compile("\n")
 SENTENCE_END = re.compile(r"[.!?](?=\s|$)")
 # trilix's gate of 68e7c14: F6 number words are numbers, read in the claim and in the context alike.
 SMALL = {w: i for i, w in enumerate((
@@ -182,14 +187,35 @@ def _word_value(words):
     return Decimal(total + current), largest
 
 
+def _covered(spans):
+    """A test: is a position inside one of the spans? (the spans merged once, so each question is a binary search)"""
+    merged = []
+    for a, b in sorted(spans):
+        if merged and a <= merged[-1][1]:
+            merged[-1][1] = max(merged[-1][1], b)
+        else:
+            merged.append([a, b])
+    starts = [a for a, _ in merged]
+
+    def inside(pos):
+        k = bisect.bisect_right(starts, pos) - 1
+        return k >= 0 and pos < merged[k][1]
+    return inside
+
+
+def _between_before(text, pos):
+    """Whether "between" and spaces end text[:pos]; only the text just before pos is read."""
+    return BETWEEN_BEFORE.search(text[max(0, pos - 80):pos]) is not None
+
+
 def _word_numbers(text, skip=()):
     """[(start, as written, value, half unit, unit)] for each number written in words outside the skip spans (F6)."""
-    out, toks = [], list(LETTERS.finditer(text))
+    out, toks, skipped = [], list(LETTERS.finditer(text)), _covered(skip)
     i = 0
     while i < len(toks):
         t = toks[i]
         w = t.group(0).lower()
-        if any(a <= t.start() < b for a, b in skip) or (t.start() and (text[t.start() - 1].isalnum()
+        if skipped(t.start()) or (t.start() and (text[t.start() - 1].isalnum()
                                                                        or text[t.start() - 1] in ".-")):
             i += 1
             continue
@@ -262,7 +288,8 @@ def _word_numbers(text, skip=()):
 
 def _vague(text, skip=()):
     """[(start, as written)] for each quantity word with no value outside the skip spans (F6 floor)."""
-    return [(m.start(), m.group(1)) for m in VAGUE_RE.finditer(text) if not any(a <= m.start() < b for a, b in skip)]
+    skipped = _covered(skip)
+    return [(m.start(), m.group(1)) for m in VAGUE_RE.finditer(text) if not skipped(m.start())]
 
 
 def _vague_key(phrase):
@@ -299,14 +326,14 @@ def _year(entry, text=None):
         return False
     if text is None:
         return True
-    before = text[:entry[0]].split()[-1:]
+    before = text[max(0, entry[0] - 200):entry[0]].split()[-1:]
     return bool(before) and before[0].lower() in YEAR_BEFORE
 
 
 def _change_verb_before(text, pos):
     """F12, F18: a change verb (CHANGE_VERBS) among the six words before "from" at the end of text[:pos], in the same
     clause: the clause stops at , ; : . ! ? (not a decimal point or a digit group's comma) and at CLAUSE_STOP words."""
-    words = [w.lower() for w in CLAUSE_SPLIT.split(text[:pos])[-1].split()]
+    words = [w.lower() for w in CLAUSE_SPLIT.split(text[max(0, pos - 500):pos])[-1].split()]
     if not words or words[-1] != "from":
         return False
     n = len(words)
@@ -340,7 +367,7 @@ def _letter_scales(text, have):
 
     def joined(a, b):
         gap = text[a[0] + len(a[1]) + (1 if letter(a) else 0):b[0]]
-        between = BETWEEN_BEFORE.search(text, 0, a[0]) is not None
+        between = _between_before(text, a[0])
         return (BETWEEN_SEP if between else PAIR_SEP).fullmatch(gap) is not None
 
     ordered = sorted(have, key=lambda e: e[0])
@@ -364,7 +391,7 @@ def _pairs(text, have):
     ordered = sorted(have, key=lambda e: e[0])
     for lo, hi in zip(ordered, ordered[1:]):
         lo_end, hi_end = lo[0] + len(lo[1]), hi[0] + len(hi[1])
-        between = BETWEEN_BEFORE.search(text, 0, lo[0]) is not None
+        between = _between_before(text, lo[0])
         gap = text[lo_end:hi[0]]
         # F13: letters the reader left after the low end ("m" of "EUR 5m") are skipped when the high end carries the same
         left = re.match(r"[A-Za-z]{1,2}(?![A-Za-z])", gap)
@@ -405,14 +432,16 @@ def _carry_range_units(text, have, replace=False):
     so does its scale ("5-10 million" holds 5 million, "$5-10 billion" $5 billion). A carried unit alone is added and the
     first number keeps its own reading too; a carried scale changes the first number's value, so it replaces that reading,
     and so does any carry when replace is set (the claim's own ranges: F8)."""
-    out = list(have)
+    out, at = list(have), {}
+    for k, e in enumerate(have):
+        at.setdefault(e, k)
     for lo, hi, _ in _pairs(text, have):
         carry = _pair_carry(text, lo, hi)
         if carry is None:
             continue
         carried, scaled = carry
         if replace or scaled:
-            out[out.index(lo)] = carried
+            out[at[lo]] = carried
         else:
             out.append(carried)
     return out
@@ -420,9 +449,9 @@ def _carry_range_units(text, have, replace=False):
 
 def _numbers(text, skip=()):
     """[(start, as written, value, half unit, unit)] for each number of text outside the skip spans."""
-    out = []
+    out, skipped = [], _covered(skip)
     for m in NUMBER.finditer(text):
-        if any(a <= m.start() < b for a, b in skip):
+        if skipped(m.start()):
             continue
         sign, csign, cpre, whole, dec, mark, word, cpost = m.groups()
         whole, dec = whole.replace(",", ""), dec or ""
@@ -528,20 +557,56 @@ def _conditions(text):
     return sorted(found)
 
 
+def _nearest(values, value, half):
+    """Of sorted different values, those that decide whether one is value or rounds to it: value itself, and the first two and
+    the last within half (three within half hold one strictly inside)."""
+    a, b = bisect.bisect_left(values, value - half), bisect.bisect_right(values, value + half)
+    k = bisect.bisect_left(values, value)
+    return values[a:b][:2] + values[a:b][-1:] + values[k:k + 1]
+
+
+class _Marks:
+    """The places of a pattern in text, walked once from left to right: around(pos), for a pos that never goes back, is
+    (the last place before pos or None, the first place at or after pos or None). Nothing else is kept."""
+
+    def __init__(self, pattern, text):
+        self.places, self.last = pattern.finditer(text), None
+        self.next = self._step()
+
+    def _step(self):
+        m = next(self.places, None)
+        return None if m is None else m.start()
+
+    def around(self, pos):
+        while self.next is not None and self.next < pos:
+            self.last, self.next = self.next, self._step()
+        return self.last, self.next
+
+
+def _contexts(text):
+    """A function (i, j) -> (start, end) of the sentence or sentences that hold text[i:j], for places in rising order."""
+    line_before, line_after = _Marks(LINE_END, text), _Marks(LINE_END, text)
+    stop_before, stop_after = _Marks(SENTENCE_END, text), _Marks(SENTENCE_END, text)
+
+    def context(i, j):
+        line, stop = line_before.around(i)[0], stop_before.around(i)[0]
+        start = max(0 if line is None else line + 1, 0 if stop is None else stop + 1, i if i and text[i - 1] in ".!?" else 0)
+        while start < i and text[start].isspace():
+            start += 1
+        line, stop = line_after.around(j)[1], stop_after.around(max(i, j - 1))[1]
+        end = min(len(text) if line is None else line, len(text) if stop is None else stop + 1)
+        return start, max(end, j)
+    return context
+
+
 def _context(text, i, j):
-    start = max(text.rfind("\n", 0, i) + 1, max((m.end() for m in SENTENCE_END.finditer(text, 0, i)), default=0))
-    while start < i and text[start].isspace():
-        start += 1
-    nl = text.find("\n", j)
-    m = SENTENCE_END.search(text, max(i, j - 1))
-    end = min(nl if nl >= 0 else len(text), m.end() if m else len(text))
-    return start, max(end, j)
+    """_contexts for one place (judge_supports reads the sentences around its quotes with it)."""
+    return _contexts(text)(i, j)
 
 
-def _compare(text, flat, quote, claim_text, i):
-    """(finding, detail) for the occurrence of the quote at offset i of the flat text."""
+def _compare(flat, quote, claim_text, i, cs, ce):
+    """(finding, detail) for the occurrence of the quote at offset i of the flat text, read in the context cs to ce."""
     j = i + len(quote)
-    cs, ce = _context(text, i, j)
     ctx = flat[cs:ce]
 
     names = _names(claim_text)
@@ -549,11 +614,16 @@ def _compare(text, flat, quote, claim_text, i):
     have = _carry_range_units(ctx, _all_numbers(ctx))  # F6 words, F5 carried units
     claim_numbers = _carry_range_units(claim_text, _all_numbers(claim_text, spans), replace=True)  # F8
     missing, rounded = [], []
+    by_unit = {}
+    for _, _, v, _, u in have:
+        by_unit.setdefault(u, set()).add(v)
+    by_unit = {u: sorted(vs) for u, vs in by_unit.items()}
     for pos, written, value, half, unit in claim_numbers:
-        same = [v for _, _, v, _, u in have if units_agree(unit, u)]
-        if value in same:
+        same = [vs for u, vs in by_unit.items() if units_agree(unit, u)]
+        near = [v for vs in same for v in _nearest(vs, value, half)]
+        if value in near:
             continue
-        if any(rounds_to(v, value, half * 2) for v in same):
+        if any(rounds_to(v, value, half * 2) for v in near):
             rounded.append(written)
         else:
             missing.append((pos, written))
@@ -567,8 +637,11 @@ def _compare(text, flat, quote, claim_text, i):
 
     claim_bounds = {BOUND_CLASS[p] for _, p, k in _conditions(claim_text) if k == "bound"}
     claim_hedged = any(k == "hedge" for _, _, k in _conditions(claim_text))
-    drops = []
+    drops, seen = [], set()
     for pos, phrase, kind in _conditions(ctx):
+        if (phrase, kind) in seen:  # the first place of each is the one kept
+            continue
+        seen.add((phrase, kind))
         kept = (BOUND_CLASS[phrase] in claim_bounds if kind == "bound" else claim_hedged if kind == "hedge"
                 else _has(claim_text, phrase))
         if not kept:
@@ -621,13 +694,25 @@ def run(params, evidence):
     detail = {"source_chars": len(text)}
     if not quote or not claim_text:
         return Result(None, detail, vars_, reason="unreadable")
-    found = []  # F4: every occurrence, the most favourable finding kept (ties: the earliest)
-    i = flat.find(quote)
-    while i >= 0:
-        found.append(_compare(text, flat, quote, claim_text, i))
-        i = flat.find(quote, i + 1)
-    if not found:
+    i, places = flat.find(quote), 0
+    if i < 0:
         return Result("quote-absent", detail, vars_)
+    found, work, context = [], 0, _contexts(text)  # F4: every occurrence, the most favourable finding kept (ties: the earliest)
+    with localcontext() as ctx:
+        ctx.prec = 5000  # exact: a claim holds at most 4000 characters (at the default 28 digits two long numbers were one)
+        while i >= 0:
+            places += 1
+            cs, ce = context(i, i + len(quote))
+            work += (ce - cs + CONTEXT_COST) * (len(claim_text) + CLAIM_COST)
+            if ce - cs > MAX_CONTEXT or work > MAX_WORK:
+                return Result(None, detail, vars_, reason="too-large")
+            found.append(_compare(flat, quote, claim_text, i, cs, ce))
+            i = flat.find(quote, i + 1)
+            if found[-1][0] == FAVOUR[0]:  # nothing later can be more favourable: the other places are only counted
+                break
+    while i >= 0:
+        places += 1
+        i = flat.find(quote, i + 1)
     finding, best = min(found, key=lambda fd: FAVOUR.index(fd[0]))
-    detail.update(best, occurrences=len(found))
+    detail.update(best, occurrences=places)
     return Result(finding, detail, vars_)

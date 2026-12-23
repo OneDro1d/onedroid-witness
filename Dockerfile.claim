@@ -23,12 +23,14 @@ RUN useradd --uid 10001 --no-create-home --shell /usr/sbin/nologin witness
 WORKDIR /app
 COPY --chmod=0644 requirements-claim.txt ./
 RUN pip install --no-cache-dir --only-binary :all: -r requirements-claim.txt
+# MALLOC_ARENA_MAX: every request is a new thread, and glibc keeps a pool per thread that it seldom gives back (decision 280)
 # --chmod: the build context keeps the files' own modes (0600 in the author's checkout), which user 10001 cannot read
 COPY --chmod=0755 claim_witness/ ./claim_witness/
 COPY --from=redact-copy --chmod=0755 /out/redact-copy /app/bin/redact-copy
 ENV WITNESS_REDACT_BIN=/app/bin/redact-copy \
     WITNESS_TESSERACT_BIN=/usr/bin/tesseract \
     PYTHONDONTWRITEBYTECODE=1 \
+    MALLOC_ARENA_MAX=2 \
     PYTHONUNBUFFERED=1
 USER 10001
 EXPOSE 8080
