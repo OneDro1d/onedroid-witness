@@ -81,6 +81,51 @@ class TheChildPrepares(unittest.TestCase):
             g.prepare("a", "a", True, [(b"a " * 131000, "text/plain")])
         self.assertEqual(g.prepare("a", "a b c", True, [(b"a b c x " * 32000, "text/plain")])["detail"]["evidence_items"], 1)
 
+    def test_evidence_over_32_kib_is_prepared_one_at_a_time(self):
+        import time
+        g, now, most, real = guarded.Guard(), [0], [0], judge.prepare
+        self.addCleanup(setattr, judge, "prepare", real)
+
+        def prepare(*args):
+            now[0] += 1
+            most[0] = max(most[0], now[0])
+            time.sleep(0.05)
+            now[0] -= 1
+            return real(*args)
+        judge.prepare = prepare
+        out, text = [], b"Sales rose. " * 3000
+        self.assertGreater(len(text), guarded.FREE)
+        threads = [threading.Thread(target=lambda: out.append(g.prepare("a", ST, True, [(text, "text/plain")])["stop"]))
+                   for _ in range(6)]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join(10)
+        self.assertEqual((out, most[0]), ([None] * 6, 1))  # all answered: evidence of this size is never refused as busy
+
+    def test_up_to_32_kib_does_not_wait_and_more_does(self):
+        g = guarded.Guard()
+        full = b"x" * guarded.FREE
+        half = b"x" * (guarded.FREE // 2)
+
+        def start(entries):
+            done = threading.Event()
+            t = threading.Thread(target=lambda: (g.prepare("b", ST, True, entries), done.set()), daemon=True)
+            t.start()
+            return t, done
+        waiting = []
+        with g.here:  # another account's preparation is running
+            for entries in ([(b"Sales rose.", "text/plain")], [(full, "text/plain")], [(half, "text/plain")] * 2,
+                            [observation("x" * guarded.FREE)]):
+                self.assertTrue(start(entries)[1].wait(10), "waited")
+            for entries in ([(full + b"x", "text/plain")], [(half, "text/plain"), (half + b"x", "text/plain")],
+                            [observation("x" * (guarded.FREE + 1))]):
+                waiting.append(start(entries))
+            for _, done in waiting:
+                self.assertFalse(done.wait(0.5), "did not wait")
+        for _, done in waiting:
+            self.assertTrue(done.wait(10), "never answered")
+
     def test_hidden_text_is_not_sent_back(self):
         page = b"<p>Sales rose.</p><p hidden>" + b"secret word " * 40000 + b"</p>"
         prep = guarded.Guard().prepare("a", ST, True, [(page, "text/html")])
