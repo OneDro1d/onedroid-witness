@@ -556,9 +556,10 @@ class Browse:
 
     def _dependents(self, rid):
         """Re-index the record.valid records that check rid (V13: their subjects are rid's only while rid is listed)."""
-        for row in self.st.kept_list(visibility="public"):
-            if row["method"] != "record.valid" or row["taken_down_at"] is not None or not self.st.has_browse(row["record_id"]):
+        for light in self.st.kept_rows(visibility="public"):
+            if light["method"] != "record.valid" or light["taken_down_at"] is not None or not self.st.has_browse(light["record_id"]):
                 continue
+            row = self.st.get_kept(light["record_id"])  # decision 281: one at a time
             pred = json.loads(dsse.payload_bytes(row["envelope"]))["predicate"]
             if any(isinstance(e, dict) and e.get("kind") == "record" and e.get("id") == rid for e in pred.get("evidence") or []):
                 self.index(row["record_id"], pred)
@@ -576,13 +577,14 @@ class Browse:
     def backfill(self):
         """Index the public kept records with no browse row yet (kept before this slice); the number indexed."""
         n = 0
-        for row in self.st.kept_list(visibility="public"):
-            if row["taken_down_at"] is None and row["deleted_at"] is None and not self.st.has_browse(row["record_id"]):
+        for light in self.st.kept_rows(visibility="public"):
+            if light["taken_down_at"] is None and light["deleted_at"] is None and not self.st.has_browse(light["record_id"]):
                 try:
+                    row = self.st.get_kept(light["record_id"])  # decision 281: one at a time
                     self.index(row["record_id"], json.loads(dsse.payload_bytes(row["envelope"]))["predicate"])
                     n += 1
                 except Exception as e:  # one unreadable record must not stop the rest
-                    print(f"browse: backfill of {row['record_id'][:12]} failed ({type(e).__name__})", file=sys.stderr, flush=True)
+                    print(f"browse: backfill of {light['record_id'][:12]} failed ({type(e).__name__})", file=sys.stderr, flush=True)
         return n
 
     def unlist(self, account, rid, body):

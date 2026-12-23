@@ -21,6 +21,9 @@ BATCH_FIELDS = ("id", "first_seq", "last_seq", "size", "root", "header", "notary
 KEPT_FIELDS = ("record_id", "account", "visibility", "method", "outcome", "witnessed_at", "envelope", "wrapped_key", "body_box",
                "evidence_key_box", "evidence_expires_at", "evidence_deleted_at", "kept_at", "deleted_at", "taken_down_at",
                "takedown_by", "ndim")
+# decision 281: what a list of kept records holds. Never the contents (an envelope or a body can be megabytes): a caller that
+# needs them opens one record at a time with get_kept
+KEPT_ROW_FIELDS = tuple(k for k in KEPT_FIELDS if k not in ("envelope", "wrapped_key", "body_box", "evidence_key_box"))
 SHARE_FIELDS = ("token_id", "token_hash", "record_id", "account", "evidence", "created_at", "expires_at", "revoked_at")
 # B3W: one n-dim claimant chain per owner, keyed by owner_tag = HMAC(key, account) (never the account itself)
 NDIM_CHAIN_FIELDS = ("owner_tag", "case_id", "claimant_id", "state", "attempts", "next_try_at", "last_error", "created_at",
@@ -47,7 +50,8 @@ class Storage:
     def create_job(self, job): raise NotImplementedError
     def update_job(self, job_id, **fields): raise NotImplementedError
     def get_job(self, job_id): raise NotImplementedError
-    def all_jobs(self): raise NotImplementedError
+    def answered_jobs(self): raise NotImplementedError  # [(id, record_id)] of the jobs that hold an answer, never the answers (281)
+    def all_jobs(self): raise NotImplementedError  # every answer at once: for tests only (281)
     def find_job_by_idem(self, account, idem_key, since): raise NotImplementedError
     def find_job_by_auto(self, account, auto_fp, since): raise NotImplementedError
     def append_signing_log(self, payload_id, predicate_type, at, leaf=None, tier="public"): raise NotImplementedError
@@ -230,7 +234,7 @@ class Storage:
     def put_kept(self, row): raise NotImplementedError
     def get_kept(self, record_id): raise NotImplementedError
     def update_kept(self, record_id, **fields): raise NotImplementedError
-    def kept_list(self, account=None, visibility=None): raise NotImplementedError
+    def kept_rows(self, account=None, visibility=None): raise NotImplementedError  # KEPT_ROW_FIELDS and has_evidence_key
     def put_kept_evidence(self, record_id, rows): raise NotImplementedError
     def get_kept_evidence(self, record_id): raise NotImplementedError
     def delete_kept_evidence(self, record_id): raise NotImplementedError
@@ -321,6 +325,11 @@ class MemoryStorage(Storage):
         with self.lock:
             j = self.jobs.get(job_id)
             return dict(j) if j else None
+
+    def answered_jobs(self):
+        with self.lock:
+            return [(j["id"], j["record_id"]) for j in self.jobs.values()
+                    if j["state"] == "done" and j.get("answer") and j.get("record_id")]
 
     def all_jobs(self):
         with self.lock:
@@ -673,9 +682,10 @@ class MemoryStorage(Storage):
             self.kept[record_id].update(copy.deepcopy(fields))
             self._changed()
 
-    def kept_list(self, account=None, visibility=None):
+    def kept_rows(self, account=None, visibility=None):
         with self.lock:
-            rows = [copy.deepcopy(r) for r in self.kept.values()
+            rows = [dict(copy.deepcopy({k: r[k] for k in KEPT_ROW_FIELDS}), has_evidence_key=r["evidence_key_box"] is not None)
+                    for r in self.kept.values()
                     if (account is None or r["account"] == account) and (visibility is None or r["visibility"] == visibility)]
             return sorted(rows, key=lambda r: (r["kept_at"], r["record_id"]))
 

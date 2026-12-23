@@ -211,8 +211,9 @@ class Search:
     def backfill(self):
         """Index the public kept records that have no row yet (kept before this slice); the number indexed."""
         n = 0
-        for row in self.st.kept_list(visibility="public"):
-            if row["taken_down_at"] is None and self.st.get_search_doc(row["record_id"]) is None:
+        for light in self.st.kept_rows(visibility="public"):
+            if light["taken_down_at"] is None and self.st.get_search_doc(light["record_id"]) is None:
+                row = self.st.get_kept(light["record_id"])  # decision 281: one at a time
                 self.index(row["record_id"], json.loads(dsse.payload_bytes(row["envelope"]))["predicate"])
                 n += 1
         return n

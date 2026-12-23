@@ -13,8 +13,8 @@ import time
 
 import psycopg
 
-from .storage import (BATCH_FIELDS, EDGE_FIELDS, JOB_FIELDS, KEPT_FIELDS, NDIM_CHAIN_FIELDS, NODE_FIELDS, OBS_FIELDS, OUTCOMES,
-                      OUTPUT_FIELDS,
+from .storage import (BATCH_FIELDS, EDGE_FIELDS, JOB_FIELDS, KEPT_FIELDS, KEPT_ROW_FIELDS, NDIM_CHAIN_FIELDS, NODE_FIELDS,
+                      OBS_FIELDS, OUTCOMES, OUTPUT_FIELDS,
                       SHARE_FIELDS, SUBJECT_FIELDS, Conflict, Storage)
 
 MIGRATIONS = pathlib.Path(__file__).resolve().parent / "migrations"
@@ -228,6 +228,10 @@ class PostgresStorage(Storage):
 
     def get_job(self, job_id):
         return self._job(self._q(f"SELECT {', '.join(JOB_FIELDS)} FROM jobs WHERE id = %s", (job_id,), fetch="one"))
+
+    def answered_jobs(self):
+        return [(r[0], r[1]) for r in self._q("SELECT id, record_id FROM jobs WHERE state = 'done' AND answer IS NOT NULL "
+                                              "AND record_id IS NOT NULL ORDER BY created_at, id", fetch="all")]
 
     def all_jobs(self):
         return [self._job(r) for r in self._q(f"SELECT {', '.join(JOB_FIELDS)} FROM jobs", fetch="all")]
@@ -595,15 +599,19 @@ class PostgresStorage(Storage):
             args.append(json.dumps(v) if k in self._JSON_KEPT else v)
         self._q(f"UPDATE kept_records SET {', '.join(cols)} WHERE record_id = %s", (*args, record_id))
 
-    def kept_list(self, account=None, visibility=None):
-        sql, args = f"SELECT {', '.join(KEPT_FIELDS)} FROM kept_records WHERE true", []
+    def kept_rows(self, account=None, visibility=None):
+        sql, args = f"SELECT {', '.join(KEPT_ROW_FIELDS)}, evidence_key_box IS NOT NULL FROM kept_records WHERE true", []
         if account is not None:
             sql += " AND account = %s"
             args.append(account)
         if visibility is not None:
             sql += " AND visibility = %s"
             args.append(visibility)
-        return [self._kept(r) for r in self._q(sql + " ORDER BY kept_at, record_id", args, fetch="all")]
+        rows = [dict(zip(KEPT_ROW_FIELDS + ("has_evidence_key",), r))
+                for r in self._q(sql + " ORDER BY kept_at, record_id", args, fetch="all")]
+        for r in rows:
+            r["ndim"] = json.loads(r["ndim"])
+        return rows
 
     def put_kept_evidence(self, record_id, rows):
         for r in rows:
@@ -705,9 +713,12 @@ class PostgresStorage(Storage):
         self._q("DELETE FROM graph_nodes WHERE id = %s", (node_id,))
 
     def put_edges(self, rows):
-        for r in rows:
-            self._q(f"INSERT INTO graph_edges ({', '.join(EDGE_FIELDS)}) VALUES ({', '.join(['%s'] * len(EDGE_FIELDS))}) "
-                    "ON CONFLICT (src, dst, rel) DO NOTHING", [int(r["at"]) if k == "at" else r.get(k) for k in EDGE_FIELDS])
+        """All of them or none (one statement): graph.backfill takes a record with edges for one whose edges are all there."""
+        if rows:
+            one = f"({', '.join(['%s'] * len(EDGE_FIELDS))})"
+            self._q(f"INSERT INTO graph_edges ({', '.join(EDGE_FIELDS)}) VALUES {', '.join([one] * len(rows))} "
+                    "ON CONFLICT (src, dst, rel) DO NOTHING",
+                    [int(r["at"]) if k == "at" else r.get(k) for r in rows for k in EDGE_FIELDS])
 
     def edges_touching(self, ids):
         ids = list(ids)

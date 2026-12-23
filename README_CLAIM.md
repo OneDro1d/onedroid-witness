@@ -3592,3 +3592,10 @@ Secret) is loom-armarium's.
      Honest files of 20 MB (JUnit, Jest, CSV, HTML, a text log) are answered in 0.5 to 16 s; judge.supports says too-large for a
      20 MB log or page as before, but a text of that size made of very short or very long words, or with one emoji in it, can be
      413. Tests: `tests_claim/test_guarded.py`, `tests_claim/test_guarded_judge.py`.
+281. **A list of records or jobs never holds their contents.** `kept_rows` (it was `kept_list`) returns the short columns of the
+     kept records, and `answered_jobs` the ids of the jobs that hold an answer; an envelope, a body or an answer is opened one
+     row at a time with `get_kept` or `get_job`, and only where it is needed. This holds for the backfills at the start (graph,
+     search, browse), the regular clean-up, the n-dim passes, the takedown re-index and an owner's record search, so the memory
+     of each follows the largest single row and not the size of the tables. At the start, an answer whose edges are already
+     written is not opened: `put_edges` writes a record's edges in one statement, so they are all there or none is. The answers
+     of the API do not change. Tests: `tests_claim/test_list_rows.py`.
