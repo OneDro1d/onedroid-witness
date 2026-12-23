@@ -366,8 +366,8 @@ class Sealer:
         if now - self._settled_asked_at < SETTLED_RETRY_S:
             return
         self._settled_asked_at = now
-        due = [b for b in self.w.storage.batches("anchored") if (b.get("notary") or {}).get("pending_chains")
-               and now - float(b.get("created_at") or 0) < SETTLED_RETRY_DAYS * 86400
+        recent = self.w.storage.batches("anchored", created_after=now - SETTLED_RETRY_DAYS * 86400)
+        due = [b for b in recent if (b.get("notary") or {}).get("pending_chains")
                and now - self._settled_last.get(b["id"], float("-inf")) >= SETTLED_RETRY_S]
         due.sort(key=lambda b: (self._settled_last.get(b["id"], float("-inf")), b["id"]))
         for b in due[:SETTLED_RETRY_BATCHES]:

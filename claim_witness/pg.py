@@ -546,12 +546,15 @@ class PostgresStorage(Storage):
     def get_batch(self, batch_id):
         return self._batch(self._q(f"SELECT {', '.join(BATCH_FIELDS)} FROM batches WHERE id = %s", (batch_id,), fetch="one"))
 
-    def batches(self, state=None):
-        if state is None:
-            rows = self._q(f"SELECT {', '.join(BATCH_FIELDS)} FROM batches ORDER BY first_seq", fetch="all")
-        else:
-            rows = self._q(f"SELECT {', '.join(BATCH_FIELDS)} FROM batches WHERE state = %s ORDER BY first_seq", (state,), fetch="all")
-        return [self._batch(r) for r in rows]
+    def batches(self, state=None, created_after=None):
+        sql, args = f"SELECT {', '.join(BATCH_FIELDS)} FROM batches WHERE true", []
+        if state is not None:
+            sql += " AND state = %s"
+            args.append(state)
+        if created_after is not None:
+            sql += " AND created_at > %s"
+            args.append(created_after)
+        return [self._batch(r) for r in self._q(sql + " ORDER BY first_seq", args, fetch="all")]
 
     def batches_tlog_due(self, max_attempts, limit):
         rows = self._q(f"SELECT {', '.join(BATCH_FIELDS)} FROM batches WHERE tlog IS NOT NULL "
@@ -765,8 +768,8 @@ class PostgresStorage(Storage):
                 "WHERE record_id = %s", (list(embedding), _vec_arg(embedding, self.vector_dim), record_id))
 
     def docs_missing_embedding(self, limit):
-        return [(r[0], r[1]) for r in self._q("SELECT record_id, body FROM search_docs WHERE embedding IS NULL ORDER BY record_id "
-                                              "LIMIT %s", (int(limit),), fetch="all")]
+        return [r[0] for r in self._q("SELECT record_id FROM search_docs WHERE embedding IS NULL ORDER BY record_id LIMIT %s",
+                                      (int(limit),), fetch="all")]
 
     @staticmethod
     def _filters(method, outcome, since):

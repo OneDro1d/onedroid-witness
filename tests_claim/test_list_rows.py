@@ -70,6 +70,36 @@ class Rows(g.Base):
         self.assertEqual(self.opened["kept"], [])
 
 
+    def test_the_texts_without_an_embedding_are_listed_by_id(self):
+        outs = [self.check() for _ in range(3)]
+        for o in outs:
+            self.keep(o)
+        ids = sorted(o["record_id"] for o in outs)
+        self.assertEqual((self.st.docs_missing_embedding(10), self.st.docs_missing_embedding(2)), (ids, ids[:2]))
+
+        class Embedder:
+            def __init__(self):
+                self.seen = []
+
+            def embed(self, text):
+                self.seen.append(text)
+                return [1.0, 0.0]
+        search = self.s.witness.search
+        self.s.witness.cfg.embedder = e = Embedder()
+        real = self.st.docs_missing_embedding
+        self.st.docs_missing_embedding = lambda limit: real(limit) + ["f" * 64]  # one that is gone when its turn comes
+        self.assertEqual((search.embed_missing(10), len(e.seen), real(10)), (3, 3, []))
+
+    def test_batches_by_age(self):
+        for n, (state, at) in enumerate((("anchored", 100), ("anchored", 200), ("pending", 300))):
+            self.st.write_batch({"id": f"b{n}", "first_seq": n, "last_seq": n, "size": 1, "root": "00" * 32, "header": {"n": n},
+                                 "notary": None, "state": state, "created_at": at}, [])
+        def ids(*a, **k):
+            return [b["id"] for b in self.st.batches(*a, **k)]
+        self.assertEqual((ids(), ids("anchored"), ids("anchored", created_after=100), ids(created_after=200.5), ids("pending")),
+                         (["b0", "b1", "b2"], ["b0", "b1"], ["b1"], ["b2"], ["b2"]))
+
+
 class OnMemory(Rows, unittest.TestCase):
     pass
 
@@ -94,6 +124,26 @@ class OnRealPostgres(OnPostgres, Rows, unittest.TestCase):
             tracemalloc.stop()
         self.assertEqual((got["records"], len(self.opened["job"])), (n, n))
         self.assertLess(peak, 8 * size)  # all at once: 20 answers of that size and more
+
+
+    def test_a_start_holds_one_text_to_embed_at_a_time(self):
+        body, n = "\U0001f600" * 100_000, 40  # 400 KB in the database, and 4 bytes a character in Python
+        for _ in range(n):
+            self.keep(self.check())
+        self.st._q("UPDATE search_docs SET body = %s", (body,))
+
+        class Embedder:
+            def embed(self, text):
+                return [1.0, 0.0]
+        self.s.witness.cfg.embedder = Embedder()
+        tracemalloc.start()
+        try:
+            got = self.s.witness.search.embed_missing(1000)
+            peak = tracemalloc.get_traced_memory()[1]
+        finally:
+            tracemalloc.stop()
+        self.assertEqual(got, n)
+        self.assertLess(peak, 5_000_000)  # all at once: 16 MB and more
 
 
 class NoWholeTableRead(unittest.TestCase):

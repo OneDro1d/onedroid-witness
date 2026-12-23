@@ -227,7 +227,7 @@ class Storage:
     def write_batch(self, batch, proofs): raise NotImplementedError
     def update_batch(self, batch_id, **fields): raise NotImplementedError
     def get_batch(self, batch_id): raise NotImplementedError
-    def batches(self, state=None): raise NotImplementedError
+    def batches(self, state=None, created_after=None): raise NotImplementedError
     def batches_tlog_due(self, max_attempts, limit): raise NotImplementedError  # decision 273: pending + failed under the cap, newest first
     def get_seal(self, payload_id): raise NotImplementedError
     # B3, kept records (BD1): ciphertext and wrapped keys only, the owner index as keyed tokens, share tokens as hashes
@@ -265,7 +265,7 @@ class Storage:
     def get_search_doc(self, record_id): raise NotImplementedError
     def delete_search_doc(self, record_id): raise NotImplementedError
     def set_embedding(self, record_id, embedding): raise NotImplementedError
-    def docs_missing_embedding(self, limit): raise NotImplementedError
+    def docs_missing_embedding(self, limit): raise NotImplementedError  # record ids only: a text is opened with get_search_doc (281)
     def search_records(self, tokens, method, outcome, since, account, limit, offset, only=None): raise NotImplementedError
     def semantic_docs(self, method, outcome, since, limit): raise NotImplementedError
     # Decision 224: a vector index of dimension vector_dim (None: none; only PostgresStorage.ensure_vector turns it on), and the
@@ -644,9 +644,10 @@ class MemoryStorage(Storage):
             b = self.batch_rows.get(batch_id)
             return copy.deepcopy(b) if b else None
 
-    def batches(self, state=None):
+    def batches(self, state=None, created_after=None):
         with self.lock:
-            return [copy.deepcopy(b) for b in self.batch_rows.values() if state is None or b["state"] == state]
+            return [copy.deepcopy(b) for b in self.batch_rows.values() if (state is None or b["state"] == state)
+                    and (created_after is None or b["created_at"] > created_after)]
 
     def batches_tlog_due(self, max_attempts, limit):
         with self.lock:
@@ -858,7 +859,7 @@ class MemoryStorage(Storage):
 
     def docs_missing_embedding(self, limit):
         with self.lock:
-            return [(rid, d["body"]) for rid, d in sorted(self.docs.items()) if d["embedding"] is None][:int(limit)]
+            return [rid for rid, d in sorted(self.docs.items()) if d["embedding"] is None][:int(limit)]
 
     def _search_rows(self, method, outcome, since):
         for k in self.kept.values():

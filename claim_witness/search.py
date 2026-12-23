@@ -200,8 +200,11 @@ class Search:
         if self.embedder is None:
             return 0
         n = 0
-        for rid, body in self.st.docs_missing_embedding(limit):
-            vec = self._embed(body)
+        for rid in self.st.docs_missing_embedding(limit):
+            doc = self.st.get_search_doc(rid)  # decision 281: one text at a time
+            if doc is None:  # taken down since the ids were read
+                continue
+            vec = self._embed(doc["body"])
             if vec is None:
                 break
             self.st.set_embedding(rid, vec)

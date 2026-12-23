@@ -3596,6 +3596,7 @@ Secret) is loom-armarium's.
      kept records, and `answered_jobs` the ids of the jobs that hold an answer; an envelope, a body or an answer is opened one
      row at a time with `get_kept` or `get_job`, and only where it is needed. This holds for the backfills at the start (graph,
      search, browse), the regular clean-up, the n-dim passes, the takedown re-index and an owner's record search, so the memory
-     of each follows the largest single row and not the size of the tables. At the start, an answer whose edges are already
+     of each follows the largest single row and not the size of the tables. The start embeds the records that have no embedding
+     one text at a time too, and the sealer reads only the anchored batches young enough to be asked about again. At the start, an answer whose edges are already
      written is not opened: `put_edges` writes a record's edges in one statement, so they are all there or none is. The answers
      of the API do not change. Tests: `tests_claim/test_list_rows.py`.
