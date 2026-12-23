@@ -8,6 +8,7 @@ code is the same in the child, so a check that ends there gives the same answer 
 
 One large file is read at a time (the memory is counted once in the container's limit), and one account has at most one in
 hand, so an account cannot take every worker (429 large-file-busy)."""
+import contextlib
 import json
 import pathlib
 import pickle
@@ -17,6 +18,7 @@ import threading
 
 SMALL = 256 << 10  # bytes of evidence read in the service itself. The slowest small input known: 49,000 bytes made for it keep
 # claim.matches-quote busy for 12 s of processor time, up to its own work limit (too-large); the service answers meanwhile
+FREE = 32 << 10  # bytes of judge.supports evidence prepared without waiting for another preparation in the service
 MEMORY = 448 << 20  # address space of the child, the interpreter included
 CPU_S = 30
 WALL_S = 60  # the container has one processor, shared with the service
@@ -56,11 +58,17 @@ def size_of(evidence):
     return n
 
 
+def judged_size(entries):
+    """Bytes of judge.supports' evidence entries (judge.item_of), all together."""
+    return sum(sum(len(e["files"].get(k) or b"") for k in JUDGE_READS) if isinstance(e, dict) else len(e[0]) for e in entries)
+
+
 class Guard:
     def __init__(self, small=SMALL, memory=MEMORY, cpu_s=CPU_S, wall_s=WALL_S, wait_s=WAIT_S):
         self.small, self.memory, self.cpu_s, self.wall_s, self.wait_s = small, memory, cpu_s, wall_s, wait_s
         self.one = threading.Lock()
-        self.here = threading.Lock()  # one preparation at a time in the service itself: eight at once held eight times the memory
+        self.here = threading.Lock()  # one preparation of evidence over FREE at a time in the service itself: eight at once held
+        # eight times the memory. Up to FREE it does not wait, so a short text is not held up by the longer ones of others
         self.accounts, self.accounts_lock = set(), threading.Lock()
 
     def run(self, account, method_id, params, evidence):
@@ -76,8 +84,7 @@ class Guard:
 
     def large(self, entries):
         """Whether judge.supports' evidence entries (judge.item_of), all together, are read in the child."""
-        return sum(sum(len(e["files"].get(k) or b"") for k in JUDGE_READS) if isinstance(e, dict) else len(e[0])
-                   for e in entries) > self.small
+        return judged_size(entries) > self.small
 
     def prepare(self, account, statement, assertion, entries):
         """judge.prepare: everything done to the evidence before a model is asked, in the child when it is large. The child
@@ -85,7 +92,7 @@ class Guard:
         the items."""
         if not self.large(entries):
             from . import judge
-            with self.here:
+            with self.here if judged_size(entries) > FREE else contextlib.nullcontext():
                 out = judge.prepare(statement, assertion, entries)
                 if _too_long(out):
                     raise TooCostly

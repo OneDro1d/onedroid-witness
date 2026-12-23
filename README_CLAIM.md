@@ -3582,7 +3582,8 @@ Secret) is loom-armarium's.
      evidence, objects and captures together, is over 256 KiB; the service gets back the prepared input. That search now reads a
      text once and keeps none of its words: the same places are found, and a claim that repeats one word costs no more than
      another (it took 24 s for 200 KB); a text that is nothing but the claim is looked through once, not once for each place.
-     The 3 MiB hold for judge.supports in the service itself too, where one preparation runs at a time (the others wait). One large file is read at a time, and one account has at most one in hand:
+     The 3 MiB hold for judge.supports in the service itself too. There, evidence over 32 KiB is prepared one at a time: a request with evidence between 32 KiB and
+     256 KiB waits for the ones before it, another account's too. Evidence up to 32 KiB, all items together, never waits. One large file is read at a time, and one account has at most one in hand:
      **429 `large-file-busy`**, with "retry after 5 s" in the detail and a Retry-After header. It is no answer to the request, so
      the request's Idempotency-Key and its agent's nonce stay free and the same request can be sent again with them. Of a capture only the files a
      method parses count towards the 256 KiB, never its screenshot. Not covered: pages the fetcher captured are read in the
