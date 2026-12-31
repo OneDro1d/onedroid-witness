@@ -2218,7 +2218,8 @@ class Witness:
     def _screen(self, p, statement):
         ev = [dict(e, data=p.objects[e["sha256"]]) if e["kind"] == "object" else dict(e) for e in p.evidence]
         try:
-            self.screener.screen_public(p.claim, statement, ev, extra_texts=getattr(p, "disclosed_texts", None) or ())
+            extra = list(getattr(p, "disclosed_texts", None) or ()) + screen.option_texts(p.options)
+            self.screener.screen_public(p.claim, statement, ev, extra_texts=extra, disclosing=p.method.id == "record.disclose")
         except screen.ScreenRefused as e:
             raise WitnessError(422, e.code, e.detail) from None
         except screen.ScreenUnavailable as e:

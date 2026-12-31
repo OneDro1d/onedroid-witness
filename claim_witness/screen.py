@@ -93,10 +93,27 @@ def _iban_ok(s):
         return False
 
 
+# A release date inside a model id ("claude-opus-4-5-20251101", "seed-2.0-mini-2026-11-01"): with the version digits before it
+# the phone rule read a phone number. Masked in options.writer.model only, and only a real calendar shape of this century.
+_MODEL_DATE = re.compile(r"(?<!\d)20\d{2}(-?)(?:0[1-9]|1[0-2])\1(?:0[1-9]|[12]\d|3[01])(?!\d)")
+
+
+def option_texts(options):
+    """The strings a caller wrote in options.writer {vendor, model} and options.claim_source {url} (from the request's options or
+    a record's options_used): signed fields, so screened wherever they become public."""
+    options = options if isinstance(options, dict) else {}
+    writer, source = options.get("writer"), options.get("claim_source")
+    writer = writer if isinstance(writer, dict) else {}
+    source = source if isinstance(source, dict) else {}
+    model = writer.get("model")
+    out = [writer.get("vendor"), _MODEL_DATE.sub("x", model) if isinstance(model, str) else None, source.get("url")]
+    return [t for t in out if isinstance(t, str) and t]
+
+
 def caller_texts(body):
     """W-18: the strings of a private record's body that come from its caller, which a record.disclose publishes and so screens:
-    the claim's params and statement, the rendered statement, evidence names and URLs, and the label; the same fields a public
-    check screens (screen_public). Also the transcription of an image check (match.image-text, judgment.transcription): the
+    the claim's params and statement, the rendered statement, evidence names, media types and URLs, the options' words
+    (option_texts) and the label; the same fields a public check screens (screen_public). Also the transcription of an image check (match.image-text, judgment.transcription): the
     words are the caller's image's, no public check can carry one, and nothing screened them before. The witness's own fields
     (method and its code_sha256, the witness key id, ids, hashes, times, attempt, submitter, detail) are not the caller's words
     and are not screened."""
@@ -108,7 +125,8 @@ def caller_texts(body):
             out.append(t)
     for e in body.get("evidence") or []:
         if isinstance(e, dict):
-            out += [e[k] for k in ("name", "url") if isinstance(e.get(k), str)]
+            out += [e[k] for k in ("name", "url", "media_type") if isinstance(e.get(k), str)]
+    out += option_texts(body.get("options_used"))
     judgment = body.get("judgment")
     shown = judgment.get("transcription") if isinstance(judgment, dict) else None
     if isinstance(shown, str) and shown:
@@ -272,9 +290,10 @@ class Screener:
         except (ValueError, KeyError, TypeError):
             raise ScreenUnavailable("the redact helper's answer is not {text, matches}") from None
 
-    def screen_public(self, claim, statement, evidence, extra_texts=()):
+    def screen_public(self, claim, statement, evidence, extra_texts=(), disclosing=False):
         """Raise ScreenRefused or ScreenUnavailable; return None when the public claim may be signed. `extra_texts` are more
-        signed strings to screen the same way (B5b: the body a record.disclose publishes in the clear)."""
+        signed strings to screen the same way (B5b: the body a record.disclose publishes in the clear; the options' words).
+        `disclosing` only words the refusal: the record to publish is private already."""
         for e in evidence:
             if e.get("kind") == "object" and is_image_or_pdf(e.get("media_type"), e.get("data") or b""):
                 raise ScreenRefused("media-not-allowed", "Image and PDF objects are not accepted on a public claim in v1. "
@@ -284,13 +303,18 @@ class Screener:
             texts.append(claim["statement"])
         if statement:
             texts.append(statement)
-        texts += [e["name"] for e in evidence if isinstance(e.get("name"), str)]
+        texts += [e[k] for e in evidence for k in ("name", "media_type") if isinstance(e.get(k), str)]
         texts += [e["url"] for e in evidence if e.get("kind") == "url" and isinstance(e.get("url"), str)]
         texts += [t for t in extra_texts if isinstance(t, str)]
         rules = set()
         for t in texts:
             rules.update(personal_data_hits(t))
         rules.update(self.credential_rules("\n".join(texts)))
+        if rules and disclosing:
+            raise ScreenRefused("personal-data", f"The record to publish holds personal data or a credential in its caller's "
+                                                 f"fields or in the text read from its image (rules: {', '.join(sorted(rules))}). "
+                                                 "Nothing was signed and the record stays private. The phone rule can also hit "
+                                                 "another long number.")
         if rules:
             raise ScreenRefused("personal-data", f"A signed field of this public claim holds personal data or a credential "
                                                  f"(rules: {', '.join(sorted(rules))}). Submit it as private "
