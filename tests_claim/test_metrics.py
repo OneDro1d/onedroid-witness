@@ -15,6 +15,7 @@ import urllib.request
 
 from claim_witness import __main__ as entry
 from claim_witness import metrics, service
+from tests_claim import test_judge_api as ja
 from tests_claim import test_keep_api as k
 from tests_claim.helpers import claim, obj_item, request
 
@@ -119,6 +120,12 @@ class NothingPrivate(Base, unittest.TestCase):
         routes = {s["route"] for s in self.series("claim_witness_requests_total")}
         self.assertEqual(routes, {"other"})
 
+    def test_a_verb_nobody_serves_adds_no_series(self):
+        before = set(self.seen())
+        for verb in ("HEAD", "PUT", "PATCH", "OPTIONS", "Zbigniew", "GET2"):
+            self.s.call(verb, "/v1/methods", key=None)
+        self.assertEqual(set(self.seen()), before)
+
     def test_every_label_is_from_a_fixed_list(self):
         self.check()
         self.private_check()
@@ -126,6 +133,7 @@ class NothingPrivate(Base, unittest.TestCase):
         self.s.call("GET", "/v1/browse/anything", key=None)
         allowed = {"route": set(metrics.ROUTE_NAMES) | {"other"}, "verb": {"GET", "POST", "DELETE"}, "code": None, "le": None,
                    "method": set(service.methods.METHODS), "outcome": set(metrics.OUTCOMES), "loop": set(metrics.LOOPS), "status": None,
+                   "step": set(metrics.STEPS), "result": {"ok", "failed"} | set(metrics.CALL_RESULTS),
                    "version": None, "library": None}
         for (_, labels) in self.seen():
             for key, v in labels:
@@ -173,10 +181,12 @@ class Sealing(Base, unittest.TestCase):
             t.join(5)
         self.assertTrue(seen["ok"])
 
-    def test_a_loop_says_when_it_last_succeeded_and_how_often_it_failed(self):
-        ok, bad = "claim_witness_loop_last_success_timestamp_seconds", "claim_witness_loop_failures_total"
-        self.run_loops(lambda: self.value(ok, loop="sealer") == int(self.clock()) and self.value(ok, loop="ndim") == int(self.clock()))
+    def test_a_loop_says_when_a_round_last_ended_and_how_often_it_failed(self):
+        last, bad = "claim_witness_loop_last_round_timestamp_seconds", "claim_witness_loop_failures_total"
+        self.assertEqual(self.series(last), [])  # no loop runs yet
+        self.run_loops(lambda: self.value(last, loop="sealer") == int(self.clock()) and self.value(last, loop="ndim") == int(self.clock()))
         self.assertEqual(self.value(bad, loop="sealer"), 0)
+        self.assertIsNone(self.value(last, loop="tlog"))  # not configured, so never started
 
         def broken(*a, **kw):
             raise RuntimeError("boom")
@@ -184,19 +194,154 @@ class Sealing(Base, unittest.TestCase):
         self.s.witness.records.ndim_sync_all = broken
         self.clock.advance(1000)
         self.run_loops(lambda: self.value(bad, loop="sealer") >= 2 and self.value(bad, loop="ndim") >= 2)
-        self.assertEqual(self.value(ok, loop="sealer"), int(self.clock()) - 1000)
+
+    def test_a_loop_that_hangs_ends_no_round(self):
+        """No failure is counted: only the age of the last round tells."""
+        go, inside = threading.Event(), threading.Event()
+        t0 = int(self.clock())
+
+        def hang():
+            inside.set()
+            go.wait(20)
+            return []
+        self.s.witness.sealer._close_due = hang
+        self.s.witness.sealer.start(poll_s=0.01)
+        try:
+            self.assertTrue(inside.wait(10))
+            self.clock.advance(5000)
+            time.sleep(0.2)
+            self.assertEqual(self.value("claim_witness_loop_last_round_timestamp_seconds", loop="sealer"), t0)  # set when it started
+            self.assertEqual(self.value("claim_witness_loop_failures_total", loop="sealer"), 0)
+        finally:
+            go.set()
+            self.s.witness.sealer.stop()
+
+
+class Swallowed(Base, unittest.TestCase):
+    """What a background step keeps to itself: the round ends well, the step did not."""
+    STEP = "claim_witness_background_results_total"
+
+    def closed(self):
+        self.check()
+        self.clock.advance(3601)
+        self.s.witness.sealer.tick()
+
+    def test_a_notary_that_raises_or_answers_failed(self):
+        def broken(*a, **kw):
+            raise ConnectionError("refused")
+        good, self.notary.seal = self.notary.seal, broken
+        self.closed()
+        n = self.value(self.STEP, step="notary", result="failed")
+        self.assertGreaterEqual(n, 1)
+        self.notary.seal = good
+        self.notary.fail = True
+        self.s.witness.sealer.tick()
+        self.assertGreater(self.value(self.STEP, step="notary", result="failed"), n)
+        self.assertEqual(self.value(self.STEP, step="notary", result="ok"), 0)
+        self.notary.fail = False
+        self.s.witness.sealer.tick()
+        self.assertGreaterEqual(self.value(self.STEP, step="notary", result="ok"), 1)
+
+    def test_a_missing_notary_leaves_batches_unanchored(self):
+        name = "claim_witness_public_batches_unanchored_last_day"
+        self.closed()
+        self.assertEqual(self.value(name), 0)
+        self.s.witness.cfg.notary = None
+        self.closed()
+        self.assertEqual(self.value(name), 1)
+        self.assertEqual(self.value("claim_witness_batches_waiting_for_anchor"), 0)  # why this needs a number of its own
+        self.clock.advance(86401)
+        self.assertEqual(self.value(name), 0)
+
+    def test_a_log_that_never_takes_an_entry_and_the_batches_given_up(self):
+        class Refuses:
+            def submit(self, *a):
+                return {"state": "failed", "reason": "refused: 400"}
+        self.s.witness.cfg.tlog = Refuses()
+        self.closed()
+        self.assertEqual(self.value(self.STEP, step="tlog", result="failed"), 1)
+        self.assertEqual(self.value("claim_witness_log_entries_given_up_last_day"), 0)
+        for _ in range(60):
+            self.s.witness.sealer.tlog_tick()
+        self.assertEqual(self.value("claim_witness_log_entries_given_up_last_day"), 1)
+
+    def test_a_record_copy_that_failed_for_good(self):
+        from claim_witness import ndim
+        self.keep(self.check())
+        self.assertEqual(self.value("claim_witness_record_copies_failed"), 0)
+
+        def refused(*a, **kw):
+            raise ndim.ArmariumConfigError("403")
+        self.s.witness.sealer.tick()  # makes the owner's chain
+        self.arm.create_object = refused
+        self.clock.advance(3601)
+        self.s.witness.sealer.tick()
+        self.assertEqual(self.value("claim_witness_record_copies_failed"), 1)
+        self.assertGreaterEqual(self.value(self.STEP, step="ndim", result="failed"), 1)
+
+
+class ModelCalls(unittest.TestCase):
+    NAME = "claim_witness_model_calls_total"
+
+    def setUp(self):
+        self.j = ja.Base("run")
+        self.j.setUp()
+        self.addCleanup(self.j.tearDown)
+
+    def counts(self):
+        seen = parse(self.j.s.witness.metrics.render(self.j.s.witness))
+        return {dict(labels)["result"]: n for (name, labels), n in seen.items() if name == self.NAME and n}
+
+    def test_an_answer_and_a_model_that_does_not_answer(self):
+        self.j.script(ja.supports())
+        self.j.s.witness_call(ja.judge_request())
+        self.assertEqual(self.counts(), {"ok": 1})
+        for m in self.j.models:
+            self.j.fake.script(m["id"], ja.fm.status(402))
+        self.j.s.witness_call(ja.judge_request("The Model X widget has a warranty."))
+        self.assertGreaterEqual(self.counts().get("model-unavailable", 0), 1)
+        self.assertEqual(self.counts()["ok"], 1)
+
+    def test_a_call_on_the_callers_own_key_is_not_counted(self):
+        backend = self.j.s.witness.cfg.judge.backend
+        spec = self.j.s.witness.cfg.judge.models[0]
+        self.j.fake.script(spec.id, ja.supports())
+        backend.chat(spec, "system", "user", api_key="own-key-0123456789")
+        self.assertEqual(self.counts(), {})
+        backend.chat(spec, "system", "user")
+        self.assertEqual(sum(self.counts().values()), 1)
 
 
 class Down(Base, unittest.TestCase):
     def test_a_scrape_answers_while_the_database_is_down(self):
         def broken(*a, **kw):
             raise RuntimeError("connection refused at 10.0.0.1")
-        self.s.storage.pending_leaves = broken
+        self.s.storage.watch_numbers = broken
         seen = self.seen()
         self.assertEqual(seen[("claim_witness_database_up", ())], 0)
         self.assertNotIn(("claim_witness_oldest_unsealed_age_seconds", ()), seen)
         self.assertEqual(seen[("claim_witness_signer_up", ())], 1)
         self.assertNotIn("10.0.0.1", self.s.witness.metrics.render(self.s.witness))
+
+    def test_a_scrape_answers_while_the_database_hangs(self):
+        go = threading.Event()
+        self.addCleanup(go.set)
+        self.s.storage.watch_numbers = lambda *a: go.wait(30)
+        self.s.witness.metrics.READ_S = 0.2
+        for _ in range(3):  # and no thread is added per scrape
+            t = time.monotonic()
+            self.assertEqual(self.value("claim_witness_database_up"), 0)
+            self.assertLess(time.monotonic() - t, 3)
+        self.assertEqual(sum(t.name == "metrics-read" for t in threading.enumerate()), 1)
+
+    def test_a_scrape_does_not_wait_for_the_requests_database_lock(self):
+        with self.s.storage.lock:  # a slow query of a request holds it; Postgres: a connection of its own (test_metrics_pg.py)
+            seen = {}
+            t = threading.Thread(target=lambda: seen.update(self.seen()), daemon=True)
+            self.s.witness.metrics.READ_S = 0.2
+            t.start()
+            t.join(10)
+        self.assertIn(("claim_witness_signer_up", ()), seen)
 
     def test_a_scrape_answers_while_the_signer_is_down(self):
         def broken():
