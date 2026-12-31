@@ -383,6 +383,8 @@ class Recorder:
         self.redirects = []
         self.chain = []
         self.too_large = None
+        self.reading = False  # set once the page is still: from then on it may not move to another address
+        self.robots_timeout = False  # no time was left to read the robots.txt of an address the page moves to
         self.raw = {}  # Network requestId -> the exact bytes of a main-frame document (Fetch domain, Response stage)
         self.sent = set()  # requestIds Chromium put on the wire (Network.requestWillBeSentExtraInfo), for the deadline log
 
@@ -408,6 +410,24 @@ class Recorder:
                                                                      or p.get("frameId") == self.main_frame):
             self.main_id = rid
             self.chain.append(entry["url"])
+
+    def on_navigated(self, p):
+        """Page.frameNavigated: another document is now open in the main frame (a script or a meta refresh moved the page on,
+        builder decision 39). It becomes the main document, and the way there is recorded like redirects: the page left (with
+        the status it was served with), then the redirects of the new address."""
+        frame = p.get("frame") or {}
+        rid = frame.get("loaderId")
+        if frame.get("id") != self.main_frame or self.main_id is None or rid == self.main_id:
+            return
+        hops = [e for e in self.order if e["id"] == rid]
+        if not hops:
+            return  # no request of its own (about:blank, a page made by the open one)
+        left = self.req[self.main_id]
+        for e in hops:
+            self.redirects.append({"url": left["url"], "status": (left.get("response") or {}).get("status"), "location": e["url"]})
+            self.chain.append(e["url"])
+            left = e
+        self.main_id = rid
 
     def _net(self, e):
         if counted(e):
@@ -508,6 +528,38 @@ async def take_screenshot(page, shot_args, deadline, now=time.monotonic):
     return shot, {"result": "viewport", "full_page_error": full_page_error}
 
 
+async def wait_ready(page, states, until):
+    """Wait until document.readyState is one of `states`, at most until the monotonic time `until`: True when it is. Used after
+    a refused move (builder decision 38), where Playwright's own waits hang on the navigation that was aborted."""
+    while time.monotonic() < until:
+        with contextlib.suppress(Exception):
+            if await asyncio.wait_for(page.evaluate("document.readyState"), 1) in states:
+                return True
+        await asyncio.sleep(0.05)
+    return False
+
+
+async def goto(page, url, nav_ms, gate):
+    """page.goto until domcontentloaded, or until the page's own move to another address was refused: then the document that
+    is open is waited for instead. Raises as page.goto does."""
+    until = time.monotonic() + nav_ms / 1000.0
+    nav = asyncio.ensure_future(page.goto(url, wait_until="domcontentloaded", timeout=nav_ms))
+    stop = asyncio.ensure_future(gate.stopped.wait())
+    try:
+        await asyncio.wait({nav, stop}, return_when=asyncio.FIRST_COMPLETED)
+        if not nav.done():
+            await asyncio.wait({nav}, timeout=1)  # a refused redirect of the requested address ends it with an error
+        if not nav.done() and await wait_ready(page, ("interactive", "complete"), until):
+            return
+        await nav
+    finally:
+        stop.cancel()
+        if not nav.done():
+            nav.cancel()
+        with contextlib.suppress(BaseException):
+            await asyncio.gather(nav, stop, return_exceptions=True)
+
+
 async def capture(req):
     from playwright.async_api import async_playwright
     t0 = time.monotonic()
@@ -538,7 +590,36 @@ async def capture(req):
                 tree = await cdp.send("Page.getFrameTree")
                 rec.main_frame = tree["frameTree"]["frame"]["id"]
 
+                own = req["robots"]
+                gate = robots.Gate(req["proxy_socket"], req.get("user_agent") or robots.user_agent_for(),
+                                   {robots.origin_of(req["url"]): {**own["file"], "body": base64.b64decode(own["file"]["body"])}},
+                                   own["decision"], own["deny"])
+
+                async def on_request_stage(p):
+                    # the main frame is about to ask for a document: robots.txt of that address decides first (builder
+                    # decision 38). Aborted, not blocked: an open page stays as it is
+                    go_on = not (rec.reading and p.get("frameId") == rec.main_frame)
+                    if go_on and p.get("frameId") == rec.main_frame:
+                        try:
+                            go_on = await asyncio.wait_for(gate.open_to(p["request"]["url"]),
+                                                           max(0.1, deadline - reserve - time.monotonic()))
+                        except asyncio.TimeoutError:
+                            go_on = False
+                            rec.robots_timeout = True
+                    with contextlib.suppress(Exception):
+                        if go_on:
+                            await cdp.send("Fetch.continueRequest", {"requestId": p["requestId"]})
+                        else:
+                            await cdp.send("Fetch.failRequest", {"requestId": p["requestId"], "errorReason": "Aborted"})
+
                 async def on_paused(p):
+                    if p.get("responseStatusCode") is None and p.get("responseErrorReason") is None:
+                        await on_request_stage(p)
+                        return
+                    if rec.reading and p.get("frameId") == rec.main_frame:  # the page is being read: it stays
+                        with contextlib.suppress(Exception):
+                            await cdp.send("Fetch.failRequest", {"requestId": p["requestId"], "errorReason": "Aborted"})
+                        return
                     # a main-frame document paused at the Response stage: read its exact bytes (content-decoded,
                     # never charset-decoded), then let it continue unchanged
                     try:
@@ -560,7 +641,9 @@ async def capture(req):
 
                 cdp.on("Fetch.requestPaused", lambda p: asyncio.ensure_future(on_paused(p)))
                 await cdp.send("Fetch.enable", {"patterns": [{"urlPattern": "*", "resourceType": "Document",
-                                                              "requestStage": "Response"}]})
+                                                              "requestStage": stage} for stage in ("Request", "Response")]})
+                cdp.on("Page.frameNavigated", rec.on_navigated)
+                await cdp.send("Page.enable")
                 cdp.on("Network.requestWillBeSent", rec.on_request)
                 cdp.on("Network.responseReceived", rec.on_response)
                 cdp.on("Network.dataReceived", rec.on_data)
@@ -573,7 +656,7 @@ async def capture(req):
                 shown_as = None  # "text-download": the page is one this fetcher built from a downloaded body (D143)
                 try:
                     nav_ms = max(1000, int((deadline - time.monotonic() - reserve) * 1000))
-                    await page.goto(req["url"], wait_until="domcontentloaded", timeout=nav_ms)
+                    await goto(page, req["url"], nav_ms, gate)
                 except Exception as e:  # noqa: BLE001
                     nav_error = str(e).splitlines()[0][:300]
                 # every failure carries the redirect hops recorded so far: the service puts them in the error's
@@ -585,6 +668,12 @@ async def capture(req):
                     return {"ok": False, "code": "too-large", "detail": rec.too_large, "chain": rec.chain,
                             "redirects": rec.redirects}
                 main = rec.req.get(rec.main_id) if rec.main_id else None
+                if (gate.refused or rec.robots_timeout) and (main is None or main.get("response") is None):
+                    # a redirect of the requested address led there; a page that moves on by itself stays where it is
+                    gone = gate.refused or {"detail": "robots.txt", "robots": None, "robots_txt": None}
+                    return {"ok": False, "code": "robots-disallowed" if gate.refused else "timeout", "detail": gone["detail"],
+                            "chain": rec.chain, "redirects": rec.redirects, "robots": gone["robots"],
+                            "robots_txt": gone["robots_txt"]}
                 if (nav_error and DOWNLOAD_STARTING in nav_error and main is not None
                         and main.get("response") is not None):
                     # D143: the main document became a download. Its bytes were read at the Response stage like a
@@ -608,10 +697,21 @@ async def capture(req):
                     return {"ok": False, "code": code, "detail": nav_error or "no main document", "chain": rec.chain,
                             "redirects": rec.redirects}
                 with contextlib.suppress(Exception):
-                    await page.wait_for_load_state("load", timeout=max(1, int((deadline - time.monotonic() - reserve)
-                                                                              * 1000)))
+                    if gate.refused:
+                        await wait_ready(page, ("complete",), deadline - reserve)
+                    else:
+                        await page.wait_for_load_state("load", timeout=max(1, int((deadline - time.monotonic() - reserve)
+                                                                                  * 1000)))
                 cap = max(0.0, min(req["settle_ms"] / 1000.0, deadline - time.monotonic() - reserve))
                 render = await settle(page, rec, cap)
+                rec.reading = True
+                if len(rec.redirects) > req["max_redirects"]:
+                    return {"ok": False, "code": "too-many-redirects", "chain": rec.chain, "redirects": rec.redirects,
+                            "detail": f"too-many-redirects ({len(rec.redirects)} > {req['max_redirects']})"}
+                main = rec.req[rec.main_id]  # another one than before when the page moved on by itself
+                if main.get("response") is None:
+                    return {"ok": False, "code": "navigation", "detail": main.get("failed") or "no main document",
+                            "chain": rec.chain, "redirects": rec.redirects}
                 if rec.too_large:
                     return {"ok": False, "code": "too-large", "detail": rec.too_large, "chain": rec.chain,
                             "redirects": rec.redirects}
@@ -631,6 +731,9 @@ async def capture(req):
                                    + (d.systemId ? ' "' + d.systemId + '"' : "") + ">\\n" : "";
                     return dt + document.documentElement.outerHTML; }""")
                 title = await page.title()
+                if rec.main_id != main["id"]:  # it moved in the moment the reading began: text and address could differ
+                    return {"ok": False, "code": "timeout", "detail": "the page moved on while it was read", "chain": rec.chain,
+                            "redirects": rec.redirects}
                 # bodies
                 body_deadline = deadline - 1.0
                 if rec.raw.get(rec.main_id) is not None:
@@ -687,7 +790,7 @@ async def capture(req):
         (out_dir / name).write_bytes(blob)
     out = {"ok": True, "final_url": main["url"], "status": main["response"].get("status"), "redirects": rec.redirects,
            "chain": rec.chain, "browser": browser_version, "tls": tls,
-           "main_body_source": body_source, "user_agent": user_agent, "render": render,
+           "robots": gate.decision, "main_body_source": body_source, "user_agent": user_agent, "render": render,
            "mime": main["response"].get("mimeType") or None,
            "requests": len(rec.order)}
     if shot_note is not None:  # only when the full-page screenshot failed: otherwise the result is exactly as before

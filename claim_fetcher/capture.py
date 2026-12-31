@@ -6,6 +6,7 @@ over the files it wrote. The whole capture is bounded by Settings.timeout_s (15 
 directory removed whatever happens.
 """
 import asyncio
+import base64
 import contextlib
 import dataclasses
 import hashlib
@@ -298,9 +299,7 @@ async def capture(url, viewport=(1280, 900), settings=None, resolver=None, conne
         except asyncio.TimeoutError:
             raise CaptureError("timeout", "robots.txt", proxy.log) from None
         status, body = got["status"], got["body"]
-        if status is not None:
-            state["robots_txt"] = {"url": got["url"], "status": status,
-                                   "sha256": hashlib.sha256(body or b"").hexdigest()}
+        state["robots_txt"] = robots.seen_file(got)
         decision = robots.decide(status, body, robots.target_of(url))
         state["robots"] = decision
         if decision == "disallowed":
@@ -314,7 +313,9 @@ async def capture(url, viewport=(1280, 900), settings=None, resolver=None, conne
                    "budget_ms": int((remaining - 0.5) * 1000), "max_response_bytes": settings.max_response_bytes,
                    "settle_ms": settings.settle_ms, "user_agent": settings.user_agent, "fetched_at": fetched_at,
                    "max_redirects": settings.max_redirects, "hide_paths": list(settings.hide_paths),
-                   "require_hidden": settings.require_hidden}
+                   "require_hidden": settings.require_hidden,
+                   "robots": {"decision": decision, "deny": settings.robots_unavailable == "deny",
+                              "file": {"url": got["url"], "status": status, "body": base64.b64encode(body or b"").decode()}}}
         try:
             res = await nsrun.run_worker(["capture"], payload, remaining, python=settings.python)
         except asyncio.TimeoutError:
@@ -327,6 +328,9 @@ async def capture(url, viewport=(1280, 900), settings=None, resolver=None, conne
             code, detail, chain = res.get("code"), res.get("detail", ""), res.get("chain") or [url]
             if code == "too-many-redirects":
                 raise CaptureError("blocked", detail, proxy.log)
+            if code == "robots-disallowed":  # an address on the way (builder decision 38)
+                state.update(robots=res.get("robots"), robots_txt=res.get("robots_txt"))
+                raise CaptureError("robots-disallowed", detail, proxy.log)
             if code == "too-large" or proxy.too_large:
                 raise CaptureError("too-large", detail, proxy.log)
             if code == "download-not-text":  # D143: the browser downloaded a body that is not text
@@ -363,7 +367,7 @@ async def capture(url, viewport=(1280, 900), settings=None, resolver=None, conne
             requested_url=url, final_url=res["final_url"], redirects=res.get("redirects") or [],
             fetched_at=fetched_at, fetch_ms=(time.monotonic() - t0) * 1000, status=res.get("status"),
             resolved_ips=proxy.resolved.get(final_host) or (ips if final_host == host else []), tls=res.get("tls"),
-            robots=decision, browser=res.get("browser"), viewport=viewport, files=files,
+            robots=res.get("robots") or decision, browser=res.get("browser"), viewport=viewport, files=files,
             body_media_type=res.get("mime") or None, user_agent=res.get("user_agent"), render=res.get("render"),
             image=settings.image_digest, screenshot=shot_note, shown_as=res.get("shown_as"))
         return Result(manifest, files, list(proxy.log))
