@@ -3613,10 +3613,12 @@ Secret) is loom-armarium's.
      (`computed_scaled`, `stated_scaled`), the caller's own column name when a column or a cell could not be read, and for
      `count` the number of cells, which is the figure (trilix, 31 Dec 2026). `decimals` could show its size (-3: thousands), and
      `division` and `base` that a cell is zero or negative. detail now holds the operation, the number of cells (not for
-     `count`), `needs`, `row`, `table`, and `column` as the place, from 1, in the request's `columns`. The recomputed number is
+     `count`), `needs`, `row`, `table`, and `column` as the place, from 1, in the request's `columns`. Every cell that stops the
+     computation gives `{row, column}`, whatever is in it. The recomputed number is
      in the statement, "... is 51000 at the stated rounding (recomputed: 48,250).", and so is the reason when a value stops the
      computation, "(not computed: division by zero)". A private record keeps its statement in the body; a public one shows it.
-     The number is grouped by commas, because nine digits in a row read as a phone number when a public statement is screened.
+     The screening of a public claim and of a disclosure leaves out that number at the end of the statement (`screen._said`):
+     the witness wrote it, and "0.66666667" has a phone number's shape. Every word of the caller is screened as before.
      Findings, outcomes, params and price do not change. The verifier does not change either: it compares `detail` and the
      statement with a re-run of the methods tarball the record names, so a record of 1.3.0 still re-runs from its own tarball.
      No private compute.figure record was kept on production or dev when this was made. Library 1.37.0.

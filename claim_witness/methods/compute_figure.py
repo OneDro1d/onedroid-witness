@@ -17,10 +17,11 @@ recomputed value rounds to it at that last place; an exact half may be rounded u
 else (1.3.0, rounds_to). detail is
 open even in a private record, so it holds nothing about a value and none of the caller's words (1.4.0): the operation and
 the number of cells (not for count, where it is the figure). The recomputed number, rounded half-even, or half-up where that
-is the one that matches, is in the statement, and so is a division by zero or a negative base. A cell that is not a number or is empty, an unknown column, a row out of
-range, a two-cell operation over another number of cells, a division by zero, a negative percent-change base or a table
-that is not UTF-8 CSV: no finding,
-reason unreadable. detail gives a place, never a value: the data row, and the column by its place (from 1) in the request's columns."""
+is the one that matches, is in the statement, and so is a division by zero or a negative base. A cell that is not a number or
+is empty, an unknown column, a row out of range, a two-cell operation over another number of cells, a division by zero, a
+negative percent-change base or a table that is not UTF-8 CSV: no finding, reason unreadable. detail gives a place, never a
+value: the data row, and the column by its place (from 1) in the request's columns, the same for every cell that stops the
+computation, whatever is in it."""
 import csv
 import decimal
 import io
@@ -107,13 +108,12 @@ def _select(data, params):
 
 
 def _compute(op, nums):
-    """(value, None), or (None, why): a text for the statement when a cell's value is the cause, a detail when their number is."""
+    """(value, None), or (None, why): (text for the statement, index of the cell) when a cell's value is the cause, a detail
+    when the number of cells is. run() has refused sum and average over no cells."""
     if op in ("sum", "average"):
         total = sum(nums, decimal.Decimal(0))
         if op == "sum":
             return total, None
-        if not nums:
-            return None, "division by zero"
         return total / len(nums), None
     if len(nums) != 2:
         return None, {"cells": len(nums), "needs": 2}
@@ -122,12 +122,12 @@ def _compute(op, nums):
         return a - b, None
     if op == "percent-change":
         if a == 0:
-            return None, "division by zero"
+            return None, ("division by zero", 0)
         if a < 0:  # writers differ: signed (b - a) / a or (b - a) / |a|; the witness picks neither (decision 272)
-            return None, "the base is negative"
+            return None, ("the base is negative", 0)
         return (b - a) / a * 100, None
     if b == 0:
-        return None, "division by zero"
+        return None, ("division by zero", 1)
     return (a / b) * (100 if op == "percentage" else 1), None
 
 
@@ -163,8 +163,9 @@ def run(params, evidence):
                     return Result(None, {"row": r, "column": place}, vars_, reason="unreadable")
                 nums.append(got[0])
             value, why = _compute(op, nums)
-            if isinstance(why, str):
-                return Result(None, {}, dict(vars_, why=why), reason="unreadable")
+            if isinstance(why, tuple):
+                r, place, _ = cells[why[1]]
+                return Result(None, {"row": r, "column": place}, dict(vars_, why=why[0]), reason="unreadable")
             if why is not None:
                 return Result(None, why, vars_, reason="unreadable")
         if "decimals" in params:
