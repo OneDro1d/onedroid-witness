@@ -3,7 +3,8 @@
   api      the HTTP API. Env: WITNESS_ID, WITNESS_SIGNER_SOCKET (the signer sidecar's Unix socket), WITNESS_DATABASE_URL
            (Postgres, first connection retried up to WITNESS_DB_START_TIMEOUT_S = 120, then migrated), WITNESS_ATTEMPT_KEY_FILE,
            WITNESS_MASTER_KEY_FILE, WITNESS_REDACT_BIN, WITNESS_DEV_KEYS_FILE (optional), WITNESS_CALLER_KEYS_URL (optional),
-           WITNESS_HOST (0.0.0.0), WITNESS_PORT (8080). judge.supports: WITNESS_JUDGE_BASE_URL, WITNESS_JUDGE_API_KEY_FILE,
+           WITNESS_HOST (0.0.0.0), WITNESS_PORT (8080), WITNESS_METRICS_PORT (2112: GET /metrics, on a port of its own; `off`
+           for none; a bad or taken port stops the start). judge.supports: WITNESS_JUDGE_BASE_URL, WITNESS_JUDGE_API_KEY_FILE,
            WITNESS_JUDGE_MODELS_FILE (all three, else judge.supports answers 503), optionally WITNESS_JUDGE_MAX_TOKENS and
            WITNESS_PRICE_LIST_FILE (claim_witness/judge.py). Observations: FETCHER_URL and FETCHER_SECRET_FILE (url evidence),
            WITNESS_RESOLVERS (1.1.1.1,8.8.8.8), WITNESS_CONFIRM_DELAY_S (60), WITNESS_OBSERVATION_PRICE (unset: the price
@@ -67,6 +68,18 @@ def _auth(env):
                     caller_keys=reqauth.CallerKeys(url, log=lambda line: print(line, flush=True)) if url else None)
 
 
+def metrics_port(env):
+    """WITNESS_METRICS_PORT: the port of /metrics (default 2112), or None for `off`. SystemExit when it is no port or the API's."""
+    raw = (env.get("WITNESS_METRICS_PORT") or "2112").strip()
+    if raw == "off":
+        return None
+    if not (raw.isascii() and raw.isdigit() and 1 <= int(raw) <= 65535):
+        raise SystemExit("WITNESS_METRICS_PORT: a port from 1 to 65535, or `off`")
+    if int(raw) == int(env.get("WITNESS_PORT") or 8080):
+        raise SystemExit("WITNESS_METRICS_PORT: not the API's own port, callers reach that one")
+    return int(raw)
+
+
 def observation_price_from_env(env):
     """WITNESS_OBSERVATION_PRICE as an int, or None when it is unset or blank: the price list's `observation` then applies
     (service.Config). It used to fall back to 5 here, so a price list file's observation never applied."""
@@ -77,7 +90,7 @@ def observation_price_from_env(env):
 def run_api(env, signer_client, storage, attempt_key, master_key):
     import shutil
 
-    from . import api, apify, blobs, browse, dns, fetcher, judge, ndim, notary, receipts, search, service, tlog, transcribe
+    from . import api, apify, blobs, browse, dns, fetcher, judge, metrics, ndim, notary, receipts, search, service, tlog, transcribe
     log = lambda line: print(line, flush=True)  # noqa: E731
     armarium, case = ndim.from_env(env)
     cfg = service.Config(witness_id=env.get("WITNESS_ID") or "witness:onedroid", attempt_key=attempt_key, master_key=master_key,
@@ -120,6 +133,11 @@ def run_api(env, signer_client, storage, attempt_key, master_key):
           f"seal charge {'on (statements at GET /v1/seal-charges)' if cfg.seal_charge else 'off (WITNESS_SEAL_CHARGE=0)'}",
           flush=True)
     witness = service.Witness(storage, signer_client, cfg)
+    host, mport = env.get("WITNESS_HOST") or "0.0.0.0", metrics_port(env)
+    if mport is not None:
+        metrics.serve(witness, host, mport)  # before the backfills: a slow start is seen too
+    print(f"claim-witness: metrics {f'on {host}:{mport}/metrics' if mport is not None else 'OFF (WITNESS_METRICS_PORT=off), nobody can watch this service'}",
+          flush=True)
     print(search.vector_start(storage, env), flush=True)  # decision 224: before the backfills, so their writes fill the index
     try:  # B7: edges and search rows for records signed or kept before this version; idempotent, never fatal
         g, s = witness.graph.backfill(), witness.search.backfill()
@@ -156,7 +174,7 @@ def run_api(env, signer_client, storage, attempt_key, master_key):
         witness.sealer.start()
         print(f"claim-witness: sealer every {cfg.sealer_poll_s:g} s, batches of {cfg.batch_interval_s} s or "
               f"{cfg.batch_max_leaves} leaves", flush=True)
-    host, port = env.get("WITNESS_HOST") or "0.0.0.0", int(env.get("WITNESS_PORT") or 8080)
+    port = int(env.get("WITNESS_PORT") or 8080)
     srv = api.make_server(witness, _auth(env), host, port)
     print(f"claim-witness api {cfg.witness_id} on {host}:{port}", flush=True)
     srv.serve_forever()

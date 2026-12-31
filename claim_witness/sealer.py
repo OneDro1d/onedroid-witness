@@ -172,7 +172,9 @@ class Sealer:
         with self.ndim_lock:
             try:
                 self.w.records.ndim_sync_all()
+                self.w.metrics.loop("ndim", self.w.now())
             except Exception as e:  # noqa: BLE001 - n-dim never stops the sealing
+                self.w.metrics.loop("ndim")
                 print(f"sealer: n-dim sync failed ({type(e).__name__})", file=sys.stderr, flush=True)
 
     def _close_due(self):
@@ -388,7 +390,9 @@ class Sealer:
             while not self._stop.wait(poll):
                 try:
                     self.tick(ndim=False, tlog=False)
+                    self.w.metrics.loop("sealer", self.w.now())
                 except Exception as e:  # noqa: BLE001 - the loop keeps going; the next tick retries
+                    self.w.metrics.loop("sealer")
                     print(f"sealer: tick failed ({type(e).__name__})", file=sys.stderr, flush=True)
 
         def ndim_loop():
@@ -399,7 +403,9 @@ class Sealer:
             while not self._stop.wait(poll):
                 try:
                     self.tlog_tick()
+                    self.w.metrics.loop("tlog", self.w.now())
                 except Exception as e:  # noqa: BLE001 - the next round retries
+                    self.w.metrics.loop("tlog")
                     print(f"sealer: tlog round failed ({type(e).__name__})", file=sys.stderr, flush=True)
 
         self.thread = threading.Thread(target=loop, daemon=True, name="sealer")

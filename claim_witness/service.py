@@ -34,7 +34,8 @@ import uuid
 
 import urllib.parse
 
-from . import (actions, apify as apify_mod, attempts, crypto, dsse, guarded, ids, jcs, judge as judge_mod, methods, observation, ocr,
+from . import (actions, apify as apify_mod, attempts, crypto, dsse, guarded, ids, jcs, judge as judge_mod, methods,
+               metrics as metrics_mod, observation, ocr,
                record, screen, signer as signer_mod, tarball)
 from .fetcher import YOUTUBE_NOTE, FetchFailed, needs_witness_apify_key, resolved_to_youtube
 from .methods import judge_supports, match_image_text, page_live, post_by_author, recordcheck
@@ -350,6 +351,7 @@ class Witness:
         self.attempt_lock = threading.Lock()
         self.events = {}
         self.events_lock = threading.Lock()
+        self.metrics = metrics_mod.Metrics()  # decision 283
         self.slots = threading.BoundedSemaphore(config.workers)
         self.guard = guarded.Guard()  # decision 280: large evidence is read in a process of its own
         self.last_purge = None
@@ -893,13 +895,16 @@ class Witness:
                 except WitnessError as e:
                     # busy (decision 280) is no answer to the request: its Idempotency-Key is free for the same request again
                     free = {"idem_key": None} if e.error == LARGE_FILE_BUSY else {}
+                    self.metrics.job_failed(e.status)
                     self.storage.update_job(jid, state="failed", http_status=e.status, error=e.body(), **free)
                     return
                 except (signer_mod.SignerUnavailable, signer_mod.Refused) as e:
+                    self.metrics.job_failed(503)
                     self.storage.update_job(jid, state="failed", http_status=503,
                                             error={"error": "signer-unavailable", "detail": type(e).__name__})
                     return
                 except Exception as e:  # noqa: BLE001 - a job never dies silently
+                    self.metrics.job_failed(500)
                     self.storage.update_job(jid, state="failed", http_status=500,
                                             error={"error": "internal", "detail": type(e).__name__})
                     return
@@ -985,6 +990,7 @@ class Witness:
             stmt, disclosure = record.build(pred, p.options["visibility"], label=p.label)
             out = self._sign(CLAIM_TYPE, stmt, p.tier)
             self.storage.add_attempt(tag, pred["outcome"], now)
+        self.metrics.check(m.id, pred["outcome"], public)
         if self.cfg.seal_charge and p.tier == "public":  # decision 258: the payer of this record's seal, taken at sign time
             try:
                 self.storage.set_log_account(out["log_seq"], p.account)

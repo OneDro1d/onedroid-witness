@@ -8,6 +8,7 @@
 - a scrape while the database or the signer is down answers, and says so."""
 import re
 import threading
+import time
 import unittest
 import urllib.error
 import urllib.request
@@ -17,7 +18,7 @@ from claim_witness import metrics, service
 from tests_claim import test_keep_api as k
 from tests_claim.helpers import claim, obj_item, request
 
-LINE = re.compile(r'^([a-z_]+)(?:\{([^}]*)\})? (-?[0-9.e+]+|\+Inf|NaN)$')
+LINE = re.compile(r'^([a-z_]+)(?:\{(.*)\})? (-?[0-9.e+-]+)$')
 
 
 def parse(text):
@@ -34,6 +35,10 @@ def parse(text):
 
 class Base(k.Base):
     def seen(self):
+        for _ in range(500):  # an answer reaches the caller just before it is counted
+            if self.s.witness.metrics.in_progress == 0:
+                break
+            time.sleep(0.01)
         return parse(self.s.witness.metrics.render(self.s.witness))
 
     def value(self, name, **labels):
@@ -56,6 +61,20 @@ class Counted(Base, unittest.TestCase):
         self.assertEqual(self.value(name, route="/v1/records/{id}", verb="GET", code="404"), 1)
         self.assertEqual(self.value("claim_witness_request_seconds_count", route="/v1/records/{id}"), 2)
         self.assertEqual(self.value("claim_witness_request_seconds_bucket", route="/v1/records/{id}", le="+Inf"), 2)
+
+    def test_a_request_not_answered_yet_is_seen(self):
+        go = threading.Event()
+        self.s.witness.methods_registry = lambda: go.wait(10) and {}
+        t = threading.Thread(target=self.s.call, args=("GET", "/v1/methods"), daemon=True)
+        t.start()
+        for _ in range(500):
+            if self.s.witness.metrics.in_progress:
+                break
+            time.sleep(0.01)
+        self.assertIn("claim_witness_requests_in_progress 1\n", self.s.witness.metrics.render(self.s.witness))
+        go.set()
+        t.join(10)
+        self.assertEqual(self.value("claim_witness_requests_in_progress"), 0)
 
     def test_a_request_that_ends_without_an_answer_counts(self):
         def broken():
