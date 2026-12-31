@@ -5,7 +5,7 @@ percentage of a: (b - a) / a * 100 (trilix's verification-tools scan, 21 Dec 202
   columns [old, new] on one row, or one column with rows [old_row, new_row], give a = old and b = new.
 - `stated` may carry a sign and a trailing %: "+24.2%", "-1.8%", "24.2". Rounding as for every operation.
 - a = 0 is a division by zero: no finding, reason unreadable.
-- a < 0 gives no finding either, reason unreadable, detail {"base": "negative"}: writers differ on the sign of a change from
+- a < 0 gives no finding either, reason unreadable, detail the cell's place: writers differ on the sign of a change from
   a negative base (signed formula or |a|), so the witness picks neither (trilix's gate of #79, 21 Dec 2026).
 - The other operations are unchanged (tests_claim/test_compute_figure.py)."""
 import io
@@ -45,8 +45,8 @@ def change(stated, row, **extra):
 class Versions(unittest.TestCase):
     def test_method_1_1_0_in_library_1_32_0(self):
         m = methods.get(MID)
-        self.assertEqual(m.version, "1.3.0")  # 1.2.0 (library 1.35.0): external F2
-        self.assertEqual(methods.LIBRARY_VERSION, "1.36.0")
+        self.assertEqual(m.version, "1.4.0")  # 1.2.0 (library 1.35.0): external F2
+        self.assertEqual(methods.LIBRARY_VERSION, "1.37.0")
         self.assertIn("percent-change", m.params_schema["properties"]["operation"]["enum"])
 
 
@@ -69,22 +69,22 @@ class Compute(unittest.TestCase):
     def test_a_rise_matches_at_the_stated_rounding(self):
         r = run(change("+24.2%", 1), MOVES)  # (195.04 - 157.04) / 157.04 = 24.198%
         self.assertEqual(r.finding, "computed-matches")
-        self.assertEqual(r.detail, {"operation": "percent-change", "cells": 2, "decimals": 1, "computed_scaled": 242,
-                                    "stated_scaled": 242})
+        self.assertEqual(r.detail, {"operation": "percent-change", "cells": 2})
+        self.assertEqual(r.vars["recomputed"], "24.2%")
         self.assertEqual(run(change("24.2%", 1), MOVES).finding, "computed-matches")
         self.assertEqual(run(change("24.20%", 1), MOVES).finding, "computed-matches")  # 24.198 within 0.005 of 24.20
 
     def test_a_fall_matches_with_its_sign_and_the_wrong_sign_differs(self):
         self.assertEqual(run(change("-1.8%", 2), MOVES).finding, "computed-matches")  # -1.845%
         r = run(change("+1.8%", 2), MOVES)
-        self.assertEqual((r.finding, r.detail["computed_scaled"], r.detail["stated_scaled"]), ("computed-differs", -18, 18))
+        self.assertEqual((r.finding, r.vars["recomputed"]), ("computed-differs", "-1.8%"))
 
     def test_a_wrong_figure_differs_and_gives_the_value(self):
         r = run(change("+24.3%", 1), MOVES)
-        self.assertEqual((r.finding, r.detail["computed_scaled"], r.detail["stated_scaled"]), ("computed-differs", 242, 243))
+        self.assertEqual((r.finding, r.vars["recomputed"]), ("computed-differs", "24.2%"))
         r = run(change("+24.198%", 1, decimals=2), MOVES)
         # external F2 (1.2.0): decimals 2 is coarser than the 3 written, so the written 3 hold, and 24.198 still matches
-        self.assertEqual((r.finding, r.detail["computed_scaled"], r.detail["decimals"]), ("computed-matches", 24198, 3))
+        self.assertEqual((r.finding, r.vars["recomputed"], r.vars["decimals"]), ("computed-matches", "24.198%", 3))
 
     def test_one_column_two_rows_gives_the_change_from_the_first_row_to_the_second(self):
         p = {"operation": "percent-change", "stated": "+5.15%", "columns": ["close"], "rows": [1, 2]}
@@ -95,11 +95,11 @@ class Compute(unittest.TestCase):
         p = change("+24.2%", 1)
         p["columns"] = ["perp_close_18dec_21z", "perp_close_11dec_21z"]  # a = new, b = old: -19.5%
         r = run(p, MOVES)
-        self.assertEqual((r.finding, r.detail["computed_scaled"]), ("computed-differs", -195))
+        self.assertEqual((r.finding, r.vars["recomputed"]), ("computed-differs", "-19.5%"))
 
     def test_from_zero_is_unreadable(self):
         r = run(change("+5%", 3), MOVES)
-        self.assertEqual((r.finding, r.reason, r.detail), (None, "unreadable", {"division": "by-zero"}))
+        self.assertEqual((r.finding, r.reason, r.detail, r.vars["why"]), (None, "unreadable", {"row": 3, "column": 1}, "division by zero"))
 
     def test_from_a_negative_base_is_unreadable_whichever_sign_is_stated(self):
         # trilix's gate of #79 (21 Dec 2026): from -10 to -5 a writer may say +50% (taking |a|, "the loss narrowed by
@@ -108,7 +108,7 @@ class Compute(unittest.TestCase):
         p = {"operation": "percent-change", "columns": ["old", "new"]}
         for stated, row in (("+50%", 1), ("-50%", 1), ("+150%", 2), ("-150%", 2)):
             r = run(dict(p, stated=stated, rows=[row]), losses)
-            self.assertEqual((r.finding, r.reason, r.detail), (None, "unreadable", {"base": "negative"}), (stated, row))
+            self.assertEqual((r.finding, r.reason, r.detail, r.vars["why"]), (None, "unreadable", {"row": row, "column": 1}, "the base is negative"), (stated, row))
         # a positive base with a negative new value is unambiguous: 10 -> -5 is -150%
         self.assertEqual(run(dict(p, stated="-150%", rows=[3]), losses).finding, "computed-matches")
 
@@ -119,7 +119,7 @@ class Compute(unittest.TestCase):
     def test_statement_names_the_change(self):
         r = run(change("+24.2%", 1), MOVES)
         self.assertEqual(methods.render_statement(MID, True, r.vars),
-                         f"The percent-change of 2 selected cells of {h.sha(MOVES)} is +24.2% at the stated rounding.")
+                         f"The percent-change of 2 selected cells of {h.sha(MOVES)} is +24.2% at the stated rounding (recomputed: 24.2%).")
 
 
 class ThroughTheApi(k.Base, unittest.TestCase):
@@ -147,7 +147,7 @@ class ThroughTheApi(k.Base, unittest.TestCase):
                           "--evidence", str(d / "moves.csv")], out=buf)
         text = buf.getvalue()
         self.assertEqual(rc, 0, text)
-        self.assertIn("PASS method-rerun: compute.figure 1.3.0", text)
+        self.assertIn("PASS method-rerun: compute.figure 1.4.0", text)
         self.assertNotIn("FAIL", text)
 
 

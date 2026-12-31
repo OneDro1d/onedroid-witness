@@ -359,6 +359,12 @@
    "library_version": "1.36.0",
    "commit": "337203f16e2a708f4063dbc2c15345c02ba8e088",
    "first_commit_date": "2026-12-23T13:48:13Z"
+  },
+  {
+   "sha256": "ac06fd87037da699b6e6e8407f31a4140ea33bcac140236e3f87e085a11e299a",
+   "library_version": "1.37.0",
+   "commit": "06c13c00a4c6e297dff9451912f65cab2f0712de",
+   "first_commit_date": "2026-12-31T20:05:08Z"
   }
  ]
 }

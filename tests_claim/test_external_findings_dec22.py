@@ -79,32 +79,32 @@ class F2FigureRoundingNeverWiderThanTheStatedDigits(unittest.TestCase):
     def test_decimals_coarser_than_the_written_digits_do_not_widen(self):
         r = figure({"operation": "sum", "stated": "27.6", "columns": ["v"], "decimals": 0}, SUM28)
         self.assertEqual(r.finding, "computed-differs", r.detail)
-        self.assertEqual(r.detail["decimals"], 1)
+        self.assertEqual(r.vars["decimals"], 1)
 
     def test_significant_figures_coarser_than_the_written_digits_do_not_widen(self):
         r = figure({"operation": "sum", "stated": "25", "columns": ["v"], "significant": 1}, SUM28)
         self.assertEqual(r.finding, "computed-differs", r.detail)
-        self.assertEqual(r.detail["decimals"], 0)
+        self.assertEqual(r.vars["decimals"], 0)
 
     def test_trailing_zeros_may_still_be_read_at_the_chosen_place(self):
         self.assertEqual(figure({"operation": "sum", "stated": "30", "columns": ["v"], "significant": 1}, SUM28).finding,
                          "computed-matches")
         big = b"k,v\nx,12345\ny,\"1,000\"\n"
         r = figure({"operation": "sum", "stated": "13,000", "columns": ["v"], "significant": 2}, big)
-        self.assertEqual((r.finding, r.detail["decimals"]), ("computed-matches", -3))
+        self.assertEqual((r.finding, r.vars["decimals"]), ("computed-matches", -3))
 
     def test_zeros_written_after_the_point_are_written_digits(self):  # trilix F2b on fa6660f
         r = figure({"operation": "sum", "stated": "28.0", "columns": ["v"], "decimals": 0}, b"k,v\na,10\nb,18.3\n")
-        self.assertEqual((r.finding, r.detail["decimals"]), ("computed-differs", 1), r.detail)
+        self.assertEqual((r.finding, r.vars["decimals"]), ("computed-differs", 1), r.detail)
         r = figure({"operation": "sum", "stated": "1.50", "columns": ["v"], "decimals": 1}, b"k,v\na,1\nb,0.54\n")
-        self.assertEqual((r.finding, r.detail["decimals"]), ("computed-differs", 2), r.detail)
+        self.assertEqual((r.finding, r.vars["decimals"]), ("computed-differs", 2), r.detail)
         r = figure({"operation": "sum", "stated": "0.0280", "columns": ["v"], "significant": 2},
                    b"k,v\na,0.02\nb,0.0083\n")
-        self.assertEqual((r.finding, r.detail["decimals"]), ("computed-differs", 4), r.detail)
+        self.assertEqual((r.finding, r.vars["decimals"]), ("computed-differs", 4), r.detail)
 
     def test_an_integer_still_matches_at_its_written_units(self):
         r = figure({"operation": "sum", "stated": "28", "columns": ["v"], "decimals": 0}, b"k,v\na,10\nb,18.3\n")
-        self.assertEqual((r.finding, r.detail["decimals"]), ("computed-matches", 0), r.detail)
+        self.assertEqual((r.finding, r.vars["decimals"]), ("computed-matches", 0), r.detail)
 
     def test_a_finer_chosen_place_still_narrows(self):
         self.assertEqual(figure({"operation": "sum", "stated": "28", "columns": ["v"], "decimals": 2}, SUM28).finding,
@@ -126,5 +126,5 @@ class F4WhyALogIsUnreadable(unittest.TestCase):
 class Versions(unittest.TestCase):
     def test_versions(self):
         self.assertEqual(methods.get("tests.pass").version, "1.2.0")
-        self.assertEqual(methods.get("compute.figure").version, "1.3.0")
-        self.assertEqual(methods.LIBRARY_VERSION, "1.36.0")
+        self.assertEqual(methods.get("compute.figure").version, "1.4.0")
+        self.assertEqual(methods.LIBRARY_VERSION, "1.37.0")

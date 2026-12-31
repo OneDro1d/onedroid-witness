@@ -20,6 +20,8 @@ slice's own list, renumbered so that no two share a number.
   commitment. The answer carries `disclosure: {salt (base64url), body}` once. `options_used` there leaves out `writer` and
   `claim_source`, the caller's own words (an address or a document's sha256, a model's name): they are in the body only
   (`record.BODY_ONLY_OPTIONS`). Private records signed before 31 Dec 2026 with one of these options show them.
+  `detail` is open too: it holds counts, places, thresholds and fixed words, never a value of the evidence or the claim
+  (compute.figure broke this until 1.3.0, decision 282).
 - **Methods** (`claim_witness/methods/`, standard library only): `match.exact`, `quote.in-source`, `tests.pass` (parsers: Jest
   JSON, `go test -json`, JUnit XML including pytest `--junitxml`, the pytest `-rA` summary). Each has its slots, its T and F
   templates, its findings with their classes, and its fixed `limits`. canon/1 (§9.1) is `methods/canon.py`. The outcome table
@@ -2378,7 +2380,8 @@ Brief-gaps W2 (R16a), trilix `ideas/brief-gaps-design-2026-12-02/WITNESS.md` W2:
      `decimals`, else `significant` figures of `stated` (decimals = significant - 1 - the stated number's exponent, so it
      can be negative: 13,000 at 2 significant figures has decimals -3), else the decimals of `stated` as written. (3) The
      figure matches when the recomputed value is within half a unit of that last place, inclusive, so a writer who rounds
-     half up and one who rounds half even both match (6.65 written as 6.6 or as 6.7); 6.8 does not. (4) detail is integers
+     half up and one who rounds half even both match (6.65 written as 6.6 or as 6.7); 6.8 does not. (4) (changed by
+     decision 282) detail is integers
      and enums only: operation, cells, decimals, computed_scaled and stated_scaled (the values times 10^decimals, rounded
      half even), so a NOT_SUPPORTED record carries the recomputed value (W2.1). (5) A cell that is empty or not a number
      as above (no currency signs, no %, no spaces inside), an unknown column, a row beyond the table, a division by zero
@@ -3605,3 +3608,18 @@ Secret) is loom-armarium's.
      one text at a time too, and the sealer reads only the anchored batches young enough to be asked about again. At the start, an answer whose edges are already
      written is not opened: `put_edges` writes a record's edges in one statement, so they are all there or none is. The answers
      of the API do not change. Tests: `tests_claim/test_list_rows.py`.
+282. **compute.figure 1.4.0: the open part of a private record says nothing about the figure.** `detail` is open in a private
+     record: `GET /v1/records/{id}` gives it to anybody who has the id. Until 1.3.0 it held the recomputed and the stated number
+     (`computed_scaled`, `stated_scaled`), the caller's own column name when a column or a cell could not be read, and for
+     `count` the number of cells, which is the figure (trilix, 31 Dec 2026). `decimals` could show its size (-3: thousands), and
+     `division` and `base` that a cell is zero or negative. detail now holds the operation, the number of cells (not for
+     `count`), `needs`, `row`, `table`, and `column` as the place, from 1, in the request's `columns`. Every cell that stops the
+     computation gives `{row, column}`, whatever is in it. The recomputed number is
+     in the statement, "... is 51000 at the stated rounding (recomputed: 48,250).", and so is the reason when a value stops the
+     computation, "(not computed: division by zero)". A private record keeps its statement in the body; a public one shows it.
+     The screening of a public claim and of a disclosure leaves out that number at the end of the statement (`screen._said`):
+     the witness wrote it, and "0.66666667" has a phone number's shape. Every word of the caller is screened as before.
+     Findings, outcomes, params and price do not change. The verifier does not change either: it compares `detail` and the
+     statement with a re-run of the methods tarball the record names, so a record of 1.3.0 still re-runs from its own tarball.
+     No private compute.figure record was kept on production or dev when this was made. Library 1.37.0.
+     Tests (RED first): `tests_claim/test_figure_detail_no_values.py`.

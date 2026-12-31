@@ -346,15 +346,19 @@ class Gate(unittest.TestCase):
 
 
 class CFigureTies(unittest.TestCase):
+    def numbers(self, r):  # the recomputed number (in the statement since 1.4.0) and the stated one
+        read = methods.compute_figure.parse_number
+        return read(r.vars["recomputed"], percent=True)[0], read(r.vars["stated"], percent=True)[0]
+
     def differs(self, *a, **k):
         r = figure(*a, **k)
         self.assertEqual(r.finding, "computed-differs", r.detail)
-        self.assertNotEqual(r.detail["computed_scaled"], r.detail["stated_scaled"])
+        self.assertNotEqual(*self.numbers(r))
 
     def matches(self, *a, **k):
         r = figure(*a, **k)
         self.assertEqual(r.finding, "computed-matches", r.detail)
-        self.assertEqual(r.detail["computed_scaled"], r.detail["stated_scaled"])
+        self.assertEqual(*self.numbers(r))
 
     def test_a_tie_neither_rule_gives_differs(self):  # the tester's record dff9b3e4
         self.differs("3", ["1.5", "2"], decimals=0)
@@ -417,6 +421,6 @@ class UnpinnedResult(tv.Fixture):
 class Versions(unittest.TestCase):
     def test_versions(self):
         self.assertEqual(methods.get("tests.pass").version, "1.2.0")
-        self.assertEqual(methods.get("compute.figure").version, "1.3.0")
+        self.assertEqual(methods.get("compute.figure").version, "1.4.0")
         self.assertEqual(methods.get("claim.matches-quote").version, "1.1.0")
-        self.assertEqual(methods.LIBRARY_VERSION, "1.36.0")
+        self.assertEqual(methods.LIBRARY_VERSION, "1.37.0")

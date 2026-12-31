@@ -7,7 +7,7 @@ object (CSV, UTF-8, first row = header) or an observation (its response.body). N
   cells a, b: a - b, a / b, a / b * 100. count counts the selected cells (they need not be numbers).
 - Rounding: `decimals`, else `significant` figures, else the decimals of `stated` as written. The figure matches when the
   recomputed value is within half a unit of the last stated place of `stated` (so both round-half-up and round-half-even
-  writers match). detail carries both as integers scaled by 10^decimals (decimals may be negative for significant figures).
+  writers match). The recomputed number is in the statement, never in detail (1.4.0; decimals may be negative there).
 - A cell that is not a number (or is empty), an unknown column, a row out of range, a wrong cell count for a two-cell
   operation, or a division by zero: no finding, reason unreadable (W2.2).
 Acceptance W2.1 (matches / differs with the value), W2.2 (non-numeric cell), W2.3 (in the tarball, witness-verify re-runs it)."""
@@ -47,13 +47,13 @@ class Registered(unittest.TestCase):
     def test_method_is_registered_mechanical_and_pure(self):
         m = methods.get(MID)
         self.assertIsNotNone(m)
-        self.assertEqual((m.id, m.major, m.version), (MID, 1, "1.3.0"))
+        self.assertEqual((m.id, m.major, m.version), (MID, 1, "1.4.0"))
         self.assertEqual(m.slots, {"table": ("object", "observation")})
         self.assertEqual(m.findings, {"computed-matches": "positive", "computed-differs": "negative"})
         self.assertTrue(m.mechanical)
         self.assertTrue(m.pure)
         self.assertEqual(m.determinism, "pure")
-        self.assertEqual(methods.LIBRARY_VERSION, "1.36.0")
+        self.assertEqual(methods.LIBRARY_VERSION, "1.37.0")
 
     def test_params_are_checked(self):
         ok = {"operation": "sum", "stated": "6.65", "columns": ["amount"]}
@@ -72,13 +72,13 @@ class Compute(unittest.TestCase):
     def test_w2_1_a_sum_that_matches_at_the_stated_rounding(self):
         r = run({"operation": "sum", "stated": "6.65", "columns": ["amount"]}, obj(CSV))
         self.assertEqual(r.finding, "computed-matches")
-        self.assertEqual(r.detail, {"operation": "sum", "cells": 3, "decimals": 2, "computed_scaled": 665,
-                                    "stated_scaled": 665})
+        self.assertEqual(r.detail, {"operation": "sum", "cells": 3})
+        self.assertEqual(r.vars["recomputed"], "6.65")
 
     def test_w2_1_a_sum_that_does_not_match_gives_the_value(self):
         r = run({"operation": "sum", "stated": "6.75", "columns": ["amount"]}, obj(CSV))
         self.assertEqual(r.finding, "computed-differs")
-        self.assertEqual((r.detail["computed_scaled"], r.detail["stated_scaled"], r.detail["decimals"]), (665, 675, 2))
+        self.assertEqual((r.vars["recomputed"], r.vars["decimals"]), ("6.65", 2))
 
     def test_half_a_unit_either_way_matches_and_beyond_does_not(self):
         p = {"operation": "sum", "columns": ["amount"]}
@@ -105,22 +105,22 @@ class Compute(unittest.TestCase):
         big = b"k,v\nx,12345\ny,\"1,000\"\n"
         r = run({"operation": "sum", "stated": "13,000", "columns": ["v"], "significant": 2}, obj(big))
         self.assertEqual(r.finding, "computed-matches")
-        self.assertEqual((r.detail["decimals"], r.detail["computed_scaled"], r.detail["stated_scaled"]), (-3, 13, 13))
+        self.assertEqual((r.vars["decimals"], r.vars["recomputed"]), (-3, "13,000"))
 
     def test_w2_2_a_non_numeric_cell_gives_no_finding(self):
         bad = b"item,amount\nA,1.20\nB,n/a\n"
         r = run({"operation": "sum", "stated": "1.20", "columns": ["amount"]}, obj(bad))
         self.assertIsNone(r.finding)
         self.assertEqual(r.reason, "unreadable")
-        self.assertEqual(r.detail, {"row": 2, "column": "amount"})
+        self.assertEqual(r.detail, {"row": 2, "column": 1})
         r = run({"operation": "sum", "stated": "1.20", "columns": ["amount"]}, obj(b"item,amount\nA,1.20\nB,\n"))
         self.assertEqual((r.finding, r.reason), (None, "unreadable"))
 
     def test_unknown_column_row_out_of_range_wrong_count_and_zero_division(self):
-        cases = [({"operation": "sum", "stated": "1", "columns": ["price"]}, CSV, {"column": "price"}),
+        cases = [({"operation": "sum", "stated": "1", "columns": ["price"]}, CSV, {"column": 1}),
                  ({"operation": "sum", "stated": "1", "columns": ["amount"], "rows": [4]}, CSV, {"row": 4}),
                  ({"operation": "difference", "stated": "1", "columns": ["amount"]}, CSV, {"cells": 3, "needs": 2}),
-                 ({"operation": "ratio", "stated": "1", "columns": ["v"]}, b"k,v\na,5\nb,0\n", {"division": "by-zero"}),
+                 ({"operation": "ratio", "stated": "1", "columns": ["v"]}, b"k,v\na,5\nb,0\n", {"row": 2, "column": 1}),
                  ({"operation": "sum", "stated": "1", "columns": ["v"]}, b"\xff\xfe not utf-8", {"table": "not-utf-8-csv"})]
         for params, data, detail in cases:
             r = run(params, obj(data))
@@ -136,9 +136,9 @@ class Compute(unittest.TestCase):
     def test_statement_names_the_figure(self):
         r = run({"operation": "sum", "stated": "6.65", "columns": ["amount"]}, obj(CSV))
         self.assertEqual(methods.render_statement(MID, True, r.vars),
-                         f"The sum of 3 selected cells of {h.sha(CSV)} is 6.65 at the stated rounding.")
+                         f"The sum of 3 selected cells of {h.sha(CSV)} is 6.65 at the stated rounding (recomputed: 6.65).")
         self.assertEqual(methods.render_statement(MID, False, r.vars),
-                         f"The sum of 3 selected cells of {h.sha(CSV)} is not 6.65 at the stated rounding.")
+                         f"The sum of 3 selected cells of {h.sha(CSV)} is not 6.65 at the stated rounding (recomputed: 6.65).")
 
 
 class TrilixHoldout(unittest.TestCase):
@@ -147,7 +147,7 @@ class TrilixHoldout(unittest.TestCase):
     def test_f1_a_fully_blank_line_is_not_a_data_row(self):
         t = b"item,amount\na,100\n\nb,200\n,\n"
         r = run({"operation": "count", "stated": "2", "columns": ["amount"]}, obj(t))
-        self.assertEqual((r.finding, r.detail["cells"]), ("computed-matches", 2))
+        self.assertEqual((r.finding, r.vars["cells"]), ("computed-matches", 2))
         self.assertEqual(run({"operation": "sum", "stated": "300", "columns": ["amount"]}, obj(t)).finding, "computed-matches")
         r = run({"operation": "sum", "stated": "200", "columns": ["amount"], "rows": [2]}, obj(t))
         self.assertEqual(r.finding, "computed-matches")  # row 2 is b: blank lines are skipped before numbering
@@ -155,13 +155,13 @@ class TrilixHoldout(unittest.TestCase):
     def test_f1_an_empty_or_missing_cell_is_unreadable_for_count_too(self):
         short = b"item,amount\na,100\nb\n"
         r = run({"operation": "count", "stated": "2", "columns": ["amount"]}, obj(short))
-        self.assertEqual((r.finding, r.reason, r.detail), (None, "unreadable", {"row": 2, "column": "amount"}))
+        self.assertEqual((r.finding, r.reason, r.detail), (None, "unreadable", {"row": 2, "column": 1}))
         r = run({"operation": "count", "stated": "2", "columns": ["amount"]}, obj(b"item,amount\na,100\nb, \n"))
-        self.assertEqual((r.finding, r.reason, r.detail), (None, "unreadable", {"row": 2, "column": "amount"}))
+        self.assertEqual((r.finding, r.reason, r.detail), (None, "unreadable", {"row": 2, "column": 1}))
 
     def test_f2_a_column_named_twice_in_the_header_is_unreadable(self):
         r = run({"operation": "sum", "stated": "3", "columns": ["amount"]}, obj(b"amount,amount\n1,1000\n2,2000\n"))
-        self.assertEqual((r.finding, r.reason, r.detail), (None, "unreadable", {"column": "amount"}))
+        self.assertEqual((r.finding, r.reason, r.detail), (None, "unreadable", {"column": 1}))
 
     def test_f3_a_repeated_row_number_is_refused(self):
         with self.assertRaises(ParamsError):
@@ -176,7 +176,7 @@ class TrilixHoldout(unittest.TestCase):
 
     def test_f5_only_ascii_digits_are_numbers(self):
         r = run({"operation": "sum", "stated": "3", "columns": ["v"]}, obj("k,v\na,٣\n".encode()))
-        self.assertEqual((r.finding, r.reason, r.detail), (None, "unreadable", {"row": 1, "column": "v"}))
+        self.assertEqual((r.finding, r.reason, r.detail), (None, "unreadable", {"row": 1, "column": 1}))
         with self.assertRaises(ParamsError):
             methods.get(MID).check_params({"operation": "sum", "stated": "٣", "columns": ["v"]})
 
@@ -194,7 +194,8 @@ class ThroughTheApi(k.Base, unittest.TestCase):
         self.assertEqual(out["price"]["lines"], [{"item": "check", "credits": 1}])
         code, out, _ = self.s.witness_call(self.body(stated="6.75"))
         p = h.payload_of(out["envelope"])["predicate"]
-        self.assertEqual((p["finding"], p["outcome"], p["detail"]["computed_scaled"]), ("computed-differs", "NOT_SUPPORTED", 665))
+        self.assertEqual((p["finding"], p["outcome"]), ("computed-differs", "NOT_SUPPORTED"))
+        self.assertIn("is 6.75 at the stated rounding (recomputed: 6.65).", p["statement"])
 
     def test_w2_3_witness_verify_reruns_it_offline(self):
         code, out, _ = self.s.witness_call(self.body())
@@ -210,7 +211,7 @@ class ThroughTheApi(k.Base, unittest.TestCase):
                           "--evidence", str(d / "table.csv")], out=buf)
         text = buf.getvalue()
         self.assertEqual(rc, 0, text)
-        self.assertIn("PASS method-rerun: compute.figure 1.3.0", text)
+        self.assertIn("PASS method-rerun: compute.figure 1.4.0", text)
         self.assertNotIn("FAIL", text)
 
 

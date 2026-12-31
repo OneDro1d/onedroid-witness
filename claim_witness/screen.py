@@ -110,6 +110,18 @@ def option_texts(options):
     return [t for t in out if isinstance(t, str) and t]
 
 
+# compute.figure ends its statement with the number it recomputed, which the caller did not write: "0.66666667" has a phone
+# number's shape. Only that ending is left out, so the same words in a url or a name are still read.
+_RECOMPUTED = re.compile(r" \(recomputed: -?[0-9,]+(?:\.[0-9]+)?%?\)(?=\.\Z)", re.ASCII)
+
+
+def _said(claim, statement):
+    """The rendered statement as it is screened: without the number compute.figure recomputed."""
+    if isinstance(statement, str) and claim.get("method") == "compute.figure":
+        return _RECOMPUTED.sub("", statement)
+    return statement
+
+
 def caller_texts(body):
     """W-18: the strings of a private record's body that come from its caller, which a record.disclose publishes and so screens:
     the claim's params and statement, the rendered statement, evidence names, media types and URLs, the options' words
@@ -120,7 +132,7 @@ def caller_texts(body):
     body = body if isinstance(body, dict) else {}
     claim = body.get("claim") if isinstance(body.get("claim"), dict) else {}
     out = list(_strings(claim.get("params")))
-    for t in (claim.get("statement"), body.get("statement"), body.get("label")):
+    for t in (claim.get("statement"), _said(claim, body.get("statement")), body.get("label")):
         if isinstance(t, str) and t:
             out.append(t)
     for e in body.get("evidence") or []:
@@ -302,7 +314,7 @@ class Screener:
         if claim.get("statement"):
             texts.append(claim["statement"])
         if statement:
-            texts.append(statement)
+            texts.append(_said(claim, statement))
         texts += [e[k] for e in evidence for k in ("name", "media_type") if isinstance(e.get(k), str)]
         texts += [e["url"] for e in evidence if e.get("kind") == "url" and isinstance(e.get("url"), str)]
         texts += [t for t in extra_texts if isinstance(t, str)]
