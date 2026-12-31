@@ -163,6 +163,13 @@ def run(request, models_cfg, client, keystore, check, answer_dir, prices=None, i
             service["models_skipped"].append({"model": model, "reason": "estimate", "detail": f"estimate {est_per_model.get(model)} would cross the remaining budget {round(budget - spent, 5)}"})
             continue
         running_est += est_per_model.get(model, 0)
+        # The key's window covers started_at (section 14, check.py K13), so the key of the identity this model answers under is made BEFORE
+        # the clock is read. The price list names that identity. With every row settled by a rule nothing is called and it is the asked id.
+        # An id known only from the answer (no price row) still gets its key in pass 2, after started_at: its first answer fails K13.
+        settled = all(pass_through[r["id"]] is not None for r in request.audit)
+        identity = (prices.get(model) or {}).get("canonical_slug") or (model if settled else None)
+        if identity:
+            keystore.key_for(identity)
         started = now()
         results = {}
 
