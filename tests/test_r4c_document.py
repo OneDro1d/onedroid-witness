@@ -9,6 +9,7 @@ import base64
 import hashlib
 import http.client
 import io
+import itertools
 import json
 import pathlib
 import re
@@ -19,6 +20,7 @@ import tempfile
 import threading
 import time
 import unittest
+from unittest import mock
 from http.server import ThreadingHTTPServer
 
 HERE = pathlib.Path(__file__).resolve().parent
@@ -27,7 +29,7 @@ sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(HERE))
 
 import onedroid_witness  # noqa: E402
-from onedroid_witness import answer, checkpin, normalise, prompts, render, request, respsign  # noqa: E402
+from onedroid_witness import answer, checkpin, normalise, prompts, render, request, respsign, signing  # noqa: E402
 from onedroid_witness.jobs import JobStore, Worker  # noqa: E402
 from onedroid_witness.openrouter import Ledger  # noqa: E402
 from onedroid_witness.server import make_handler  # noqa: E402
@@ -585,6 +587,28 @@ class R4c7Spend(_Tmp):
             self.assertEqual({k: v["verdict"] for k, v in witness_rows(ans)[name].items() if k != "header"},
                              {"C-001": "NO EVIDENCE PUBLISHED", "C-002": "NO EVIDENCE PUBLISHED", "C-003": "NO EVIDENCE PUBLISHED"})
         self.assertRegex(self_insert(self, snap, ans, keystore), r"(?m)^SUMMARY: 16 checks, 0 failed")
+
+    def test_a_new_keys_window_covers_the_start_of_its_first_answer(self):
+        # the clock moves one second at every reading: a key made after started_at was read is "not valid yet" in its own first answer (K13).
+        # CI run 53022161589, 31 Dec 2026: with the real clock it failed when a second passed between the two (2 of 60 runs here).
+        ticks = itertools.count(1798700000)
+        tick = lambda: time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(next(ticks)))  # noqa: E731
+        slugs = {df.CHAT: CHAT_SERVED, df.DECISION: DEC_SERVED}
+        prices = {m: {**p, "canonical_slug": slugs[m]} for m, p in df.DOC_PRICES.items()}  # as the live price list has it
+        for name, make, use in (("settled", lambda s: all_restatement_variant(s, self.keydir), df.DOC_PRICES), ("called", lambda s: s, prices)):
+            with self.subTest(name), mock.patch.object(answer, "now", tick), mock.patch.object(signing, "now", tick):
+                snap = make(self.copy(df.DOC_IN, f"in-{name}"))
+                keystore = KeyStore(self.tmp / f"keys-{name}")  # no key before the first answer
+                client = RecordingFake(df.DOC_REC, Ledger(str(self.tmp / f"ledger-{name}.json"), 100.0))
+                ans = self.tmp / f"answer-{name}"
+                answer.run(request.Request(snap, private_mode=True, profiles_served=request.PROFILES_SERVED), df.DOC_MODELS, client, keystore,
+                           checkpin.load_check(df.CHECK_PY), ans, prices=use, private_mode=True)
+                window = {k["model"]: k["valid_from"] for k in keystore.keys_list()["keys"]}
+                heads = [rows["header"] for rows in witness_rows(ans).values()]
+                self.assertEqual(len(heads), 2)
+                for h in heads:
+                    self.assertLessEqual(window[h["model"]], h["started_at"], h["model"])
+                self.assertEqual(len(window), 3)  # the two models and the service: no key without a use
 
 
 def self_insert(tc, snap, ans, keystore):
