@@ -94,10 +94,12 @@ def _iban_ok(s):
 
 
 def caller_texts(body):
-    """W-18: the strings of a private record's body that its caller wrote, which a record.disclose publishes and so screens:
+    """W-18: the strings of a private record's body that come from its caller, which a record.disclose publishes and so screens:
     the claim's params and statement, the rendered statement, evidence names and URLs, and the label; the same fields a public
-    check screens (screen_public). The witness's own fields (method and its code_sha256, the witness key id, ids, hashes,
-    times, attempt, submitter, detail) are not the caller's words and are not screened."""
+    check screens (screen_public). Also the transcription of an image check (match.image-text, judgment.transcription): the
+    words are the caller's image's, no public check can carry one, and nothing screened them before. The witness's own fields
+    (method and its code_sha256, the witness key id, ids, hashes, times, attempt, submitter, detail) are not the caller's words
+    and are not screened."""
     body = body if isinstance(body, dict) else {}
     claim = body.get("claim") if isinstance(body.get("claim"), dict) else {}
     out = list(_strings(claim.get("params")))
@@ -107,6 +109,10 @@ def caller_texts(body):
     for e in body.get("evidence") or []:
         if isinstance(e, dict):
             out += [e[k] for k in ("name", "url") if isinstance(e.get(k), str)]
+    judgment = body.get("judgment")
+    shown = judgment.get("transcription") if isinstance(judgment, dict) else None
+    if isinstance(shown, str) and shown:
+        out.append(shown)
     return out
 
 
