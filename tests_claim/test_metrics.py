@@ -84,6 +84,39 @@ class Counted(Base, unittest.TestCase):
         with self.assertRaises(OSError):
             urllib.request.urlopen(self.s.url("/v1/methods"), timeout=10)
         self.assertEqual(self.value("claim_witness_requests_total", route="/v1/methods", verb="GET", code="none"), 1)
+        self.assertEqual(self.value(self.ERRORS), 1)
+
+    ERRORS = "claim_witness_server_errors_total"
+
+    def test_the_counts_of_errors_are_there_at_0_from_the_start(self):
+        """Prometheus sees no increase in the first value of a series: a burst right after the start would raise nothing."""
+        self.assertEqual(self.value(self.ERRORS), 0)
+        for status in ("500", "503"):
+            self.assertEqual(self.value("claim_witness_jobs_failed_total", status=status), 0)
+
+    def test_a_check_that_fails_within_the_wait_is_one_error(self):
+        def broken(p):
+            raise RuntimeError("boom")
+        self.s.witness._witness = broken
+        code, _, _ = self.s.witness_call(request(claim("match.exact"), [obj_item("submitted", b"x"), obj_item("target", b"x")]))
+        self.assertEqual(code, 500)
+        self.assertEqual(self.value("claim_witness_requests_total", route="/v1/witness", verb="POST", code="500"), 1)
+        self.assertEqual(self.value(self.ERRORS), 1)
+
+    def test_a_server_error_before_a_job_starts_is_one_error(self):
+        def refuses(*a, **kw):
+            raise service.WitnessError(503, "screening-unavailable", "x")
+        self.s.witness.submit = refuses
+        code, _, _ = self.s.witness_call(request(claim("match.exact"), [obj_item("submitted", b"x"), obj_item("target", b"x")]))
+        self.assertEqual(code, 503)
+        self.assertEqual(self.value(self.ERRORS), 1)
+
+    def test_a_callers_mistake_and_the_health_page_are_no_server_errors(self):
+        self.s.call("GET", "/v1/nothing")
+        self.s.witness_call({"claim": "no claim"})
+        self.s.witness.health = lambda: (False, {})
+        self.assertEqual(self.s.call("GET", "/healthz", key=None)[0], 503)
+        self.assertEqual(self.value(self.ERRORS), 0)
 
     def test_a_public_check_counts_with_its_outcome_and_a_private_one_without(self):
         self.check()
@@ -112,7 +145,7 @@ class Counted(Base, unittest.TestCase):
         body = request(claim("match.exact"), [obj_item("submitted", b"x"), obj_item("target", b"x")], wait=0)
         code, out, _ = self.s.call("POST", "/v1/witness", body)
         self.assertEqual(code, 202, out)
-        self.assertIsNone(self.value("claim_witness_jobs_failed_total", status="500"))
+        self.assertEqual(self.value("claim_witness_jobs_failed_total", status="500"), 0)
         go.set()
         for _ in range(500):
             if self.value("claim_witness_jobs_failed_total", status="500"):
@@ -120,6 +153,7 @@ class Counted(Base, unittest.TestCase):
             time.sleep(0.01)
         self.assertEqual(self.value("claim_witness_jobs_failed_total", status="500"), 1)
         self.assertEqual(self.series("claim_witness_requests_total"), [{"route": "/v1/witness", "verb": "POST", "code": "202"}])  # no 5xx
+        self.assertEqual(self.value(self.ERRORS), 1)
 
 
 class NothingPrivate(Base, unittest.TestCase):
@@ -316,6 +350,52 @@ class Swallowed(Base, unittest.TestCase):
         self.assertEqual(self.value("claim_witness_record_copies_failed"), 1)
         self.assertGreaterEqual(self.value(self.STEP, step="ndim", result="failed"), 1)
 
+    CHAINS = "claim_witness_owner_chains_failed"
+
+    def chain_that(self, error):
+        self.arm.create_claimant = error
+        self.keep(self.check())
+        self.clock.advance(3601)
+        self.s.witness.sealer.tick()
+
+    def test_an_owners_chain_that_is_refused(self):
+        """The record stays `pending` for good, so only the chain tells."""
+        from claim_witness import ndim
+        self.assertEqual(self.value(self.CHAINS), 0)
+
+        def refused(*a, **kw):
+            raise ndim.ArmariumConfigError("403")
+        self.chain_that(refused)
+        self.assertEqual(self.value(self.CHAINS), 1)
+        self.assertEqual(self.value(self.STEP, step="ndim", result="failed"), 1)
+        self.assertEqual(self.value("claim_witness_record_copies_failed"), 0)
+
+    def test_an_owners_chain_that_is_never_reached(self):
+        from claim_witness import ndim
+
+        def unreachable(*a, **kw):
+            raise ndim.ArmariumError("unreachable")
+        self.chain_that(unreachable)
+        self.assertEqual(self.value(self.STEP, step="ndim", result="failed"), 1)
+        self.assertEqual(self.value(self.CHAINS), 0)  # it is tried again
+        self.s.witness.records.ndim_sync_all()  # backing off: nothing is tried, so nothing is counted
+        self.assertEqual(self.value(self.STEP, step="ndim", result="failed"), 1)
+        for _ in range(ndim.MAX_ATTEMPTS):
+            self.clock.advance(ndim.BACKOFF_MAX_S + 1)
+            self.s.witness.records.ndim_sync_all()
+        self.assertEqual(self.value(self.STEP, step="ndim", result="failed"), ndim.MAX_ATTEMPTS)
+        self.assertEqual(self.value(self.CHAINS), 1)
+
+    def test_an_owners_chain_that_is_made_counts_as_ok(self):
+        self.assertEqual(self.value(self.STEP, step="ndim", result="ok"), 0)
+        self.keep(self.check())
+        self.s.witness.sealer.tick()
+        self.s.witness.records.ndim_sync = lambda rid: None  # the chain alone, not the record's own step
+        self.clock.advance(3601)
+        self.s.witness.sealer.tick()
+        self.assertEqual(self.value(self.STEP, step="ndim", result="ok"), 1)
+        self.assertEqual(self.value(self.CHAINS), 0)
+
 
 class ModelCalls(unittest.TestCase):
     NAME = "claim_witness_model_calls_total"
@@ -370,6 +450,27 @@ class Down(Base, unittest.TestCase):
             self.assertEqual(self.value("claim_witness_database_up"), 0)
             self.assertLess(time.monotonic() - t, 3)
         self.assertEqual(sum(t.name == "metrics-read" for t in threading.enumerate()), 1)
+
+    def test_two_scrapes_at_the_same_moment_both_see_the_database(self):
+        good, inside, go = self.s.storage.watch_numbers, threading.Event(), threading.Event()
+        reads, texts = [], []
+
+        def slow(*a):
+            reads.append(1)
+            inside.set()
+            go.wait(20)
+            return good(*a)
+        self.s.storage.watch_numbers = slow
+        ts = [threading.Thread(target=lambda: texts.append(self.s.witness.metrics.render(self.s.witness)), daemon=True) for _ in (0, 1)]
+        ts[0].start()
+        self.assertTrue(inside.wait(10))
+        ts[1].start()
+        time.sleep(0.3)  # the second one is waiting now
+        go.set()
+        for t in ts:
+            t.join(10)
+        self.assertEqual([parse(x)[("claim_witness_database_up", ())] for x in texts], [1, 1])
+        self.assertEqual(len(reads), 1)  # one read served both
 
     def test_a_scrape_does_not_wait_for_the_requests_database_lock(self):
         with self.s.storage.lock:  # a slow query of a request holds it; Postgres: a connection of its own (test_metrics_pg.py)
