@@ -33,6 +33,6 @@ ENV WITNESS_REDACT_BIN=/app/bin/redact-copy \
     MALLOC_ARENA_MAX=2 \
     PYTHONUNBUFFERED=1
 USER 10001
-EXPOSE 8080
+EXPOSE 8080 2112
 ENTRYPOINT ["python3", "-m", "claim_witness"]
 CMD ["api"]

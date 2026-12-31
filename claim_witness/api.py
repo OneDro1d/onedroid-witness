@@ -63,7 +63,7 @@ import re
 import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-from . import __version__, jcs, reqauth
+from . import __version__, jcs, metrics as metrics_mod, reqauth
 from .service import MODEL_KEY_HEADER, WitnessError
 from .storage import EvidenceStoreUnavailable
 
@@ -180,6 +180,10 @@ def make_handler(witness, auth):
 
         def log_message(self, fmt, *args):
             print(f"{self.address_string()} {self.command} {self.path.split('?')[0]} {args[1] if len(args) > 1 else ''}", flush=True)
+
+        def send_response(self, code, message=None):
+            self.answered = code  # what metrics.counted reads
+            super().send_response(code, message)
 
         def _send(self, code, obj, headers=None):
             body = json.dumps(obj, ensure_ascii=False).encode("utf-8")
@@ -394,12 +398,15 @@ def make_handler(witness, auth):
                 # own model key (C1): X-Witness-Model-Key is read on these two routes only and handed to the service, which
                 # uses it only with options.billing own-key; it is never logged (log_message prints method, path, status)
                 model_key = self.headers.get(MODEL_KEY_HEADER)
+                # an error these two RETURN is a job's, counted when the job failed; one they raise is the request's own
                 if path == "/v1/observe":
                     status, out, headers = witness.observe(acct, _json(raw), model_key=model_key, agent_header=agent)
+                    self.of_job = True
                     return self._send(status, out, headers)
                 body, parts = parse_body(self.headers.get("Content-Type"), raw)
                 status, out, headers = witness.submit(acct, body, parts, self.headers.get("Idempotency-Key"), model_key=model_key,
                                                       agent_header=agent)
+                self.of_job = True
                 self._send(status, out, headers)
             except WitnessError as e:
                 self._error(e)
@@ -407,6 +414,8 @@ def make_handler(witness, auth):
                 self._error(WitnessError(503, "evidence-store-unavailable",
                                          f"kept file {e.what}: {e.action} failed; try again later"))
 
+    for verb in ("do_GET", "do_POST", "do_DELETE"):
+        setattr(Handler, verb, metrics_mod.counted(witness.metrics, getattr(Handler, verb)))
     return Handler
 
 

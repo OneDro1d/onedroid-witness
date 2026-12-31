@@ -1,0 +1,16 @@
+# witness-prod denies all traffic by default (default-deny-all), so Prometheus needs this to read port 2112.
+# NEVER apply it to witness-dev: that namespace has no NetworkPolicy, and the first one that selects the pod would close
+# port 8080 for the bff.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: claim-witness-metrics
+  namespace: witness-prod
+spec:
+  podSelector: {matchLabels: {app: claim-witness}}
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: observability}}
+      ports:
+        - {port: 2112, protocol: TCP}

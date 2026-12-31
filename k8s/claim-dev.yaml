@@ -91,7 +91,7 @@ spec:
         - name: api
           image: IMAGE_PLACEHOLDER
           args: ["api"]
-          ports: [{containerPort: 8080, name: http}]
+          ports: [{containerPort: 8080, name: http}, {containerPort: 2112, name: metrics}]
           env:
             - {name: WITNESS_ID, value: "witness:onedroid-dev"}
             - {name: WITNESS_SIGNER_SOCKET, value: /run/claim-witness/signer.sock}

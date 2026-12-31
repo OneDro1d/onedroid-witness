@@ -1,0 +1,163 @@
+# claim-witness in witness-prod: how the cluster's Prometheus reads /metrics, and when it raises an alert (README decision 283).
+# The cluster Prometheus (observability/kube-prometheus-stack) selects both kinds by the release label, in any namespace.
+# The Deployment's api container needs the port {containerPort: 2112, name: metrics}.
+# The rules show in Prometheus and Alertmanager. No receiver is set for witness-prod, so they send nobody a message yet.
+# Every alert names its namespace itself: Alertmanager gives a receiver only the alerts of its own, and sum() drops the label.
+# dev and prod differ in the namespace only: tests_claim/test_metrics_rules.py.
+apiVersion: monitoring.coreos.com/v1
+kind: PodMonitor
+metadata:
+  name: claim-witness
+  namespace: witness-prod
+  labels: {release: kube-prometheus-stack, app: claim-witness}
+spec:
+  selector:
+    matchLabels: {app: claim-witness}
+  podMetricsEndpoints:
+    - {port: metrics, path: /metrics, interval: 60s, scrapeTimeout: 30s}
+---
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: claim-witness
+  namespace: witness-prod
+  labels: {release: kube-prometheus-stack, app: claim-witness}
+spec:
+  groups:
+    - name: claim-witness.rules
+      rules:
+        - alert: ClaimWitnessDown
+          expr: >-
+            absent(up{namespace="witness-prod", job="witness-prod/claim-witness"} == 1)
+          for: 5m
+          labels: {severity: critical, component: claim-witness, namespace: witness-prod}
+          annotations:
+            summary: The claim witness can't be read
+            description: >-
+              Its numbers have not been read for 5 minutes: the process is stopped or cut off. No claim is checked and nothing is sealed.
+        - alert: ClaimWitnessNotReady
+          expr: >-
+            max(kube_pod_container_status_ready{namespace="witness-prod", pod=~"claim-witness-.*", container="api"}) == 0 unless on() (claim_witness_signer_up{namespace="witness-prod"} == 0)
+          for: 5m
+          labels: {severity: critical, component: claim-witness, namespace: witness-prod}
+          annotations:
+            summary: The claim witness takes no requests
+            description: >-
+              Its API has not answered Kubernetes for 5 minutes, though the process may live. No claim is checked.
+        - alert: ClaimWitnessSignerDown
+          expr: >-
+            claim_witness_signer_up{namespace="witness-prod"} == 0
+          for: 5m
+          labels: {severity: critical, component: claim-witness, namespace: witness-prod}
+          annotations:
+            summary: The claim witness can't sign
+            description: >-
+              Its signer has not answered for 5 minutes. Every check ends with 503.
+        - alert: ClaimWitnessDatabaseDown
+          expr: >-
+            claim_witness_database_up{namespace="witness-prod"} == 0
+          for: 5m
+          labels: {severity: critical, component: claim-witness, namespace: witness-prod}
+          annotations:
+            summary: The claim witness can't read its database
+            description: >-
+              claim-pg has not answered for 5 minutes. Records can't be read or kept, and nothing is sealed.
+        - alert: ClaimWitnessAnswersErrors
+          expr: >-
+            sum(increase(claim_witness_server_errors_total{namespace="witness-prod"}[10m])) > 5
+          for: 0m
+          labels: {severity: warning, component: claim-witness, namespace: witness-prod}
+          annotations:
+            summary: The claim witness answers errors
+            description: >-
+              More than 5 requests or checks failed on the witness's side in 10 minutes. The pod's log names the route and the kind of error.
+        - alert: ClaimWitnessSealingStalled
+          expr: >-
+            claim_witness_oldest_unsealed_age_seconds{namespace="witness-prod"} > 5400
+          for: 5m
+          labels: {severity: critical, component: claim-witness, namespace: witness-prod}
+          annotations:
+            summary: The claim witness does not seal
+            description: >-
+              A signed record has waited more than 90 minutes for a batch that closes every 60. New records can't be proven in time until this is fixed.
+        - alert: ClaimWitnessAnchorStalled
+          expr: >-
+            claim_witness_oldest_waiting_anchor_age_seconds{namespace="witness-prod"} > 21600
+          for: 5m
+          labels: {severity: warning, component: claim-witness, namespace: witness-prod}
+          annotations:
+            summary: A batch has no anchor after 6 hours
+            description: >-
+              The batch is closed but not on the public chain. Look at the notary first.
+        - alert: ClaimWitnessLoopFailing
+          expr: >-
+            increase(claim_witness_loop_failures_total{namespace="witness-prod"}[30m]) > 10
+          for: 0m
+          labels: {severity: warning, component: claim-witness, namespace: witness-prod}
+          annotations:
+            summary: A background loop of the claim witness fails
+            description: >-
+              The loop in the label failed more than 10 of its about 60 rounds in 30 minutes. sealer closes batches, ndim copies records, tlog writes the public log.
+        - alert: ClaimWitnessRestarts
+          expr: >-
+            sum by (container) (increase(kube_pod_container_status_restarts_total{namespace="witness-prod", pod=~"claim-witness-.*"}[30m])) > 2
+          for: 0m
+          labels: {severity: warning, component: claim-witness, namespace: witness-prod}
+          annotations:
+            summary: The claim witness keeps restarting
+            description: >-
+              A container restarted more than twice in 30 minutes, for example because it ran out of memory.
+        - alert: ClaimWitnessLoopStuck
+          expr: >-
+            time() - claim_witness_loop_last_round_timestamp_seconds{namespace="witness-prod"} > 1800
+          for: 5m
+          labels: {severity: critical, component: claim-witness, namespace: witness-prod}
+          annotations:
+            summary: A background loop of the claim witness hangs
+            description: >-
+              The loop in the label has ended no round for 30 minutes. sealer closes batches, ndim copies records, tlog writes the public log.
+        - alert: ClaimWitnessBackgroundStepFailing
+          expr: >-
+            increase(claim_witness_background_results_total{namespace="witness-prod", result="failed"}[30m]) > 10
+          for: 0m
+          labels: {severity: warning, component: claim-witness, namespace: witness-prod}
+          annotations:
+            summary: The notary, the public log, the record store or a seal charge fails
+            description: >-
+              The step in the label failed more than 10 times in 30 minutes. The service answers, and nothing else shows it.
+        - alert: ClaimWitnessBatchUnanchored
+          expr: >-
+            claim_witness_public_batches_unanchored_last_day{namespace="witness-prod"} > 0
+          for: 0m
+          labels: {severity: critical, component: claim-witness, namespace: witness-prod}
+          annotations:
+            summary: A public batch was closed without a notary
+            description: >-
+              Its records get no anchor on the public chain. The notary setting is probably missing since the last restart.
+        - alert: ClaimWitnessGaveUp
+          expr: >-
+            claim_witness_log_entries_given_up_last_day{namespace="witness-prod"} > 0 or claim_witness_record_copies_failed{namespace="witness-prod"} > 0 or claim_witness_owner_chains_failed{namespace="witness-prod"} > 0
+          for: 0m
+          labels: {severity: warning, component: claim-witness, namespace: witness-prod}
+          annotations:
+            summary: The claim witness stopped trying something
+            description: >-
+              A log entry ran out of attempts, or a record copy or an owner's chain failed until the next restart. The service's /metrics says which.
+        - alert: ClaimWitnessModelsDoNotAnswer
+          expr: >-
+            sum(increase(claim_witness_model_calls_total{namespace="witness-prod", result!="ok"}[30m])) / sum(increase(claim_witness_model_calls_total{namespace="witness-prod"}[30m])) > 0.5 and sum(increase(claim_witness_model_calls_total{namespace="witness-prod"}[30m])) >= 5
+          for: 0m
+          labels: {severity: critical, component: claim-witness, namespace: witness-prod}
+          annotations:
+            summary: The models of the claim witness do not answer
+            description: >-
+              More than half of at least 5 model calls failed in 30 minutes. Look at the provider's credits first.
+        - alert: ClaimWitnessNumbersMissing
+          expr: >-
+            (absent(claim_witness_signer_up{namespace="witness-prod"}) or absent(claim_witness_database_up{namespace="witness-prod"}) or absent(claim_witness_oldest_unsealed_age_seconds{namespace="witness-prod"}) or absent(claim_witness_oldest_waiting_anchor_age_seconds{namespace="witness-prod"}) or absent(claim_witness_public_batches_unanchored_last_day{namespace="witness-prod"}) or absent(claim_witness_log_entries_given_up_last_day{namespace="witness-prod"}) or absent(claim_witness_record_copies_failed{namespace="witness-prod"}) or absent(claim_witness_loop_last_round_timestamp_seconds{namespace="witness-prod"}) or absent(claim_witness_loop_failures_total{namespace="witness-prod"}) or absent(claim_witness_background_results_total{namespace="witness-prod"}) or absent(claim_witness_model_calls_total{namespace="witness-prod"}) or absent(claim_witness_owner_chains_failed{namespace="witness-prod"}) or absent(claim_witness_server_errors_total{namespace="witness-prod"}) or absent(kube_pod_container_status_ready{namespace="witness-prod", pod=~"claim-witness-.*", container="api"})) and on() (up{namespace="witness-prod", job="witness-prod/claim-witness"} == 1) unless on() (claim_witness_database_up{namespace="witness-prod"} == 0)
+          for: 15m
+          labels: {severity: warning, component: claim-witness, namespace: witness-prod}
+          annotations:
+            summary: A number the alerts of the claim witness read is missing
+            description: >-
+              The service answers, but a value is not there, so the alert on it can't fire.

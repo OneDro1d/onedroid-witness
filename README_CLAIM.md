@@ -3623,3 +3623,20 @@ Secret) is loom-armarium's.
      statement with a re-run of the methods tarball the record names, so a record of 1.3.0 still re-runs from its own tarball.
      No private compute.figure record was kept on production or dev when this was made. Library 1.37.0.
      Tests (RED first): `tests_claim/test_figure_detail_no_values.py`.
+283. **`/metrics`, on a port of its own.** Until now nobody was told when the service was down, answered errors or stopped sealing.
+     `WITNESS_METRICS_PORT` (default 2112) serves `GET /metrics` in the Prometheus text format, on its own thread, and nothing
+     else; the API's port answers 404 for it, because callers reach that one. A bad or taken port, or the API's own, stops the
+     start; `off` turns it off and the start line says so. Counted since the start: requests and their seconds by route template,
+     verb and status code (`none`: no answer), signed answers by method and outcome, checks that ended without one by status
+     (their request may have been answered 202 before), requests and checks that failed on the witness's side, each once and
+     from 0 at the start (Prometheus sees no increase in the first value of a series), failed rounds of the three background loops and when each last ended one
+     (a loop that hangs fails nothing, only that age tells), what a round keeps to itself (notary answers, log entries, record
+     copies and seal charges, ok or failed), and model calls on the witness's own key by how they ended. Measured at the scrape:
+     the signer, the database, the age of the oldest payload in no batch, the batches without an anchor and the age of the
+     oldest, public batches closed without a notary and log entries given up in the last day, and record copies and
+     owners' chains that failed for good. The port has a thread of its own, so an answer says that the process lives, not that the API takes requests: an
+     alert on Kubernetes' readiness says that. The database is read through a connection of its own, for 8 seconds at most: when it refuses or hangs,
+     `claim_witness_database_up` is 0, what comes from it is left out, and the scrape still answers. Every label is from a fixed list: no account, id, url, key or word of a claim, and
+     a path nobody serves counts as `other`. A private check counts under the outcome `private`: with few checks a day a count
+     per outcome could tell how one of them ended. `claim_witness/metrics.py`, standard library only; methods and records do
+     not change. Tests (RED first): `tests_claim/test_metrics.py`, `test_metrics_pg.py`. Scrape and alert rules: `k8s/claim-metrics-dev.yaml`, `-prod.yaml`.

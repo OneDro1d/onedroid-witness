@@ -552,6 +552,12 @@ class Backend:
         self.opener = opener or urllib.request.build_opener()
         self._cat, self._cat_at, self._cat_lock = None, None, threading.Lock()
         self.clock = time.monotonic
+        self.on_call = None  # /metrics (decision 283): told the note of every call on the configured key
+
+    def told(self, out, api_key):
+        if self.on_call is not None and api_key is None:
+            self.on_call(out["note"])
+        return out
 
     def __repr__(self):
         return f"Backend({self.url!r}, max_tokens={self.max_tokens})"
@@ -681,14 +687,14 @@ class Backend:
         carries it. The whole call, connect to last byte, is held to spec.timeout (or `timeout`, judge.supports 1.6.0: the
         call's share of the deadline). `api_key`: the own model key for this call (C1), else the configured key.
         `max_tokens`: this call's, else the configured one. `images` (1.8.0): images after the text (chat_body)."""
-        return self._timed(spec, lambda: self._call(spec, system, user, api_key, max_tokens, timeout, images),
-                           {"text": None, "served_model": None, "provider": None, "cost": None}, timeout)
+        return self.told(self._timed(spec, lambda: self._call(spec, system, user, api_key, max_tokens, timeout, images),
+                                     {"text": None, "served_model": None, "provider": None, "cost": None}, timeout), api_key)
 
     def decide(self, spec, state, questions, api_key=None, timeout=None):
         """A decision model's answer (WM-2): {answer (the `answers` object), served_model, provider, note, status, cost, ms},
         notes and `timeout` as chat()."""
-        return self._timed(spec, lambda: self._decide_call(spec, state, questions, api_key, timeout),
-                           {"answer": None, "served_model": None, "provider": None, "cost": None}, timeout)
+        return self.told(self._timed(spec, lambda: self._decide_call(spec, state, questions, api_key, timeout),
+                                     {"answer": None, "served_model": None, "provider": None, "cost": None}, timeout), api_key)
 
     def catalogue(self):
         """OpenRouter's public model catalogue (GET <base>/models, no key sent), as {id: {"pricing", "decisions"}}, cached

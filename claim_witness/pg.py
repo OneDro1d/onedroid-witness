@@ -113,6 +113,7 @@ class PostgresStorage(Storage):
         self.dsn = dsn
         self.lock = threading.RLock()
         self.conn = None
+        self.watch_conn = None  # /metrics reads through its own, never waiting for self.lock
         self.vector_dim = None  # set by ensure_vector when the HNSW index is on (README_CLAIM decision 224)
         self.vector_version = None
 
@@ -555,6 +556,29 @@ class PostgresStorage(Storage):
             sql += " AND created_at > %s"
             args.append(created_after)
         return [self._batch(r) for r in self._q(sql + " ORDER BY first_seq", args, fetch="all")]
+
+    def watch_numbers(self, since, tlog_max_attempts):
+        for attempt in (0, 1):
+            try:
+                if self.watch_conn is None or self.watch_conn.closed or self.watch_conn.broken:
+                    self.watch_conn = psycopg.connect(self.dsn, autocommit=True, connect_timeout=5)
+                r = self.watch_conn.execute(
+                    "SELECT (SELECT min(at) FROM signing_log WHERE batch_id IS NULL AND leaf IS NOT NULL), "
+                    "(SELECT count(*) FROM batches WHERE state = 'pending'), "
+                    "(SELECT min(created_at) FROM batches WHERE state = 'pending'), "
+                    "(SELECT count(*) FROM batches WHERE state = 'unanchored' AND created_at > %s "
+                    " AND COALESCE(header::jsonb->>'anchoring', 'public') = 'public'), "
+                    "(SELECT count(*) FROM batches WHERE created_at > %s AND tlog::jsonb->>'state' = 'failed' "
+                    " AND COALESCE((tlog::jsonb->>'attempts')::int, 0) >= %s), "
+                    "(SELECT count(*) FROM kept_records WHERE ndim::jsonb->>'failed' = 'true'), "
+                    "(SELECT count(*) FROM ndim_chains WHERE state = 'failed')",
+                    (int(since), int(since), int(tlog_max_attempts))).fetchone()
+                return dict(zip(("oldest_unsealed_at", "waiting", "oldest_waiting_at", "unanchored", "log_given_up", "copies_failed",
+                                 "chains_failed"), r))
+            except psycopg.OperationalError:
+                self.watch_conn = None
+                if attempt:
+                    raise
 
     def batches_tlog_due(self, max_attempts, limit):
         rows = self._q(f"SELECT {', '.join(BATCH_FIELDS)} FROM batches WHERE tlog IS NOT NULL "
