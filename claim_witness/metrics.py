@@ -62,9 +62,10 @@ class Metrics:
 
     def __init__(self):
         self.lock = threading.Lock()
-        self.requests, self.seconds, self.checks, self.jobs, self.loop_failures = {}, {}, {}, {}, dict.fromkeys(LOOPS, 0)
+        self.requests, self.seconds, self.checks, self.loop_failures = {}, {}, {}, dict.fromkeys(LOOPS, 0)
+        # what an alert reads is there at 0 from the start: Prometheus sees no increase in the first value of a series
+        self.jobs, self.server_errors = dict.fromkeys(("500", "503"), 0), 0
         self.loop_ended, self.in_progress = {}, 0
-
         self.steps = {(s, r): 0 for s in STEPS for r in ("ok", "failed")}
         self.calls = dict.fromkeys(CALL_RESULTS, 0)
         self.reader = None
@@ -77,11 +78,13 @@ class Metrics:
         with self.lock:
             self.in_progress += 1
 
-    def request(self, verb, path, code, seconds):
-        """One request the handler ended; code None: it ended without an answer."""
+    def request(self, verb, path, code, seconds, of_job=False):
+        """One request the handler ended; code None: it ended without an answer. of_job: the answer is a job's, and job_failed
+        counted its failure. /healthz answers 503 when the signer is down, which has its own number."""
         route = route_of(path)
         with self.lock:
             self.in_progress -= 1
+            self.server_errors += (code is None or code >= 500) and not of_job and route != "/healthz"
             self._add(self.requests, (route, verb, "none" if code is None else str(int(code))))
             buckets, total = self.seconds.get(route, ([0] * (len(BUCKETS) + 1), 0.0))
             buckets[next((i for i, le in enumerate(BUCKETS) if seconds <= le), len(BUCKETS))] += 1
@@ -96,6 +99,7 @@ class Metrics:
         """One check that ended without a signed answer. Its request may have been answered before (202)."""
         with self.lock:
             self._add(self.jobs, str(int(status)))
+            self.server_errors += status >= 500
 
     def loop(self, name, now, ok=True):
         """A background loop ended a round, or starts now: a loop that hangs ends none, and only the age of the last tells."""
@@ -115,7 +119,7 @@ class Metrics:
 
     def _counted(self):
         with self.lock:
-            requests, checks, jobs = dict(self.requests), dict(self.checks), dict(self.jobs)
+            requests, checks, jobs, server_errors = dict(self.requests), dict(self.checks), dict(self.jobs), self.server_errors
             seconds = {r: (list(b), t) for r, (b, t) in self.seconds.items()}
             failures, ended, in_progress = dict(self.loop_failures), dict(self.loop_ended), self.in_progress
             steps, calls = dict(self.steps), dict(self.calls)
@@ -134,6 +138,8 @@ class Metrics:
             ("", n, {"method": m, "outcome": o}) for (m, o), n in sorted(checks.items())]
         yield "claim_witness_jobs_failed_total", "counter", "Checks that ended without a signed answer, by status.", [
             ("", n, {"status": s}) for s, n in sorted(jobs.items())]
+        yield "claim_witness_server_errors_total", "counter", "Requests and checks that failed on the witness's side, each once.", [
+            ("", server_errors, {})]
         yield "claim_witness_loop_failures_total", "counter", "Failed rounds of a background loop.", [
             ("", n, {"loop": name}) for name, n in failures.items()]
         yield "claim_witness_loop_last_round_timestamp_seconds", "gauge", "When a background loop last ended a round (or started).", [
@@ -144,20 +150,21 @@ class Metrics:
             ("", n, {"result": r}) for r, n in calls.items()]
 
     def _read(self, witness, now):
-        """storage.watch_numbers, or None when it failed or took over READ_S. While one read hangs no other is started."""
+        """storage.watch_numbers, or None when it failed or took over READ_S. While one read runs no other is started: a second
+        scrape waits for the same one."""
         from .sealer import TLOG_MAX_ATTEMPTS
-        box = {}
 
-        def work():
+        def work(box):
             try:
                 box["out"] = witness.storage.watch_numbers(now - DAY, TLOG_MAX_ATTEMPTS)
             except Exception as e:  # noqa: BLE001 - whatever the database says, the scrape answers
                 print(f"metrics: the database was not read ({type(e).__name__})", file=sys.stderr, flush=True)
         with self.lock:
-            if self.reader is not None and self.reader.is_alive():
-                return None
-            self.reader = reader = threading.Thread(target=work, daemon=True, name="metrics-read")
-            reader.start()
+            if self.reader is None or not self.reader[0].is_alive():
+                box = {}
+                self.reader = threading.Thread(target=work, args=(box,), daemon=True, name="metrics-read"), box
+                self.reader[0].start()
+            reader, box = self.reader
         reader.join(self.READ_S)
         return box.get("out")
 
@@ -180,7 +187,9 @@ class Metrics:
                 ("oldest_waiting_anchor_age_seconds", "Age of the oldest of them, 0 when none waits.", age(got["oldest_waiting_at"])),
                 ("public_batches_unanchored_last_day", "Public batches closed without a notary in the last day.", got["unanchored"]),
                 ("log_entries_given_up_last_day", "Batches of the last day whose log entry is no longer tried.", got["log_given_up"]),
-                ("record_copies_failed", "Kept records whose copy failed and is not tried until a restart.", got["copies_failed"])):
+                ("record_copies_failed", "Kept records whose copy failed and is not tried until a restart.", got["copies_failed"]),
+                ("owner_chains_failed", "Owners whose chain could not be made and is not tried until a restart: their records wait.",
+                 got["chains_failed"])):
             yield f"claim_witness_{name}", "gauge", text, [("", value, {})]
 
     def render(self, witness):
@@ -195,12 +204,12 @@ class Metrics:
 def counted(metrics, do):
     """A handler's do_<verb>, counted: its status code is what send_response was given (Handler.answered)."""
     def run(handler):
-        handler.answered, start = None, time.perf_counter()
+        handler.answered, handler.of_job, start = None, False, time.perf_counter()
         metrics.begin()
         try:
             return do(handler)
         finally:
-            metrics.request(handler.command, handler.path.split("?", 1)[0], handler.answered, time.perf_counter() - start)
+            metrics.request(handler.command, handler.path.split("?", 1)[0], handler.answered, time.perf_counter() - start, handler.of_job)
     return run
 
 

@@ -854,7 +854,8 @@ class Records:
                 continue
             seen.add(r["account"])
             with self._chain_lock:
-                ndim.ensure_chain(self.st, arm, case, self.ndim_key, r["account"], self.now())
+                ndim.ensure_chain(self.st, arm, case, self.ndim_key, r["account"], self.now(),
+                                  tried=lambda ok: self.w.metrics.step("ndim", ok))
         for r in due:
             self.ndim_sync(r["record_id"])
 
@@ -906,6 +907,7 @@ class Records:
                 return
             rec, ev = n["record"], n.get("evidence")
             gone = self._gone(row)
+            before = json.dumps([rec, ev])
             n.pop("error", None)
             try:
                 if not n.get("chain") and self._needs_chain(row):
@@ -939,7 +941,8 @@ class Records:
                         self._delete_versions(arm, chain, ev)
                 n.pop("attempts", None)
                 n.pop("next_try_at", None)
-                self.w.metrics.step("ndim", True)
+                if json.dumps([rec, ev]) != before:  # a record that only waits for its seal copied nothing
+                    self.w.metrics.step("ndim", True)
             except ndim.ArmariumConfigError as e:
                 self.w.metrics.step("ndim", False)
                 n.update(error=str(e)[:200], failed=True)

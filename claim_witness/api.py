@@ -398,12 +398,15 @@ def make_handler(witness, auth):
                 # own model key (C1): X-Witness-Model-Key is read on these two routes only and handed to the service, which
                 # uses it only with options.billing own-key; it is never logged (log_message prints method, path, status)
                 model_key = self.headers.get(MODEL_KEY_HEADER)
+                # an error these two RETURN is a job's, counted when the job failed; one they raise is the request's own
                 if path == "/v1/observe":
                     status, out, headers = witness.observe(acct, _json(raw), model_key=model_key, agent_header=agent)
+                    self.of_job = True
                     return self._send(status, out, headers)
                 body, parts = parse_body(self.headers.get("Content-Type"), raw)
                 status, out, headers = witness.submit(acct, body, parts, self.headers.get("Idempotency-Key"), model_key=model_key,
                                                       agent_header=agent)
+                self.of_job = True
                 self._send(status, out, headers)
             except WitnessError as e:
                 self._error(e)

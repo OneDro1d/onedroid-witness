@@ -230,7 +230,7 @@ class Storage:
     def batches(self, state=None, created_after=None): raise NotImplementedError
     def watch_numbers(self, since, tlog_max_attempts):
         """What /metrics measures (decision 283): {oldest_unsealed_at, waiting, oldest_waiting_at, unanchored, log_given_up,
-        copies_failed}. `since`: public batches closed unanchored, and log entries given up, after it."""
+        copies_failed, chains_failed}. `since`: public batches closed unanchored, and log entries given up, after it."""
         raise NotImplementedError
     def batches_tlog_due(self, max_attempts, limit): raise NotImplementedError  # decision 273: pending + failed under the cap, newest first
     def get_seal(self, payload_id): raise NotImplementedError
@@ -663,7 +663,8 @@ class MemoryStorage(Storage):
                     "unanchored": sum(b["state"] == "unanchored" and b["header"].get("anchoring", "public") == "public" for b in recent),
                     "log_given_up": sum((b.get("tlog") or {}).get("state") == "failed"
                                         and int(b["tlog"].get("attempts") or 0) >= tlog_max_attempts for b in recent),
-                    "copies_failed": sum(bool((r["ndim"] or {}).get("failed")) for r in self.kept.values())}
+                    "copies_failed": sum(bool((r["ndim"] or {}).get("failed")) for r in self.kept.values()),
+                    "chains_failed": sum(c["state"] == "failed" for c in self.ndim_chains())}
 
     def batches_tlog_due(self, max_attempts, limit):
         with self.lock:

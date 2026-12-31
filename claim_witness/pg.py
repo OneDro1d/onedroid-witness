@@ -570,9 +570,11 @@ class PostgresStorage(Storage):
                     " AND COALESCE(header::jsonb->>'anchoring', 'public') = 'public'), "
                     "(SELECT count(*) FROM batches WHERE created_at > %s AND tlog::jsonb->>'state' = 'failed' "
                     " AND COALESCE((tlog::jsonb->>'attempts')::int, 0) >= %s), "
-                    "(SELECT count(*) FROM kept_records WHERE ndim::jsonb->>'failed' = 'true')",
+                    "(SELECT count(*) FROM kept_records WHERE ndim::jsonb->>'failed' = 'true'), "
+                    "(SELECT count(*) FROM ndim_chains WHERE state = 'failed')",
                     (int(since), int(since), int(tlog_max_attempts))).fetchone()
-                return dict(zip(("oldest_unsealed_at", "waiting", "oldest_waiting_at", "unanchored", "log_given_up", "copies_failed"), r))
+                return dict(zip(("oldest_unsealed_at", "waiting", "oldest_waiting_at", "unanchored", "log_given_up", "copies_failed",
+                                 "chains_failed"), r))
             except psycopg.OperationalError:
                 self.watch_conn = None
                 if attempt:

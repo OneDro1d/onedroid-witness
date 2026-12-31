@@ -110,9 +110,10 @@ def _backoff(attempts):
     return min(BACKOFF_MAX_S, BACKOFF_BASE_S * 2 ** max(0, attempts - 1))
 
 
-def ensure_chain(storage, client, case, key, account, now):
+def ensure_chain(storage, client, case, key, account, now, tried=lambda ok: None):
     """One step of an owner's chain: create the row, and create the claimant unless it exists, is failed, or is backing off.
-    Blocks for as long as the create takes (up to CLAIMANT_TIMEOUT_S): call it from the background only. -> the row."""
+    Blocks for as long as the create takes (up to CLAIMANT_TIMEOUT_S): call it from the background only. `tried(ok)` is told of
+    each create asked for: the error stays in the row, and nothing else shows it. -> the row."""
     from .storage import Conflict
     p = owner_params(key, account)
     row = storage.get_ndim_chain(p["tag"])
@@ -129,8 +130,10 @@ def ensure_chain(storage, client, case, key, account, now):
     try:
         got = client.create_claimant(case, p["body"])
     except ArmariumConfigError as e:
+        tried(False)
         storage.update_ndim_chain(p["tag"], state="failed", attempts=attempts, last_error=str(e)[:200], updated_at=int(now))
     except ArmariumError as e:
+        tried(False)
         if attempts >= MAX_ATTEMPTS:
             storage.update_ndim_chain(p["tag"], state="failed", attempts=attempts, last_error=f"gave up: {str(e)[:150]}",
                                       updated_at=int(now))
@@ -138,6 +141,7 @@ def ensure_chain(storage, client, case, key, account, now):
             storage.update_ndim_chain(p["tag"], attempts=attempts, next_try_at=int(now) + _backoff(attempts),
                                       last_error=str(e)[:200], updated_at=int(now))
     else:
+        tried(True)
         storage.update_ndim_chain(p["tag"], state="ready", claimant_id=got["id"], attempts=attempts, next_try_at=0,
                                   last_error=None, updated_at=int(now))
     return storage.get_ndim_chain(p["tag"])
