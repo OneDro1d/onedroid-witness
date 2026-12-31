@@ -97,3 +97,57 @@ spec:
             summary: The claim witness keeps restarting
             description: >-
               A container restarted more than twice in 30 minutes, for example because it ran out of memory.
+        - alert: ClaimWitnessLoopStuck
+          expr: >-
+            time() - claim_witness_loop_last_round_timestamp_seconds{namespace="witness-dev"} > 1800
+          for: 5m
+          labels: {severity: critical, component: claim-witness}
+          annotations:
+            summary: A background loop of the claim witness hangs
+            description: >-
+              The loop in the label has ended no round for 30 minutes. sealer closes batches, ndim copies records, tlog writes the public log.
+        - alert: ClaimWitnessBackgroundStepFailing
+          expr: >-
+            increase(claim_witness_background_results_total{namespace="witness-dev", result="failed"}[30m]) > 10
+          for: 0m
+          labels: {severity: warning, component: claim-witness}
+          annotations:
+            summary: The notary, the public log, the record store or a seal charge fails
+            description: >-
+              The step in the label failed more than 10 times in 30 minutes. The service answers, and nothing else shows it.
+        - alert: ClaimWitnessBatchUnanchored
+          expr: >-
+            claim_witness_public_batches_unanchored_last_day{namespace="witness-dev"} > 0
+          for: 0m
+          labels: {severity: critical, component: claim-witness}
+          annotations:
+            summary: A public batch was closed without a notary
+            description: >-
+              Its records get no anchor on the public chain. The notary setting is probably missing since the last restart.
+        - alert: ClaimWitnessGaveUp
+          expr: >-
+            claim_witness_log_entries_given_up_last_day{namespace="witness-dev"} > 0 or claim_witness_record_copies_failed{namespace="witness-dev"} > 0
+          for: 0m
+          labels: {severity: warning, component: claim-witness}
+          annotations:
+            summary: The claim witness stopped trying something
+            description: >-
+              A log entry ran out of attempts, or a record copy failed until the next restart. The name of the value says which.
+        - alert: ClaimWitnessModelsDoNotAnswer
+          expr: >-
+            sum(increase(claim_witness_model_calls_total{namespace="witness-dev", result!="ok"}[30m])) / sum(increase(claim_witness_model_calls_total{namespace="witness-dev"}[30m])) > 0.5 and sum(increase(claim_witness_model_calls_total{namespace="witness-dev"}[30m])) >= 5
+          for: 0m
+          labels: {severity: critical, component: claim-witness}
+          annotations:
+            summary: The models of the claim witness do not answer
+            description: >-
+              More than half of at least 5 model calls failed in 30 minutes. Look at the provider's credits first.
+        - alert: ClaimWitnessNumbersMissing
+          expr: >-
+            (absent(claim_witness_signer_up{namespace="witness-dev"}) or absent(claim_witness_database_up{namespace="witness-dev"}) or absent(claim_witness_oldest_unsealed_age_seconds{namespace="witness-dev"}) or absent(claim_witness_oldest_waiting_anchor_age_seconds{namespace="witness-dev"}) or absent(claim_witness_public_batches_unanchored_last_day{namespace="witness-dev"}) or absent(claim_witness_log_entries_given_up_last_day{namespace="witness-dev"}) or absent(claim_witness_record_copies_failed{namespace="witness-dev"}) or absent(claim_witness_loop_last_round_timestamp_seconds{namespace="witness-dev"}) or absent(claim_witness_loop_failures_total{namespace="witness-dev"}) or absent(claim_witness_background_results_total{namespace="witness-dev"}) or absent(claim_witness_model_calls_total{namespace="witness-dev"})) and on() (up{namespace="witness-dev", job="witness-dev/claim-witness"} == 1) unless on() (claim_witness_database_up{namespace="witness-dev"} == 0)
+          for: 15m
+          labels: {severity: warning, component: claim-witness}
+          annotations:
+            summary: A number the alerts of the claim witness read is missing
+            description: >-
+              The service answers, but a value is not there, so the alert on it can't fire.

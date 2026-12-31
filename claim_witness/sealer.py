@@ -174,7 +174,7 @@ class Sealer:
                 self.w.records.ndim_sync_all()
                 self.w.metrics.loop("ndim", self.w.now())
             except Exception as e:  # noqa: BLE001 - n-dim never stops the sealing
-                self.w.metrics.loop("ndim")
+                self.w.metrics.loop("ndim", self.w.now(), ok=False)
                 print(f"sealer: n-dim sync failed ({type(e).__name__})", file=sys.stderr, flush=True)
 
     def _close_due(self):
@@ -247,6 +247,7 @@ class Sealer:
             try:
                 due = self.w.storage.batches_tlog_due(TLOG_MAX_ATTEMPTS, TLOG_RETRY_ROWS)
             except Exception as e:  # noqa: BLE001 - the next round reads again
+                self.w.metrics.step("tlog", False)
                 print(f"sealer: tlog batches not read ({type(e).__name__})", file=sys.stderr, flush=True)
                 return
             for b in due:
@@ -271,6 +272,7 @@ class Sealer:
         except Exception as e:  # noqa: BLE001 - a Refused names its rule; anything else names its type only
             detail = str(e) if type(e).__name__ == "Refused" else type(e).__name__
             res = {"state": "failed", "reason": f"signer: {detail}"[:400]}
+        self.w.metrics.step("tlog", res.get("state") == "logged")
         if res.get("state") != "logged":
             res = {"state": "failed", "reason": str(res.get("reason"))[:400], "attempts": attempts + 1}
         try:
@@ -292,6 +294,7 @@ class Sealer:
         if tier == "own":
             res = own_seal_guard(res, signed_header, self.public_profile())
         res = settle_public(res, tier)
+        self.w.metrics.step("notary", isinstance(res, dict) and res.get("status") != "failed")
         if settled and not (notary_mod.all_final(res) and not res.get("pending_chains")):
             return  # a settled batch never goes back, and keeps its result until every chain has landed
         if res.get("pending_chains") and not settled:
@@ -338,8 +341,10 @@ class Sealer:
                     if not st.has_seal_charge(cid):
                         env = self._sign_charge(r, b, charge)
                         st.put_seal_charge(cid, r["payload_id"], bid, env, self.w.now())
+                        self.w.metrics.step("charge", True)
                 st.clear_log_account(r["seq"])
             except Exception as e:  # noqa: BLE001 - a charge never stops the sealing; tried again next tick
+                self.w.metrics.step("charge", False)
                 print(f"sealer: seal charge of log row {r['seq']} not signed ({type(e).__name__})", file=sys.stderr, flush=True)
 
     def _sign_charge(self, row, batch, charge):
@@ -392,7 +397,7 @@ class Sealer:
                     self.tick(ndim=False, tlog=False)
                     self.w.metrics.loop("sealer", self.w.now())
                 except Exception as e:  # noqa: BLE001 - the loop keeps going; the next tick retries
-                    self.w.metrics.loop("sealer")
+                    self.w.metrics.loop("sealer", self.w.now(), ok=False)
                     print(f"sealer: tick failed ({type(e).__name__})", file=sys.stderr, flush=True)
 
         def ndim_loop():
@@ -405,15 +410,18 @@ class Sealer:
                     self.tlog_tick()
                     self.w.metrics.loop("tlog", self.w.now())
                 except Exception as e:  # noqa: BLE001 - the next round retries
-                    self.w.metrics.loop("tlog")
+                    self.w.metrics.loop("tlog", self.w.now(), ok=False)
                     print(f"sealer: tlog round failed ({type(e).__name__})", file=sys.stderr, flush=True)
 
+        self.w.metrics.loop("sealer", self.w.now())  # from the start, so a loop that hangs in its first round shows
         self.thread = threading.Thread(target=loop, daemon=True, name="sealer")
         self.thread.start()
         if self.w.cfg.armarium is not None:
+            self.w.metrics.loop("ndim", self.w.now())
             self.ndim_thread = threading.Thread(target=ndim_loop, daemon=True, name="ndim")
             self.ndim_thread.start()
         if getattr(self.w.cfg, "tlog", None) is not None:
+            self.w.metrics.loop("tlog", self.w.now())
             self.tlog_thread = threading.Thread(target=tlog_loop, daemon=True, name="tlog")
             self.tlog_thread.start()
         return self.thread

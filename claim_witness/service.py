@@ -352,6 +352,9 @@ class Witness:
         self.events = {}
         self.events_lock = threading.Lock()
         self.metrics = metrics_mod.Metrics()  # decision 283
+        for reader in (config.judge, config.image_text):
+            if getattr(reader, "backend", None) is not None:
+                reader.backend.on_call = self.metrics.model_call
         self.slots = threading.BoundedSemaphore(config.workers)
         self.guard = guarded.Guard()  # decision 280: large evidence is read in a process of its own
         self.last_purge = None

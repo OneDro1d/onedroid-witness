@@ -939,9 +939,12 @@ class Records:
                         self._delete_versions(arm, chain, ev)
                 n.pop("attempts", None)
                 n.pop("next_try_at", None)
+                self.w.metrics.step("ndim", True)
             except ndim.ArmariumConfigError as e:
+                self.w.metrics.step("ndim", False)
                 n.update(error=str(e)[:200], failed=True)
             except ndim.ArmariumError as e:
+                self.w.metrics.step("ndim", False)
                 attempts = n.get("attempts", 0) + 1
                 n.update(error=str(e)[:200], attempts=attempts)
                 if attempts >= ndim.MAX_ATTEMPTS:

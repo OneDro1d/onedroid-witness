@@ -6,7 +6,10 @@ series: a path nobody serves is `other`. A private check counts under the outcom
 outcome could say how one of them ended.
 
 What is counted lives in memory and starts at 0 with the process. What is measured (the ages, the batches, the signer) is read at
-the scrape. A part that can't be read is left out and its `_up` is 0; the scrape itself answers."""
+the scrape. A part that can't be read is left out and its `_up` is 0; the scrape itself answers.
+
+The database is read on a thread of its own, for READ_S at most, and through a connection of its own: a hanging database is a
+`database_up 0`, not a scrape without an answer, and a slow query of a request does not make the service look down."""
 import re
 import sys
 import threading
@@ -35,6 +38,9 @@ PATTERNS = tuple((re.compile(p, re.ASCII), name) for p, name in (
 ROUTE_NAMES = FIXED + tuple(name for _, name in PATTERNS)
 OUTCOMES = ("SUPPORTED", "NOT_SUPPORTED", "CANNOT_WITNESS", "private")
 LOOPS = ("sealer", "ndim", "tlog")
+STEPS = ("notary", "tlog", "ndim", "charge")  # what a round keeps to itself when it fails: the round goes on
+CALL_RESULTS = ("ok", "timeout", "model-unavailable", "wrong-shape", "no-content")  # judge.Backend's notes, None being ok
+DAY = 86400
 BUCKETS = (0.05, 0.25, 1, 5, 15, 60, 120, 300)  # seconds; a judged check may take WITNESS_JUDGE_DEADLINE_S, 120
 CONTENT_TYPE = "text/plain; version=0.0.4; charset=utf-8"
 
@@ -52,10 +58,16 @@ def _line(name, value, **labels):
 
 
 class Metrics:
+    READ_S = 8  # below the scrape's own timeout (k8s/claim-metrics-*.yaml: 30 s, of which the signer may take 10)
+
     def __init__(self):
         self.lock = threading.Lock()
         self.requests, self.seconds, self.checks, self.jobs, self.loop_failures = {}, {}, {}, {}, dict.fromkeys(LOOPS, 0)
-        self.loop_success, self.in_progress = {}, 0
+        self.loop_ended, self.in_progress = {}, 0
+
+        self.steps = {(s, r): 0 for s in STEPS for r in ("ok", "failed")}
+        self.calls = dict.fromkeys(CALL_RESULTS, 0)
+        self.reader = None
 
     @staticmethod
     def _add(counts, key):
@@ -85,19 +97,28 @@ class Metrics:
         with self.lock:
             self._add(self.jobs, str(int(status)))
 
-    def loop(self, name, now=None):
-        """One round of a background loop: `now` when it succeeded, None when it failed."""
+    def loop(self, name, now, ok=True):
+        """A background loop ended a round, or starts now: a loop that hangs ends none, and only the age of the last tells."""
         with self.lock:
-            if now is None:
-                self.loop_failures[name] += 1
-            else:
-                self.loop_success[name] = int(now)
+            self.loop_ended[name] = int(now)
+            self.loop_failures[name] += not ok
+
+    def step(self, name, ok):
+        """One notary answer, log entry, record copy or seal charge."""
+        with self.lock:
+            self.steps[(name, "ok" if ok else "failed")] += 1
+
+    def model_call(self, note):
+        """One model call on the witness's own key. A caller's own key is not counted: a bad one is not our outage."""
+        with self.lock:
+            self.calls["ok" if note is None else note if note in CALL_RESULTS else "model-unavailable"] += 1
 
     def _counted(self):
         with self.lock:
             requests, checks, jobs = dict(self.requests), dict(self.checks), dict(self.jobs)
             seconds = {r: (list(b), t) for r, (b, t) in self.seconds.items()}
-            failures, success, in_progress = dict(self.loop_failures), dict(self.loop_success), self.in_progress
+            failures, ended, in_progress = dict(self.loop_failures), dict(self.loop_ended), self.in_progress
+            steps, calls = dict(self.steps), dict(self.calls)
         yield "claim_witness_requests_total", "counter", "Requests by route, verb and status code (none: no answer).", [
             ("", n, {"route": r, "verb": v, "code": c}) for (r, v, c), n in sorted(requests.items())]
         yield "claim_witness_requests_in_progress", "gauge", "Requests not answered yet.", [("", in_progress, {})]
@@ -115,29 +136,52 @@ class Metrics:
             ("", n, {"status": s}) for s, n in sorted(jobs.items())]
         yield "claim_witness_loop_failures_total", "counter", "Failed rounds of a background loop.", [
             ("", n, {"loop": name}) for name, n in failures.items()]
-        yield "claim_witness_loop_last_success_timestamp_seconds", "gauge", "When a background loop last ended a round well.", [
-            ("", t, {"loop": name}) for name, t in success.items()]
+        yield "claim_witness_loop_last_round_timestamp_seconds", "gauge", "When a background loop last ended a round (or started).", [
+            ("", t, {"loop": name}) for name, t in ended.items()]
+        yield "claim_witness_background_results_total", "counter", "Notary answers, log entries, record copies and seal charges.", [
+            ("", n, {"step": s, "result": r}) for (s, r), n in steps.items()]
+        yield "claim_witness_model_calls_total", "counter", "Model calls on the witness's own key, by how they ended.", [
+            ("", n, {"result": r}) for r, n in calls.items()]
 
-    @staticmethod
-    def _measured(witness):
+    def _read(self, witness, now):
+        """storage.watch_numbers, or None when it failed or took over READ_S. While one read hangs no other is started."""
+        from .sealer import TLOG_MAX_ATTEMPTS
+        box = {}
+
+        def work():
+            try:
+                box["out"] = witness.storage.watch_numbers(now - DAY, TLOG_MAX_ATTEMPTS)
+            except Exception as e:  # noqa: BLE001 - whatever the database says, the scrape answers
+                print(f"metrics: the database was not read ({type(e).__name__})", file=sys.stderr, flush=True)
+        with self.lock:
+            if self.reader is not None and self.reader.is_alive():
+                return None
+            self.reader = reader = threading.Thread(target=work, daemon=True, name="metrics-read")
+            reader.start()
+        reader.join(self.READ_S)
+        return box.get("out")
+
+    def _measured(self, witness):
         from . import tarball
         yield "claim_witness_build_info", "gauge", "The running version.", [
             ("", 1, {"version": __version__, "library": tarball.library_version()})]
         yield "claim_witness_signer_up", "gauge", "1 when the signer answers.", [("", int(witness.health()[0]), {})]
-        try:
-            now = witness.now()
-            oldest = [rows[0]["at"] for rows in (witness.storage.pending_leaves(1, tier=t) for t in ("public", "own")) if rows]
-            waiting = [b["created_at"] for b in witness.storage.batches("pending")]
-        except Exception as e:  # noqa: BLE001 - whatever the database says, the scrape answers
-            print(f"metrics: the database was not read ({type(e).__name__})", file=sys.stderr, flush=True)
-            yield "claim_witness_database_up", "gauge", "1 when the database answers.", [("", 0, {})]
+        now = witness.now()
+        got = self._read(witness, now)
+        yield "claim_witness_database_up", "gauge", "1 when the database answers in time.", [("", int(got is not None), {})]
+        if got is None:
             return
-        yield "claim_witness_database_up", "gauge", "1 when the database answers.", [("", 1, {})]
-        yield "claim_witness_oldest_unsealed_age_seconds", "gauge", "Age of the oldest signed payload in no batch, 0 when none waits.", [
-            ("", max(0, int(now - min(oldest))) if oldest else 0, {})]
-        yield "claim_witness_batches_waiting_for_anchor", "gauge", "Closed batches without an anchor yet.", [("", len(waiting), {})]
-        yield "claim_witness_oldest_waiting_anchor_age_seconds", "gauge", "Age of the oldest of them, 0 when none waits.", [
-            ("", max(0, int(now - min(waiting))) if waiting else 0, {})]
+
+        def age(at):
+            return 0 if at is None else max(0, int(now - at))
+        for name, text, value in (
+                ("oldest_unsealed_age_seconds", "Age of the oldest signed payload in no batch, 0 when none waits.", age(got["oldest_unsealed_at"])),
+                ("batches_waiting_for_anchor", "Closed batches without an anchor yet.", got["waiting"]),
+                ("oldest_waiting_anchor_age_seconds", "Age of the oldest of them, 0 when none waits.", age(got["oldest_waiting_at"])),
+                ("public_batches_unanchored_last_day", "Public batches closed without a notary in the last day.", got["unanchored"]),
+                ("log_entries_given_up_last_day", "Batches of the last day whose log entry is no longer tried.", got["log_given_up"]),
+                ("record_copies_failed", "Kept records whose copy failed and is not tried until a restart.", got["copies_failed"])):
+            yield f"claim_witness_{name}", "gauge", text, [("", value, {})]
 
     def render(self, witness):
         out = []

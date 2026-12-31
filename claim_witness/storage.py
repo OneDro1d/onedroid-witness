@@ -228,6 +228,10 @@ class Storage:
     def update_batch(self, batch_id, **fields): raise NotImplementedError
     def get_batch(self, batch_id): raise NotImplementedError
     def batches(self, state=None, created_after=None): raise NotImplementedError
+    def watch_numbers(self, since, tlog_max_attempts):
+        """What /metrics measures (decision 283): {oldest_unsealed_at, waiting, oldest_waiting_at, unanchored, log_given_up,
+        copies_failed}. `since`: public batches closed unanchored, and log entries given up, after it."""
+        raise NotImplementedError
     def batches_tlog_due(self, max_attempts, limit): raise NotImplementedError  # decision 273: pending + failed under the cap, newest first
     def get_seal(self, payload_id): raise NotImplementedError
     # B3, kept records (BD1): ciphertext and wrapped keys only, the owner index as keyed tokens, share tokens as hashes
@@ -648,6 +652,18 @@ class MemoryStorage(Storage):
         with self.lock:
             return [copy.deepcopy(b) for b in self.batch_rows.values() if (state is None or b["state"] == state)
                     and (created_after is None or b["created_at"] > created_after)]
+
+    def watch_numbers(self, since, tlog_max_attempts):
+        with self.lock:
+            open_at = [r["at"] for r in self.log if r.get("leaf") and r.get("batch_id") is None]
+            waiting = [b["created_at"] for b in self.batch_rows.values() if b["state"] == "pending"]
+            recent = [b for b in self.batch_rows.values() if b["created_at"] > since]
+            return {"oldest_unsealed_at": min(open_at, default=None), "waiting": len(waiting),
+                    "oldest_waiting_at": min(waiting, default=None),
+                    "unanchored": sum(b["state"] == "unanchored" and b["header"].get("anchoring", "public") == "public" for b in recent),
+                    "log_given_up": sum((b.get("tlog") or {}).get("state") == "failed"
+                                        and int(b["tlog"].get("attempts") or 0) >= tlog_max_attempts for b in recent),
+                    "copies_failed": sum(bool((r["ndim"] or {}).get("failed")) for r in self.kept.values())}
 
     def batches_tlog_due(self, max_attempts, limit):
         with self.lock:

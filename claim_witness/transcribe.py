@@ -146,6 +146,7 @@ class Transcriber:
         for spec in self.models:
             res = self.backend._timed(spec, lambda s=spec: self._one(s, image, media_type, api_key),
                                       {"text": None, "served_model": None, "provider": None, "finish_reason": None})
+            self.backend.told(res, api_key)
             runs.append({"model": spec.id, "rank": spec.rank, "note": res["note"], "status": res.get("status"),
                          "finish_reason": res.get("finish_reason")})
             statuses.append(res.get("status"))

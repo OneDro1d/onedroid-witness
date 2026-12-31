@@ -3629,9 +3629,12 @@ Secret) is loom-armarium's.
      start; `off` turns it off and the start line says so. Counted since the start: requests and their seconds by route template,
      verb and status code (`none`: no answer), signed answers by method and outcome, checks that ended without one by status
      (their request may have been answered 202 before), failed rounds of the three background loops and when each last ended one
-     well. Measured at the scrape: the signer, the database, the age of the oldest payload in no batch, the batches without an
-     anchor and the age of the oldest. When the database can't be read, `claim_witness_database_up` is 0, what comes from it is
-     left out, and the scrape still answers. Every label is from a fixed list: no account, id, url, key or word of a claim, and
+     (a loop that hangs fails nothing, only that age tells), what a round keeps to itself (notary answers, log entries, record
+     copies and seal charges, ok or failed), and model calls on the witness's own key by how they ended. Measured at the scrape:
+     the signer, the database, the age of the oldest payload in no batch, the batches without an anchor and the age of the
+     oldest, public batches closed without a notary and log entries given up in the last day, and record copies that failed for
+     good. The database is read through a connection of its own, for 8 seconds at most: when it refuses or hangs,
+     `claim_witness_database_up` is 0, what comes from it is left out, and the scrape still answers. Every label is from a fixed list: no account, id, url, key or word of a claim, and
      a path nobody serves counts as `other`. A private check counts under the outcome `private`: with few checks a day a count
      per outcome could tell how one of them ended. `claim_witness/metrics.py`, standard library only; methods and records do
-     not change. Tests (RED first): `tests_claim/test_metrics.py`. Scrape and alert rules: `k8s/claim-metrics-dev.yaml`, `-prod.yaml`.
+     not change. Tests (RED first): `tests_claim/test_metrics.py`, `test_metrics_pg.py`. Scrape and alert rules: `k8s/claim-metrics-dev.yaml`, `-prod.yaml`.
