@@ -141,6 +141,16 @@ def test_a_page_that_moves_on_by_itself_does_not_reach_a_closed_page(site_factor
     assert got["final_url"] == "http://here.test/a" and got["robots"] == "allowed"
 
 
+@pytest.mark.parametrize("opens", [b"<script>window.open('/private/x')</script>",
+                                   b"<a id=l target=_blank href='/private/x'>x</a><script>l.click()</script>"], ids=["window.open", "link"])
+def test_a_second_window_is_not_opened(site_factory, opens):
+    """It is never captured, and its address would be asked for without a look at robots.txt (trilix's review of #102)."""
+    got, a, _ = run(site_factory, "http://here.test/a",
+                    {"/robots.txt": (200, TEXT, CLOSED), "/a": (200, HTML, b"<p>the first page</p>" + opens), "/private/x": PAGE})
+    assert paths(a) == ["/robots.txt", "/a"]
+    assert got["final_url"] == "http://here.test/a" and got["status"] == 200
+
+
 def test_a_frame_of_the_page_is_loaded_as_before(site_factory):
     """A frame is something the page loads, like an image: its address is not one the page moves to."""
     got, _, b = run(site_factory, "http://here.test/a",

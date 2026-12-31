@@ -32,6 +32,7 @@ import urllib.parse
 from . import FETCHER_ID, VERSION, robots, wacz
 
 BROWSER_ARGS = [
+    "--block-new-web-contents",  # no second window (window.open, target=_blank): builder decision 38
     "--force-webrtc-ip-handling-policy=disable_non_proxied_udp",
     "--webrtc-ip-handling-policy=disable_non_proxied_udp",
     "--disable-quic",
@@ -420,11 +421,13 @@ class Recorder:
         if frame.get("id") != self.main_frame or self.main_id is None or rid == self.main_id:
             return
         hops = [e for e in self.order if e["id"] == rid]
-        if not hops:
-            return  # no request of its own (about:blank, a page made by the open one)
+        if not hops or not hops[-1]["url"].lower().startswith(("http://", "https://")):
+            return  # a page made by the open one (about:blank, blob:): nobody else can open it, the served page stays the record
         left = self.req[self.main_id]
         for e in hops:
-            self.redirects.append({"url": left["url"], "status": (left.get("response") or {}).get("status"), "location": e["url"]})
+            hop = {"url": left["url"], "status": (left.get("response") or {}).get("status"), "location": e["url"]}
+            if not (hop["url"] == hop["location"] and self.redirects and self.redirects[-1]["url"] == self.redirects[-1]["location"] == hop["url"]):
+                self.redirects.append(hop)  # a page that loads itself again and again is named once
             self.chain.append(e["url"])
             left = e
         self.main_id = rid
@@ -539,25 +542,27 @@ async def wait_ready(page, states, until):
     return False
 
 
-async def goto(page, url, nav_ms, gate):
-    """page.goto until domcontentloaded, or until the page's own move to another address was refused: then the document that
-    is open is waited for instead. Raises as page.goto does."""
-    until = time.monotonic() + nav_ms / 1000.0
-    nav = asyncio.ensure_future(page.goto(url, wait_until="domcontentloaded", timeout=nav_ms))
+async def or_refused(page, gate, waiting, states, until, at_most_s=None):
+    """One of Playwright's own waits, or, once a move of the page to another address was refused, the document that is open:
+    its readyState is waited for instead, until the monotonic time `until` (and at most at_most_s, after which the wait is
+    over). Raises as `waiting` does."""
+    wait = asyncio.ensure_future(waiting)
     stop = asyncio.ensure_future(gate.stopped.wait())
     try:
-        await asyncio.wait({nav, stop}, return_when=asyncio.FIRST_COMPLETED)
-        if not nav.done():
-            await asyncio.wait({nav}, timeout=1)  # a refused redirect of the requested address ends it with an error
-        if not nav.done() and await wait_ready(page, ("interactive", "complete"), until):
-            return
-        await nav
+        await asyncio.wait({wait, stop}, return_when=asyncio.FIRST_COMPLETED)
+        if not wait.done():
+            await asyncio.wait({wait}, timeout=1)  # a refused redirect of the requested address ends it with an error
+        if not wait.done():
+            limit = until if at_most_s is None else min(until, time.monotonic() + at_most_s)
+            if await wait_ready(page, states, limit) or at_most_s is not None:
+                return
+        await wait
     finally:
         stop.cancel()
-        if not nav.done():
-            nav.cancel()
+        if not wait.done():
+            wait.cancel()
         with contextlib.suppress(BaseException):
-            await asyncio.gather(nav, stop, return_exceptions=True)
+            await asyncio.gather(wait, stop, return_exceptions=True)
 
 
 async def capture(req):
@@ -656,7 +661,8 @@ async def capture(req):
                 shown_as = None  # "text-download": the page is one this fetcher built from a downloaded body (D143)
                 try:
                     nav_ms = max(1000, int((deadline - time.monotonic() - reserve) * 1000))
-                    await goto(page, req["url"], nav_ms, gate)
+                    await or_refused(page, gate, page.goto(req["url"], wait_until="domcontentloaded", timeout=nav_ms),
+                                     ("interactive", "complete"), time.monotonic() + nav_ms / 1000.0)
                 except Exception as e:  # noqa: BLE001
                     nav_error = str(e).splitlines()[0][:300]
                 # every failure carries the redirect hops recorded so far: the service puts them in the error's
@@ -697,11 +703,11 @@ async def capture(req):
                     return {"ok": False, "code": code, "detail": nav_error or "no main document", "chain": rec.chain,
                             "redirects": rec.redirects}
                 with contextlib.suppress(Exception):
-                    if gate.refused:
-                        await wait_ready(page, ("complete",), deadline - reserve)
-                    else:
-                        await page.wait_for_load_state("load", timeout=max(1, int((deadline - time.monotonic() - reserve)
-                                                                                  * 1000)))
+                    # at most 2 s after a refused move: it can keep the document from ever being complete, and settle()
+                    # waits for what is still loading
+                    load_ms = max(1, int((deadline - time.monotonic() - reserve) * 1000))
+                    await or_refused(page, gate, page.wait_for_load_state("load", timeout=load_ms), ("complete",),
+                                     deadline - reserve, at_most_s=2)
                 cap = max(0.0, min(req["settle_ms"] / 1000.0, deadline - time.monotonic() - reserve))
                 render = await settle(page, rec, cap)
                 rec.reading = True

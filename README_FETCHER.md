@@ -572,11 +572,13 @@ Decisions for the addresses a page moves to (31 Dec 2026; tests `tests_fetcher/t
     proxy, with the token alone. A closed redirect target ends the capture (`robots-disallowed`, its path as the detail). A page
     that is open itself but tries to move to a closed address stays where it is and is captured. `robots` in the manifest is
     `unavailable` as soon as one site's file could not be read. Frames, images and scripts are what a page loads, not where it
-    moves to: they are not checked. A video capture still reads only the file of the URL's host (decision 36): yt-dlp's own
+    moves to: they are not checked. A second window is not opened at all (`--block-new-web-contents`): it would never be captured. A video capture still reads only the file of the URL's host (decision 36): yt-dlp's own
     redirects happen inside the tunnel.
 39. **The manifest names the page that is shown.** When a page moves on by itself, `final_url`, `status`, `tls` and
     `response.body` are those of the page that is open at the end, and `redirects` lists the way there. More than 5 hops in
-    all is `blocked` (too-many-redirects). A move to an address that does not answer is `unreachable`: a browser's error page is
+    all is `blocked` (too-many-redirects); a page that loads itself again and again is named once and counts once. A page the
+    open page built itself (`blob:`) has no address anybody else can open: the served page's address, status and body stay, and
+    the text is what the page made of itself. A move to an address that does not answer is `unreachable`: a browser's error page is
     never captured. Once the page is still and is being read, it may not move any more.
 
 ## Known limits
