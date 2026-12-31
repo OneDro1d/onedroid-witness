@@ -451,8 +451,8 @@ record evidence (the witness: `crypto.ed25519_verify`; witness-verify: its own, 
 say `options.visibility: "public"`. Refused before anything is signed: an unknown or unkept id (422 `record-not-found`), a public
 record (422 `public-record`), a record of another account (403 `not-owner`), a deleted or taken-down one (410), a disclosure that
 fails either commitment (422 `disclosure-mismatch`), an original whose seal is not anchored (422 `record-not-anchored`: the
-statement says when it was sealed), a false assertion (422 `assertion-not-allowed`), personal data or a credential anywhere in the
-body (422 `personal-data`, the same screening as any public claim, run over every string of the body). Otherwise the record is
+statement says when it was sealed), a false assertion (422 `assertion-not-allowed`), personal data or a credential in the
+caller's words or in an image check's transcription (422 `personal-data`, screened as any public claim). Otherwise the record is
 public, finding `disclosed`, and the disclosure evidence item carries the disclosure JSON in the clear as `content`, inside the
 signed payload, so a reader checks both commitments from the new record alone. It names the original (`evidence[0].id` and the
 statement), makes no new judgment (`judgment: null`, `relied_on: []`), and leaves the original private and unchanged.
@@ -1297,8 +1297,9 @@ unchanged.
      disclosure JSON is the `content` of the disclosure evidence item (the schema only asks an evidence item for `slot` and `kind`).
      `sha256` stays the hash of the bytes the caller sent. The salt is published with the body: it is what lets a reader recompute
      the commitments, and a disclosed record has nothing left to hide with it.
-124. **Screening runs over every string of the disclosed body** (`screen_public(..., extra_texts=)`), including its evidence names,
-     label, statement and params. A hit is 422 `personal-data` before anything is signed and the answer names rules, not values.
+124. **Screening runs over the caller's words in the disclosed body** (`screen.caller_texts`, W-18): evidence names and URLs, label,
+     statement and params, and the text `match.image-text` read from the caller's image (`judgment.transcription`); not over the
+     witness's own fields. A hit is 422 `personal-data` before anything is signed and the answer names rules, not values.
 125. **The agent's signature covers record ids** (`agent_message` in the witness and in verify.py), the same way it covers object
      hashes, URLs and observation ids. The attempt tag counts record ids too. Nobody signed over a `record` item before B5b.
 126. **Price.** Both are one `check`; `observed` (the fresh/reused observation fields) is now only for `url` and `observation`
