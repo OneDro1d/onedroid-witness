@@ -1,8 +1,9 @@
-"""compute.figure 1.4.0 (library 1.37.0, README decision 283): the open part of a private record never shows the figure.
+"""compute.figure 1.4.0 (library 1.37.0, README decision 282): the open part of a private record never shows the figure.
 
 `detail` is among the open fields of a private record: anybody who has the record id reads it without a key. compute.figure wrote
 the recomputed and the stated number there, the caller's own column name when that column was missing, and, for `count`, the
-number of cells, which is the figure (trilix's finding of 31 Dec 2026). The recomputed number is now in the statement, which a
+number of cells, which is the figure (trilix's finding of 31 Dec 2026). The rounding place, a zero divisor and a negative base
+said something about a value too. The recomputed number is now in the statement, which a
 private record keeps in its body."""
 import copy
 import io
@@ -18,9 +19,9 @@ from tests_claim.helpers import claim, obj_item, request
 
 MID = "compute.figure"
 SALARIES = b"name,Jane Roe salary,bonus\na,48250,1\nb,0,x\n"
-FIXED_WORDS = {"operation": set(methods.compute_figure.OPERATIONS), "division": {"by-zero"}, "base": {"negative"},
+FIXED_WORDS = {"operation": set(methods.compute_figure.OPERATIONS),
                "table": {"empty", "not-utf-8-csv"}}
-COUNTS = {"cells", "needs", "decimals", "row", "column"}
+COUNTS = {"cells", "needs", "row", "column"}
 
 
 def run(params, data):
@@ -31,7 +32,7 @@ def run(params, data):
 class Detail(unittest.TestCase):
     def test_the_figures_are_not_in_detail(self):
         r = run({"operation": "sum", "stated": "51000", "columns": ["Jane Roe salary"], "rows": [1]}, SALARIES)
-        self.assertEqual((r.finding, r.detail), ("computed-differs", {"operation": "sum", "cells": 1, "decimals": 0}))
+        self.assertEqual((r.finding, r.detail), ("computed-differs", {"operation": "sum", "cells": 1}))
 
     def test_a_missing_or_unreadable_column_is_named_by_its_place_in_the_request(self):
         r = run({"operation": "sum", "stated": "1", "columns": ["bonus", "Jane Roe pay"]}, SALARIES)
@@ -44,7 +45,15 @@ class Detail(unittest.TestCase):
     def test_a_count_does_not_show_the_number_of_cells(self):
         for stated in ("2", "3"):
             r = run({"operation": "count", "stated": stated, "columns": ["name"]}, SALARIES)
-            self.assertEqual(r.detail, {"operation": "count", "decimals": 0})
+            self.assertEqual(r.detail, {"operation": "count"})
+
+    def test_a_zero_or_negative_cell_and_the_size_of_the_figure_are_not_in_detail(self):
+        p = {"stated": "5", "columns": ["v"]}
+        for op, data in (("ratio", b"v\n5\n0\n"), ("percentage", b"v\n5\n0\n"), ("percent-change", b"v\n0\n5\n"), ("percent-change", b"v\n-5\n5\n")):
+            r = run(dict(p, operation=op), data)
+            self.assertEqual((r.finding, r.reason, r.detail), (None, "unreadable", {}), op)
+        r = run({"operation": "sum", "stated": "13,000", "columns": ["v"], "significant": 2}, b"v\n12345\n1000\n")
+        self.assertEqual((r.finding, r.detail), ("computed-matches", {"operation": "sum", "cells": 2}))
 
     def test_every_field_is_a_count_a_place_or_a_fixed_word(self):
         two = {"columns": ["Jane Roe salary"], "rows": [1, 2]}
@@ -78,6 +87,11 @@ class Statement(unittest.TestCase):
         self.assertIn("(recomputed: 13,000).", self.said(dict(p, stated="13,000", significant=2), b"v\n12345\n\"1,000\"\n"))
         self.assertIn("(recomputed: -19.5%).", self.said({"operation": "percent-change", "stated": "19.5%", "columns": ["v"]}, b"v\n200\n161\n"))
         self.assertIn("(recomputed: 0).", self.said(dict(p, stated="0"), b"v\n0\n"))
+
+    def test_the_statement_says_why_nothing_was_computed(self):
+        p = {"stated": "5", "columns": ["v"]}
+        self.assertIn("is 5 at the stated rounding (not computed: division by zero).", self.said(dict(p, operation="ratio"), b"v\n5\n0\n"))
+        self.assertIn("(not computed: the base is negative).", self.said(dict(p, operation="percent-change"), b"v\n-5\n5\n", False))
 
     def test_without_a_recomputed_number_the_statement_is_as_before(self):
         t = b"v\nx\n"

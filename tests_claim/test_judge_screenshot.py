@@ -256,7 +256,7 @@ class Record(_Witness):
 
     def test_versions(self):
         self.assertEqual(js.VERSION, "1.18.0")
-        self.assertEqual(methods.LIBRARY_VERSION, "1.36.0")
+        self.assertEqual(methods.LIBRARY_VERSION, "1.37.0")
 
 
 if __name__ == "__main__":

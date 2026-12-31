@@ -54,7 +54,8 @@ from .result import Result
 #         sentences kept and every claim number found in them or derived from them (condition_check); else partly-supported
 # 1.36.0: tests.pass 1.2.0 (a report must agree with itself, every format), compute.figure 1.3.0 and claim.matches-quote 1.1.0
 #         (an exact half: half-up or half-even only), an outside tester's second round, decision 279
-LIBRARY_VERSION = "1.36.0"
+# 1.37.0: compute.figure 1.4.0, nothing about a value and no column name in detail (open in a private record), decision 282
+LIBRARY_VERSION = "1.37.0"
 POSITIVE, NEGATIVE, NEUTRAL = "positive", "negative", "neutral"
 HEX_COMMIT = re.compile(r"^[0-9a-f]{7,40}$")
 MAX_QUOTE = 4000
@@ -326,8 +327,10 @@ METHODS = {
     # brief-gaps W2 (R16a): a stated figure recomputed by code from the selected cells of a table; no model
     "compute.figure": Method(
         "compute.figure", 1, compute_figure.VERSION, FIGURE_SCHEMA, {"table": ("object", "observation")},
-        {True: "The {operation} of {cells} selected cells of {table} is {stated} at the stated rounding.",
-         False: "The {operation} of {cells} selected cells of {table} is not {stated} at the stated rounding."},
+        {True: "The {operation} of {cells} selected cells of {table} is {stated} at the stated rounding{ (recomputed: {recomputed})}"
+               "{ (not computed: {why})}.",
+         False: "The {operation} of {cells} selected cells of {table} is not {stated} at the stated rounding{ (recomputed: {recomputed})}"
+               "{ (not computed: {why})}."},
         {"computed-matches": POSITIVE, "computed-differs": NEGATIVE},
         "Recomputes the figure from the selected cells only. Whether the table's numbers are right, and whether these are "
         "the cells the claim means, were not checked.", compute_figure.run, _figure_params),
