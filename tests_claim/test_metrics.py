@@ -77,13 +77,15 @@ class Counted(Base, unittest.TestCase):
         t.join(10)
         self.assertEqual(self.value("claim_witness_requests_in_progress"), 0)
 
-    def test_a_request_that_ends_without_an_answer_counts(self):
+    def test_a_request_that_fails_unexpectedly_counts_as_a_500(self):
         def broken():
             raise RuntimeError("boom")
         self.s.witness.methods_registry = broken
-        with self.assertRaises(OSError):
+        with self.assertRaises(urllib.error.HTTPError) as e:
             urllib.request.urlopen(self.s.url("/v1/methods"), timeout=10)
-        self.assertEqual(self.value("claim_witness_requests_total", route="/v1/methods", verb="GET", code="none"), 1)
+        self.assertEqual(e.exception.code, 500)
+        e.exception.close()
+        self.assertEqual(self.value("claim_witness_requests_total", route="/v1/methods", verb="GET", code="500"), 1)
         self.assertEqual(self.value(self.ERRORS), 1)
 
     ERRORS = "claim_witness_server_errors_total"
