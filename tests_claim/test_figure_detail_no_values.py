@@ -12,9 +12,10 @@ import pathlib
 import tempfile
 import unittest
 
-from claim_witness import methods, tarball, verify
+from claim_witness import methods, screen, tarball, verify
 from tests_claim import helpers as h
 from tests_claim import test_keep_api as k
+from tests_claim import test_record_methods as rm
 from tests_claim.helpers import claim, obj_item, request
 
 MID = "compute.figure"
@@ -49,9 +50,15 @@ class Detail(unittest.TestCase):
 
     def test_a_zero_or_negative_cell_and_the_size_of_the_figure_are_not_in_detail(self):
         p = {"stated": "5", "columns": ["v"]}
-        for op, data in (("ratio", b"v\n5\n0\n"), ("percentage", b"v\n5\n0\n"), ("percent-change", b"v\n0\n5\n"), ("percent-change", b"v\n-5\n5\n")):
+        for op, data, row in (("ratio", b"v\n5\n0\n", 2), ("percentage", b"v\n5\n0\n", 2), ("percent-change", b"v\n0\n5\n", 1),
+                              ("percent-change", b"v\n-5\n5\n", 1)):
             r = run(dict(p, operation=op), data)
-            self.assertEqual((r.finding, r.reason, r.detail), (None, "unreadable", {}), op)
+            self.assertEqual((r.finding, r.reason, r.detail), (None, "unreadable", {"row": row, "column": 1}), op)
+            lines = data.split(b"\n")
+            lines[row] = b"n/a"  # the same answer as for a cell that is not a number
+            self.assertEqual(run(dict(p, operation=op), b"\n".join(lines)).detail, r.detail, op)
+        r = run({"operation": "ratio", "stated": "5", "columns": ["a", "b"], "rows": [2]}, b"a,b\n1,1\n5,0\n")
+        self.assertEqual(r.detail, {"row": 2, "column": 2})
         r = run({"operation": "sum", "stated": "13,000", "columns": ["v"], "significant": 2}, b"v\n12345\n1000\n")
         self.assertEqual((r.finding, r.detail), ("computed-matches", {"operation": "sum", "cells": 2}))
 
@@ -141,12 +148,51 @@ class ThroughTheApi(k.Base, unittest.TestCase):
         out = self.check("public", data, operation="sum", stated="123,456,790", columns=["v"])
         self.assertIn("(recomputed: 123,456,790)", h.payload_of(out["envelope"])["predicate"]["statement"])
 
+    def test_a_recomputed_number_with_many_decimals_is_not_taken_for_a_phone_number(self):
+        for op, stated, extra, shown in (("ratio", "0.5", {"decimals": 8}, "0.50000000"), ("ratio", "0.7", {"decimals": 8}, "0.66666667"),
+                                         ("percentage", "50%", {"decimals": 10}, "50.0000000000%"), ("ratio", "0.5", {"significant": 9}, "0.500000000")):
+            data = b"v\n2\n3\n" if stated == "0.7" else b"v\n2\n4\n"
+            out = self.check("public", data, operation=op, stated=stated, columns=["v"], **extra)
+            self.assertIn(f"(recomputed: {shown})", h.payload_of(out["envelope"])["predicate"]["statement"])
+
+    def test_a_long_number_the_caller_wrote_is_still_screened(self):
+        body = request(claim(MID, {"operation": "sum", "stated": "601234567", "columns": ["v"]}),
+                       [obj_item("table", b"v\n601234567\n", "text/csv", "table.csv")], "public")
+        code, out, _ = self.s.witness_call(body)
+        self.assertEqual((code, out["error"]), (422, "personal-data"), out)
+
     def test_a_changed_recomputed_number_does_not_verify(self):
         out = self.check("private", SALARIES, operation="sum", stated="51000", columns=["Jane Roe salary"], rows=[1])
         bad = copy.deepcopy(out)
         bad["disclosure"]["body"]["statement"] = bad["disclosure"]["body"]["statement"].replace("48,250", "51,000")
         rc, text = self.verify(bad, SALARIES, tarball.build_methods_tarball())
         self.assertNotEqual(rc, 0, text)
+
+
+class Disclosed(rm.Base, unittest.TestCase):
+    def test_a_private_figure_with_many_decimals_can_be_published(self):
+        code, out, _ = self.s.witness_call(request(claim(MID, {"operation": "ratio", "stated": "0.7", "columns": ["v"], "decimals": 8}), [
+            obj_item("table", b"v\n2\n3\n", "text/csv", "table.csv")], "private"))
+        self.assertEqual(code, 200, out)
+        self.keep(out)
+        self.seal_all()
+        code, shown = self.run_disclose(out["record_id"], out["disclosure"])
+        self.assertEqual(code, 200, shown)
+        self.assertIn("(recomputed: 0.66666667)", json.dumps(rm.predicate(shown)))
+
+
+class ScreenedTexts(unittest.TestCase):
+    SAID = "The ratio of 2 selected cells of {} is 0.7 at the stated rounding (recomputed: 0.66666667)."
+
+    def texts(self, method, table, claim_statement=None):
+        return screen.caller_texts({"claim": {"method": method, "params": {}, "statement": claim_statement}, "statement": self.SAID.format(table)})
+
+    def test_only_the_witness_own_number_at_the_end_is_left_out(self):
+        cut = "The ratio of 2 selected cells of {} is 0.7 at the stated rounding."
+        self.assertEqual(self.texts(MID, "t"), [cut.format("t")])
+        words = "https://example.com/ (recomputed: 0.12345678)."  # the same words anywhere else stay
+        self.assertEqual(self.texts(MID, words, words), [words, cut.format(words)])
+        self.assertEqual(self.texts("match.exact", "t"), [self.SAID.format("t")])
 
 
 if __name__ == "__main__":

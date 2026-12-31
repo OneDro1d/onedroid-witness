@@ -120,7 +120,7 @@ class Compute(unittest.TestCase):
         cases = [({"operation": "sum", "stated": "1", "columns": ["price"]}, CSV, {"column": 1}),
                  ({"operation": "sum", "stated": "1", "columns": ["amount"], "rows": [4]}, CSV, {"row": 4}),
                  ({"operation": "difference", "stated": "1", "columns": ["amount"]}, CSV, {"cells": 3, "needs": 2}),
-                 ({"operation": "ratio", "stated": "1", "columns": ["v"]}, b"k,v\na,5\nb,0\n", {}),
+                 ({"operation": "ratio", "stated": "1", "columns": ["v"]}, b"k,v\na,5\nb,0\n", {"row": 2, "column": 1}),
                  ({"operation": "sum", "stated": "1", "columns": ["v"]}, b"\xff\xfe not utf-8", {"table": "not-utf-8-csv"})]
         for params, data, detail in cases:
             r = run(params, obj(data))
