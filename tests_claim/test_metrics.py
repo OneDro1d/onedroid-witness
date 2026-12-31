@@ -14,7 +14,7 @@ import urllib.error
 import urllib.request
 
 from claim_witness import __main__ as entry
-from claim_witness import metrics, service
+from claim_witness import metrics, sealer, service
 from tests_claim import test_judge_api as ja
 from tests_claim import test_keep_api as k
 from tests_claim.helpers import claim, obj_item, request
@@ -101,6 +101,25 @@ class Counted(Base, unittest.TestCase):
         self.s.witness._witness = broken
         self.s.witness_call(request(claim("match.exact"), [obj_item("submitted", b"x"), obj_item("target", b"x")]))
         self.assertEqual(self.value("claim_witness_jobs_failed_total", status="500"), 1)
+
+    def test_a_job_that_fails_after_its_request_was_answered_counts(self):
+        go = threading.Event()
+
+        def late(p):
+            go.wait(20)
+            raise RuntimeError("boom")
+        self.s.witness._witness = late
+        body = request(claim("match.exact"), [obj_item("submitted", b"x"), obj_item("target", b"x")], wait=0)
+        code, out, _ = self.s.call("POST", "/v1/witness", body)
+        self.assertEqual(code, 202, out)
+        self.assertIsNone(self.value("claim_witness_jobs_failed_total", status="500"))
+        go.set()
+        for _ in range(500):
+            if self.value("claim_witness_jobs_failed_total", status="500"):
+                break
+            time.sleep(0.01)
+        self.assertEqual(self.value("claim_witness_jobs_failed_total", status="500"), 1)
+        self.assertEqual(self.series("claim_witness_requests_total"), [{"route": "/v1/witness", "verb": "POST", "code": "202"}])  # no 5xx
 
 
 class NothingPrivate(Base, unittest.TestCase):
@@ -264,6 +283,24 @@ class Swallowed(Base, unittest.TestCase):
         for _ in range(60):
             self.s.witness.sealer.tlog_tick()
         self.assertEqual(self.value("claim_witness_log_entries_given_up_last_day"), 1)
+
+    def test_a_seal_charge_that_is_signed_and_one_that_is_not(self):
+        self.s.witness.cfg.seal_charge = True
+        good = sealer.seal_charge.charge_of
+        self.addCleanup(setattr, sealer.seal_charge, "charge_of", good)
+        sealer.seal_charge.charge_of = lambda b: {"credits": 1}
+
+        def broken(*a):
+            raise RuntimeError("no signer")
+        self.s.witness.sealer._sign_charge = broken
+        self.closed()
+        failed = self.value(self.STEP, step="charge", result="failed")
+        self.assertGreaterEqual(failed, 1)
+        self.assertEqual(self.value(self.STEP, step="charge", result="ok"), 0)
+        self.s.witness.sealer._sign_charge = lambda *a: {"payload": "", "signatures": []}
+        self.s.witness.sealer.tick()  # the row kept its account, so it is tried again
+        self.assertEqual(self.value(self.STEP, step="charge", result="ok"), failed)
+        self.assertEqual(self.value(self.STEP, step="charge", result="failed"), failed)
 
     def test_a_record_copy_that_failed_for_good(self):
         from claim_witness import ndim
