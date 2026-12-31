@@ -17,7 +17,9 @@ slice's own list, renumbered so that no two share a number.
   `ids.py`, `dsse.py`, `record.py`.
 - **Private records** (the default visibility): the payload holds only the §2.6 allow-list (`visibility, body_commitment,
   finding, outcome, reason, method, limits, detail, attempt, options_used, witnessed_at, witness`); the subject is the claim
-  commitment. The answer carries `disclosure: {salt (base64url), body}` once.
+  commitment. The answer carries `disclosure: {salt (base64url), body}` once. `options_used` there leaves out `writer` and
+  `claim_source`, the caller's own words (an address or a document's sha256, a model's name): they are in the body only
+  (`record.BODY_ONLY_OPTIONS`). Private records signed before 31 Dec 2026 with one of these options show them.
 - **Methods** (`claim_witness/methods/`, standard library only): `match.exact`, `quote.in-source`, `tests.pass` (parsers: Jest
   JSON, `go test -json`, JUnit XML including pytest `--junitxml`, the pytest `-rA` summary). Each has its slots, its T and F
   templates, its findings with their classes, and its fixed `limits`. canon/1 (§9.1) is `methods/canon.py`. The outcome table
@@ -26,7 +28,9 @@ slice's own list, renumbered so that no two share a number.
   checks alike.
 - **Public screening** (§3, VR-21, BD11): image and PDF objects are refused (`media-not-allowed`); the signed text fields go
   through `tools/redact-copy` (vendored, built into the image at `/app/bin/redact-copy`, named by `WITNESS_REDACT_BIN`) and
-  through personal-data rules (email, phone, IBAN, payment card, US SSN shape). A hit is 422 `personal-data`.
+  through personal-data rules (email, phone, IBAN, payment card, US SSN shape). A hit is 422 `personal-data`. The fields are
+  the claim's params and statement, evidence names, media types and URLs, and `options.writer` and `options.claim_source`
+  (`screen.option_texts`; a release date inside `writer.model` is no phone number).
 - **The signer sidecar** (`claim_witness/signer.py`): Unix socket only (path from `WITNESS_SIGNER_SOCKET`), requests
   `{predicateType, payload}`, schema checks for claim, observation and batch-header payloads, DSSE Ed25519, one signing-log
   row per signature. Key lists are signed only by the operator command, with the outgoing and the incoming key (§7.4).
@@ -1297,8 +1301,8 @@ unchanged.
      disclosure JSON is the `content` of the disclosure evidence item (the schema only asks an evidence item for `slot` and `kind`).
      `sha256` stays the hash of the bytes the caller sent. The salt is published with the body: it is what lets a reader recompute
      the commitments, and a disclosed record has nothing left to hide with it.
-124. **Screening runs over the caller's words in the disclosed body** (`screen.caller_texts`, W-18): evidence names and URLs, label,
-     statement and params, and the text `match.image-text` read from the caller's image (`judgment.transcription`); not over the
+124. **Screening runs over the caller's words in the disclosed body** (`screen.caller_texts`, W-18): evidence names, media types and
+     URLs, `options_used.writer` and `.claim_source`, label, statement and params, and the text `match.image-text` read from the caller's image (`judgment.transcription`); not over the
      witness's own fields. A hit is 422 `personal-data` before anything is signed and the answer names rules, not values.
 125. **The agent's signature covers record ids** (`agent_message` in the witness and in verify.py), the same way it covers object
      hashes, URLs and observation ids. The attempt tag counts record ids too. Nobody signed over a `record` item before B5b.
