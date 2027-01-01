@@ -3640,3 +3640,7 @@ Secret) is loom-armarium's.
      a path nobody serves counts as `other`. A private check counts under the outcome `private`: with few checks a day a count
      per outcome could tell how one of them ended. `claim_witness/metrics.py`, standard library only; methods and records do
      not change. Tests (RED first): `tests_claim/test_metrics.py`, `test_metrics_pg.py`. Scrape and alert rules: `k8s/claim-metrics-dev.yaml`, `-prod.yaml`.
+284. **A request the service fails on gets an answer.** While the database can't be reached it is 503 `database-unavailable`; an
+     error nobody expected is 500 `internal`. Before, the connection ended without an answer. The answer names no cause, the log
+     does, and the connection is closed after it. A caller who hung up, or an answer that has begun, gets no second one: such a
+     request still counts as `none`, or under the status that was sent. Tests: `tests_claim/test_always_answers.py`.

@@ -60,6 +60,8 @@ import email.policy
 import hmac
 import json
 import re
+import sys
+import traceback
 import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
@@ -168,6 +170,28 @@ def _json(raw):
         return jcs.loads_strict(raw)
     except jcs.CanonicalError as e:
         raise WitnessError(400, "malformed", f"the body is not JSON with integers only: {e}") from None
+
+
+def answered(do):
+    """A handler's do_<verb> that always answers (README decision 284): an error nobody caught is a 503 while the database can't
+    be reached, else a 500, and the connection ends. The answer never says what happened, the log does. A caller who hung up, or
+    an answer that has begun, gets no second one."""
+    def run(handler):
+        try:
+            return do(handler)
+        except Exception as e:  # noqa: BLE001 - whatever it is, the caller is told that it failed
+            if handler.answered is not None or isinstance(e, (ConnectionError, TimeoutError)):
+                raise
+            handler.close_connection = True  # the body may not have been read
+            psycopg = sys.modules.get("psycopg")  # not loaded: no database is used
+            if psycopg is not None and isinstance(e, psycopg.OperationalError):
+                print(f"{handler.command}: the database can't be reached ({type(e).__name__})", file=sys.stderr, flush=True)
+                handler._error(WitnessError(503, "database-unavailable", "the service can't reach its database; try again later",
+                                            {"Connection": "close"}))
+            else:
+                traceback.print_exc()
+                handler._error(WitnessError(500, "internal", "the service failed on this request", {"Connection": "close"}))
+    return run
 
 
 def make_handler(witness, auth):
@@ -415,7 +439,7 @@ def make_handler(witness, auth):
                                          f"kept file {e.what}: {e.action} failed; try again later"))
 
     for verb in ("do_GET", "do_POST", "do_DELETE"):
-        setattr(Handler, verb, metrics_mod.counted(witness.metrics, getattr(Handler, verb)))
+        setattr(Handler, verb, metrics_mod.counted(witness.metrics, answered(getattr(Handler, verb))))
     return Handler
 
 
