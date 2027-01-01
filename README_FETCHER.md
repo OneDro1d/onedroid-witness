@@ -565,7 +565,8 @@ Decisions for `capture: video` (brief witness-render-video-2026-12-04 part 4; te
 37. **A video capture takes one of the `FETCHER_MAX_CONCURRENT` slots** for up to `FETCHER_VIDEO_TIMEOUT_S`.
 
 Decisions for the addresses a page moves to (31 Dec 2026; tests `tests_fetcher/test_robots_each_address.py` and
-`tests_fetcher/test_page_moves_on.py`):
+`tests_fetcher/test_page_moves_on.py`). They hold from fetcher 1.2.0 on: a signed observation names the fetcher's version, so
+it says which rules it was made under.
 
 38. **robots.txt decides for every address the main frame moves to**, before it is asked for: each redirect of the requested
     address, and each address a script or a meta refresh leads to. Each site's file is read once per capture, through the same
