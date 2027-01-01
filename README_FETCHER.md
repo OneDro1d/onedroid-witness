@@ -48,14 +48,15 @@ or its host before anything was fetched has none):
 | `port` | 400 | a port other than 80 or 443 |
 | `unauthorized` | 401 | missing or wrong secret (`hmac.compare_digest`) |
 | `blocked` | 403 | the host or an address it resolves to is not public, credentials in the URL, a redirect to such a place, more than 5 redirects |
-| `robots-disallowed` | 403 | robots.txt disallows the path for `OneDroidWitness` (partial manifest: `"robots": "disallowed"`) |
+| `robots-disallowed` | 403 | robots.txt disallows the path for `OneDroidWitness`, of the requested address or of one it redirects to (partial manifest: `"robots": "disallowed"`, `robots_txt` names the file that decided) |
 | `timeout` | 408 | the 15 s wall time ran out, or the main document's connect got no answer (no SYN-ACK within 5 s) on every vetted address |
 | `too-large` | 413 | the main document is over 10 MB, or the capture's byte budget (30 MB) ran out |
 | `download-not-text` | 415 | the browser turned the main document into a download (an attachment, or a type it does not show, such as text/csv), and the body is not text. A text download (text/*, application/json, application/xml, application/csv, any +json or +xml type) is captured like a page instead: the body as `response.body` with its served media type, shown in a `<pre>` as the visible text (D143). The witness reads this code as `unreadable`. Such a capture's manifest carries `"shown_as": "text-download"` (absent on every other capture), and the witness signs it into the observation: `rendered.html` and the screenshot are then a page the fetcher built from `response.body`, not one the server sent, so a verifier comparing them with the body must not take the difference for tampering. Fetcher 1.1.0 |
 | `unreachable` | 422 | the host does not resolve (NXDOMAIN or no address from the public resolvers), or a vetted address refused the connection |
 | `busy` | 503 | more than `FETCHER_MAX_CONCURRENT` (2) captures at once |
 
-The manifest: `requested_url, final_url, redirects [{url, status, location}], fetched_at, fetch_ms, status,
+The manifest (`final_url` is the page that is shown, also when the first page moved on by itself: that hop is in `redirects`
+with the status the left page was served with, decision 39): `requested_url, final_url, redirects [{url, status, location}], fetched_at, fetch_ms, status,
 resolved_ips` (the vetted addresses of the final host), `tls {version, leaf_sha256}` (null over http), `robots`
 (`allowed` | `disallowed` | `unavailable`), `fetcher {id, version, browser, viewport, user_agent, isolation, image?}`,
 `files [{name, sha256, size, media_type}]`, and `render {settled_by, settle_ms}` (below), plus `screenshot` only when the
@@ -562,6 +563,24 @@ Decisions for `capture: video` (brief witness-render-video-2026-12-04 part 4; te
     are not observed; the proxy log (hosts, vetted addresses) is what the fetcher saw. `final_url` is the requested URL.
 36. **robots.txt** is read for the URL's host only, as for a page (the media CDN is like a page's subresource).
 37. **A video capture takes one of the `FETCHER_MAX_CONCURRENT` slots** for up to `FETCHER_VIDEO_TIMEOUT_S`.
+
+Decisions for the addresses a page moves to (31 Dec 2026; tests `tests_fetcher/test_robots_each_address.py` and
+`tests_fetcher/test_page_moves_on.py`). They hold from fetcher 1.2.0 on: a signed observation names the fetcher's version, so
+it says which rules it was made under.
+
+38. **robots.txt decides for every address the main frame moves to**, before it is asked for: each redirect of the requested
+    address, and each address a script or a meta refresh leads to. Each site's file is read once per capture, through the same
+    proxy, with the token alone. A closed redirect target ends the capture (`robots-disallowed`, its path as the detail). A page
+    that is open itself but tries to move to a closed address stays where it is and is captured. `robots` in the manifest is
+    `unavailable` as soon as one site's file could not be read. Frames, images and scripts are what a page loads, not where it
+    moves to: they are not checked. A second window is not opened at all (`--block-new-web-contents`): it would never be captured. A video capture still reads only the file of the URL's host (decision 36): yt-dlp's own
+    redirects happen inside the tunnel.
+39. **The manifest names the page that is shown.** When a page moves on by itself, `final_url`, `status`, `tls` and
+    `response.body` are those of the page that is open at the end, and `redirects` lists the way there. More than 5 hops in
+    all is `blocked` (too-many-redirects); a page that loads itself again and again is named once and counts once. A page the
+    open page built itself (`blob:`) has no address anybody else can open: the served page's address, status and body stay, and
+    the text is what the page made of itself. A move to an address that does not answer is `unreachable`: a browser's error page is
+    never captured. Once the page is still and is being read, it may not move any more.
 
 ## Known limits
 

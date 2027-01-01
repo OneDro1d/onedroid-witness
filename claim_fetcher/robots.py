@@ -10,6 +10,7 @@ The parser is the toolkit's (fetch.py robots_rules / robots_allow), copied, not 
 """
 import asyncio
 import contextlib
+import hashlib
 import re
 import ssl
 import urllib.parse
@@ -177,6 +178,52 @@ async def fetch_info(proxy_socket, page_url, user_agent, ssl_context=None, max_r
             continue
         return {"url": url, "status": status, "body": body}
     return {"url": url, "status": None, "body": None}
+
+
+def origin_of(url):
+    parts = urllib.parse.urlsplit(url)
+    return f"{parts.scheme}://{parts.netloc}".lower()
+
+
+class Gate:
+    """The robots.txt decision for each address the page itself moves to (builder decision 38). Each origin's file is read
+    once; `seen` {origin: {"url", "status", "body"}} holds the requested address's own, read before the browser started.
+    `decision` is what the manifest says: "unavailable" as soon as one origin's rules could not be read."""
+
+    def __init__(self, proxy_socket, user_agent, seen, decision, deny=False):
+        self.proxy_socket, self.user_agent, self.seen = proxy_socket, user_agent, dict(seen)
+        self.decision, self.deny = decision, deny
+        self.refused = None  # the first refusal: {"detail", "robots", "robots_txt"}
+        self.stopped = asyncio.Event()  # set with it
+
+    async def open_to(self, url):
+        """True when the page may move to url. An address that is not http(s) or is refused by the address rules is left to
+        the proxy, which refuses it."""
+        try:
+            addr.check_url(url)
+        except addr.Refused:
+            return True
+        origin = origin_of(url)
+        if origin not in self.seen:
+            self.seen[origin] = await fetch_info(self.proxy_socket, url, self.user_agent)
+        got = self.seen[origin]
+        says = decide(got["status"], got["body"], target_of(url))
+        if says == "disallowed" or (says == "unavailable" and self.deny):
+            if self.refused is None:
+                self.refused = {"detail": target_of(url) if says == "disallowed" else "robots.txt unavailable",
+                                "robots": says, "robots_txt": seen_file(got)}
+            self.stopped.set()
+            return False
+        if says == "unavailable":
+            self.decision = says
+        return True
+
+
+def seen_file(got):
+    """{url, status, sha256} of a robots.txt that was read, for a partial manifest; None when it could not be read."""
+    if got["status"] is None:
+        return None
+    return {"url": got["url"], "status": got["status"], "sha256": hashlib.sha256(got["body"] or b"").hexdigest()}
 
 
 async def fetch(proxy_socket, page_url, user_agent, ssl_context=None, max_redirects=addr.MAX_REDIRECTS):

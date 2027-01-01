@@ -73,9 +73,9 @@ def test_shown_as_is_in_the_manifest_only_when_set():  # trilix D143 delta 3
     assert "shown_as" not in C.build_manifest(**common, shown_as="something-else")
 
 
-def test_the_fetcher_version_says_capture_behaviour_changed():  # trilix D143: 1.1.0
+def test_the_fetcher_version_says_capture_behaviour_changed():  # D143: 1.1.0, builder decisions 38 and 39: 1.2.0
     from claim_fetcher import VERSION
-    assert VERSION == "1.1.0"
+    assert VERSION == "1.2.0"
 
 
 def test_text_body_page_escapes_the_body():

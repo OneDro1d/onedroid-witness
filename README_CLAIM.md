@@ -584,7 +584,7 @@ Reads, all under `GET /v1/records/{id}`:
 
 - anyone: the envelope and the seal. A private envelope holds commitments only (TS-10: without a token, only fingerprints);
 - the owner (API key) and a share-token holder: also `disclosure` and the kept evidence list;
-- `GET /v1/records/{id}/evidence/{sha256}`: one kept file. A public record's (screened, public evidence) to anyone; a private
+- `GET /v1/records/{id}/evidence/{sha256}`: one kept file. A public record's to anyone; a private
   record's to the owner and to holders of a token made with `evidence: true`;
 - `GET /v1/records/{id}/bundle`: the proof file people hand on (envelope, seal, key list and its seal, a public record's agent
   key, the observations relied on and the kept evidence this reader may see, the methods tarball the record names, from the
@@ -1180,7 +1180,7 @@ Where SPEC and DECISIONS left a choice, these are the simplest readings taken. E
 86. **`evidence_key` is returned once and also kept wrapped** under the data key: SPEC §2.6 returns it once, and BD1 has the
     owner read without holding anything. Its own use is to read the evidence ciphertext independently of this witness.
 87. **Kept evidence** is limited to the record's own object evidence, hash checked. A public record's kept evidence is read
-    by anyone (it was screened public evidence and lets TS-12 re-run the method from the bundle); a private one's by the
+    by anyone (it lets TS-12 re-run the method from the bundle); a private one's by the
     owner and by tokens made with `evidence: true`. Expired evidence is deleted by the minute purge.
 88. **Private reads without a token** give the envelope and the seal (TS-10: "without it, only fingerprints"), never the
     evidence list or the disclosure. After an owner delete the same holds, with `deleted_at` (BD1).
